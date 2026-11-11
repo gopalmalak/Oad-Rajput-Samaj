@@ -2,17 +2,31 @@
 .gradle
 .kotlin
 /local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
+local.properties
+/.idea
 .DS_Store
 /build
+*/build
 /captures
 .externalNativeBuild
 .cxx
-local.properties
+
+# Sensitive environment secrets
 .env
-debug.keystore
+.env.*
+!.env.example
+
+# Keystores and Certificates
+*.jks
+*.keystore
+*.p12
+*.key
+keystore_base64.txt
+my-upload-key.jks
+upload-keystore.jks
+
+# Build Outputs & Bundles
+*.apk
+*.aab
+/build-outputs/
+

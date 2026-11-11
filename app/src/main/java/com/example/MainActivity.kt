@@ -138,12 +138,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Initialize Google Mobile Ads SDK in a background thread
+        // Initialize Google Mobile Ads SDK safely in a background coroutine
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                MobileAds.initialize(this@MainActivity) {}
+                val requestConfiguration = com.google.android.gms.ads.RequestConfiguration.Builder()
+                    .setTestDeviceIds(listOf(com.google.android.gms.ads.AdRequest.DEVICE_ID_EMULATOR))
+                    .build()
+                MobileAds.setRequestConfiguration(requestConfiguration)
+                MobileAds.initialize(this@MainActivity) { status ->
+                    android.util.Log.d("MainActivity", "MobileAds initialized: $status")
+                }
             } catch (e: Exception) {
-                android.util.Log.e("MainActivity", "MobileAds init failed: ${e.message}")
+                android.util.Log.w("MainActivity", "MobileAds init warning: ${e.message}")
             }
         }
 
