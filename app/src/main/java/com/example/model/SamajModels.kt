@@ -1,0 +1,695 @@
+package com.example.model
+
+enum class AreaType(val hindiLabel: String, val englishLabel: String) {
+    RURAL("ग्रामीण (Rural)", "Rural"),
+    URBAN("शहरी (Urban)", "Urban")
+}
+
+enum class WorkType(val hindiLabel: String, val shortHindi: String) {
+    GOVERNMENT_JOB("सरकारी नौकरी (Govt Job)", "सरकारी जॉब"),
+    PRIVATE_JOB("प्राइवेट जॉब (Private Job)", "प्राइवेट जॉब"),
+    BUSINESS("व्यवसाय / व्यापार (Business)", "व्यवसाय"),
+    STUDENT("छात्र (Student)", "छात्र"),
+    OTHER("अन्य (Other)", "अन्य")
+}
+
+enum class AdminRole(val hindiTitle: String, val englishTitle: String) {
+    NONE("सामान्य सदस्य (Member)", "Regular Member"),
+    SUPER_ADMIN("सुपर एडमिन (Super Admin)", "Super Admin (Root: 9009342038)"),
+    STATE_ADMIN("प्रदेश एडमिन (State Admin)", "State Admin"),
+    DISTRICT_ADMIN("जिला एडमिन (District Admin)", "District Admin");
+
+    val hindiBadge: String get() = hindiTitle
+}
+
+data class SamajMember(
+    val uid: String,
+    val fullName: String,
+    val gotraOrLineage: String,
+    val age: Int,
+    val education: String,
+    val areaType: AreaType,
+    val state: String,
+    val district: String,
+    val tehsilOrCity: String,   // Block/Tehsil for Rural, City/Town for Urban
+    val villageOrWard: String,  // Village name for Rural, Ward/Colony for Urban
+    val workType: WorkType,
+    val designation: String,
+    val workLocation: String,
+    val allowDirectCall: Boolean = false,
+    val allowWhatsApp: Boolean = false,
+    val maskedPhoneHint: String = "+91 ••••• ••810",
+    val publicPhoneIfAllowed: String = "+91 98290 45810",
+    val referralCode: String = "OAD-RAJ26",
+    val isVerifiedMember: Boolean = true,
+    val avatarStyleId: Int = 0, // 0 = Default Initials, 1 = Royal Safa Portrait, 2 = Rajputi Heritage Crest, 3 = Formal Officer Portrait, 4 = Custom Gallery Photo
+    val photoStatusLabel: String? = null,
+    val adminRole: AdminRole = AdminRole.NONE,
+    val adminState: String = "",
+    val adminDistrict: String = ""
+) {
+    val formattedLocation: String
+        get() = listOf(villageOrWard, tehsilOrCity, district, state)
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
+
+    val avatarInitials: String
+        get() {
+            val cleaned = fullName
+                .replace("ठाकुर", "")
+                .replace("कुंवर", "")
+                .replace("श्रीमती", "")
+                .replace("डॉ.", "")
+                .trim()
+            return cleaned.firstOrNull()?.toString() ?: "ओ"
+        }
+}
+
+data class HistoryChapter(
+    val id: String,
+    val chapterNumber: Int,
+    val titleHindi: String,
+    val subtitleHindi: String,
+    val eraBadge: String,
+    val keyHighlight: String,
+    val paragraphs: List<String>
+)
+
+data class YugaHistoryRecord(
+    val id: String,
+    val yugaNameHindi: String,
+    val periodSubtitle: String,
+    val headline: String,
+    val description: String,
+    val keyContributions: List<String>
+)
+
+data class RoyalKingRecord(
+    val id: String,
+    val kingName: String,
+    val dynastyTitle: String,
+    val reignRegion: String,
+    val era: String,
+    val legacySummary: String,
+    val monumentsAndForts: String
+)
+
+enum class ChatRoomType {
+    DIRECT_MESSAGE,
+    REGIONAL_GROUP
+}
+
+data class ChatMessage(
+    val id: String,
+    val senderId: String,
+    val senderName: String,
+    val text: String,
+    val timeLabel: String,
+    val isRead: Boolean = true
+)
+
+data class ChatRoom(
+    val chatId: String,
+    val type: ChatRoomType,
+    val title: String,
+    val subtitle: String,
+    val regionBadge: String,
+    val peerMember: SamajMember? = null,
+    val memberCount: Int = 2,
+    val isJoined: Boolean = true,
+    val messages: List<ChatMessage>
+) {
+    val lastMessagePreview: String
+        get() = messages.lastOrNull()?.text ?: "जय माता जसमा जी की! संवाद शुरू करें..."
+
+    val lastMessageTime: String
+        get() = messages.lastOrNull()?.timeLabel ?: "अभी"
+}
+
+object SamajSampleRepository {
+
+    // Cascading Rural Hierarchy: State -> District -> Block/Tehsil -> Villages
+    val ruralLocations: Map<String, Map<String, Map<String, List<String>>>> = mapOf(
+        "राजस्थान (Rajasthan)" to mapOf(
+            "जयपुर (Jaipur)" to mapOf(
+                "सांगानेर (Sanganer)" to listOf("मुहाना (Muhana)", "भांकरोटा (Bhankrota)", "गोनेर (Goner)", "नेवटा (Nevta)"),
+                "आमेर (Amber)" to listOf("अचरोल (Achrol)", "कूकस (Kukas)", "जालसू (Jalsu)", "चंदवाजी (Chandwaji)")
+            ),
+            "जोधपुर (Jodhpur)" to mapOf(
+                "मंडोर (Mandore)" to listOf("दईजर (Daijar)", "केरू (Keru)", "बंबोर (Bambor)"),
+                "ओसियां (Osian)" to listOf("तिंवरी (Tiwari)", "मथानिया (Mathania)", "भेड (Bhed)")
+            ),
+            "उदयपुर (Udaipur)" to mapOf(
+                "गिर्वा (Girwa)" to listOf("बड़गांव (Badgaon)", "सीसारमा (Sisarma)", "देबारी (Debari)")
+            )
+        ),
+        "गुजरात (Gujarat)" to mapOf(
+            "पाटन (Patan)" to mapOf(
+                "पाटन तालुका (Patan Taluka)" to listOf("अनावाड़ा (Anavada)", "बालीसाणा (Balisana)", "डेर (Der)", "रुणी (Runi)"),
+                "सिद्धपुर (Sidhpur)" to listOf("काकोशी (Kakoshi)", "कल्याणा (Kalyana)", "मेत्राणा (Metrana)")
+            ),
+            "अहमदाबाद (Ahmedabad)" to mapOf(
+                "सानंद (Sanand)" to listOf("छारोड़ी (Chharodi)", "बोल (Bol)", "गोराज (Goraj)")
+            )
+        ),
+        "हरियाणा (Haryana)" to mapOf(
+            "हिसार (Hisar)" to mapOf(
+                "हांसी (Hansi)" to listOf("सोरखी (Sorkhi)", "उमरा (Umra)", "ढाणी (Dhani)")
+            ),
+            "करनाल (Karnal)" to mapOf(
+                "घरौंडा (Gharaunda)" to listOf("कोहंड (Kohand)", "बरसत (Barsat)")
+            )
+        ),
+        "मध्य प्रदेश (Madhya Pradesh)" to mapOf(
+            "उज्जैन (Ujjain)" to mapOf(
+                "घट्टिया (Ghatiya)" to listOf("पानबिहार (Panbihar)", "कालूहेड़ा (Kaluheda)")
+            )
+        )
+    )
+
+    // Cascading Urban Hierarchy: State -> District -> Cities/Towns
+    val urbanLocations: Map<String, Map<String, List<String>>> = mapOf(
+        "राजस्थान (Rajasthan)" to mapOf(
+            "जयपुर (Jaipur)" to listOf("जयपुर नगर निगम (Jaipur City)", "चौमू (Chomu)", "बगरू (Bagru)"),
+            "जोधपुर (Jodhpur)" to listOf("जोधपुर शहर (Jodhpur City)", "फलोदी (Phalodi)", "बिलाड़ा (Bilara)"),
+            "उदयपुर (Udaipur)" to listOf("उदयपुर सिटी (Udaipur City)", "फतहनगर (Fatehnagar)")
+        ),
+        "गुजरात (Gujarat)" to mapOf(
+            "पाटन (Patan)" to listOf("पाटन शहर (Patan City)", "सिद्धपुर नगर (Sidhpur Town)", "राधनपुर (Radhanpur)"),
+            "अहमदाबाद (Ahmedabad)" to listOf("अहमदाबाद महानगर (AMC)", "बोपल (Bopal)", "साबरमती (Sabarmati)")
+        ),
+        "हरियाणा (Haryana)" to mapOf(
+            "हिसार (Hisar)" to listOf("हिसार सिटी (Hisar City)", "हांसी नगर (Hansi Town)"),
+            "करनाल (Karnal)" to listOf("करनाल शहर (Karnal City)", "तरावड़ी (Taraori)")
+        ),
+        "मध्य प्रदेश (Madhya Pradesh)" to mapOf(
+            "उज्जैन (Ujjain)" to listOf("उज्जैन नगर निगम (Ujjain City)", "नागदा (Nagda)")
+        )
+    )
+
+    // Complete Life Story of Sati Shiromani Mata Jasma Odan (Section 4.3 of PRD)
+    val maaJasmaChapters: List<HistoryChapter> = listOf(
+        HistoryChapter(
+            id = "jasma_ch1",
+            chapterNumber = 1,
+            titleHindi = "सती शिरोमणि माता जसमा ओडन: दिव्य जन्म एवं प्रारंभिक जीवन",
+            subtitleHindi = "ओड राजपूत कुल की कुलदेवी एवं स्वाभिमान की अमर प्रतीक",
+            eraBadge = "११वीं - १२वीं शताब्दी • मालवा एवं गुजरात",
+            keyHighlight = "माता जसमा बचपन से ही धर्मनिष्ठ, सत्यव्रती और ओड राजपूत क्षत्रिय संस्कारों में पली-बढ़ीं।",
+            paragraphs = listOf(
+                "सती शिरोमणि माता जसमा ओडन का जन्म ओड राजपूत क्षत्रिय कुल में हुआ था। उनके पिता एवं पूर्वज प्राचीन जल-दुर्ग, विशाल सरोवर, बावड़ियों और राजभवनों के निर्माण व संरक्षण के लिए संपूर्ण भारतवर्ष में प्रसिद्ध थे।",
+                "माता जसमा का विवाह ओड राजपूत समाज के वीर और स्वाभिमानी योद्धा-शिल्पी रूपा ओड (अथवा उनके कुल के प्रमुख सरदार) के साथ संपन्न हुआ। वे न केवल अद्वितीय सौंदर्य की धनी थीं, अपितु अपने पतिव्रत धर्म, साहस और समाज के सम्मान के प्रति अटूट निष्ठा रखती थीं।"
+            )
+        ),
+        HistoryChapter(
+            id = "jasma_ch2",
+            chapterNumber = 2,
+            titleHindi = "पाटन का सहस्रलिंग तालाब और राजा सिद्धराज जयसिंह",
+            subtitleHindi = "अन्हिलवाड़ पाटन (गुजरात) में सहस्रलिंग महासरोवर का ऐतिहासिक निर्माण",
+            eraBadge = "अन्हिलवाड़ पाटन, गुजरात",
+            keyHighlight = "ओड राजपूत समाज के हजारों श्रमवीरों और शिल्पियों ने पाटन में विश्व-प्रसिद्ध सहस्रलिंग तालाब का निर्माण किया।",
+            paragraphs = listOf(
+                "गुजरात के चालुक्य सम्राट सिद्धराज जयसिंह ने अपनी राजधानी अन्हिलवाड़ पाटन में 'सहस्रलिंग तालाब' के निर्माण के लिए ओड राजपूत समाज के कुशल शिल्पियों और योद्धाओं को आमंत्रित किया।",
+                "माता जसमा ओडन भी अपने पति और समाज के काफिले के साथ पाटन पधारीं। जब राजा सिद्धराज जयसिंह सरोवर के निर्माण कार्य का निरीक्षण करने आया, तो माता जसमा के दिव्य तेज और रूप को देखकर मोहित हो गया और उसने माता जसमा के समक्ष राजमहल की रानी बनने का अनुचित प्रस्ताव रखा।"
+            )
+        ),
+        HistoryChapter(
+            id = "jasma_ch3",
+            chapterNumber = 3,
+            titleHindi = "राजा के अहंकार का मर्दन और धर्म की रक्षा",
+            subtitleHindi = "राजसिंहासन के प्रलोभन को ठुकराकर नारी स्वाभिमान का शंखनाद",
+            eraBadge = "धर्म बनाम राजसत्ता",
+            keyHighlight = "“ओड राजपूत की बेटी और बहू अपने धर्म के आगे सोने के सिंहासन को धूल समझती है।”",
+            paragraphs = listOf(
+                "माता जसमा ओडन ने राजा सिद्धराज जयसिंह के प्रस्ताव को निर्भीकता से ठुकरा दिया और स्पष्ट कहा कि एक ओड राजपूत क्षत्राणी के लिए उसका सतीत्व, उसका परिवार और समाज का स्वाभिमान किसी भी साम्राज्य से बढ़कर है।",
+                "जब राजा ने बलप्रयोग और अन्याय का सहारा लेने का प्रयास किया और ओड समाज के वीरों ने अपने सम्मान की रक्षा के लिए संघर्ष किया, तब माता जसमा ने अन्याय के आगे झुकने के बजाय सर्वोच्च बलिदान का मार्ग चुना।"
+            )
+        ),
+        HistoryChapter(
+            id = "jasma_ch4",
+            chapterNumber = 4,
+            titleHindi = "महान सतीत्व, शाप और अमर गौरव गाथा",
+            subtitleHindi = "सती माता जसमा का आत्मोत्सर्ग और लोक-संस्कृति में अमरत्व",
+            eraBadge = "अमर बलिदान • पाटन धाम",
+            keyHighlight = "माता जसमा के सतीत्व के तेज से सहस्रलिंग तालाब जलविहीन हो गया और राजा का अहंकार चूर-चूर हुआ।",
+            paragraphs = listOf(
+                "अपने सतीत्व और ओड राजपूत समाज के गौरव की रक्षा हेतु माता जसमा ओडन ने अग्नि-समाधि (सती धर्म) धारण की। लोक-इतिहास के अनुसार, सती होते समय उनके सत्य के तेज से राजा सिद्धराज का सहस्रलिंग सरोवर सूख गया और उसके अहंकार का अंत हुआ।",
+                "आज भी गुजरात, राजस्थान, हरियाणा, मध्य प्रदेश और संपूर्ण भारत में माता जसमा ओडन को 'सती शिरोमणि' और कुलदेवी के रूप में पूजा जाता है। पाटन में सहस्रलिंग तालाब के तट पर स्थित माता जसमा का मंदिर करोड़ों समाज बंधुओं की आस्था का केंद्र है।"
+            )
+        )
+    )
+
+    // Oad Rajput Samaj History Across Yugas (Section 4.3 of PRD)
+    val yugaHistoryList: List<YugaHistoryRecord> = listOf(
+        YugaHistoryRecord(
+            id = "origin_oad",
+            yugaNameHindi = "'ओड राजपूत' नाम की उत्पत्ति और क्षत्रिय मूल",
+            periodSubtitle = "वैदिक एवं प्राचीन क्षत्रिय परंपरा",
+            headline = "शस्त्र और स्थापत्य दोनों में निपुण सूर्यवंशी/चंद्रवंशी क्षत्रिय परंपरा",
+            description = "ऐतिहासिक ग्रंथों और वंशावली के अनुसार 'ओड' शब्द की उत्पत्ति प्राचीन 'ओड्र/उड़ीसा-मालवा-मरुधरा' के क्षत्रिय शासकों एवं दुर्ग-निर्माता राजपूतों से हुई। युद्धकाल में अग्रिम मोर्चे पर खाई, दुर्ग, प्राचीर और जल-संरचना बनाने तथा शस्त्रों से राज्य की रक्षा करने के कारण इन्हें 'ओड राजपूत' कहा गया।",
+            keyContributions = listOf(
+                "अभेद्य गिरि-दुर्ग, जल-दुर्ग और राजप्रासादों का निर्माण एवं सैन्य संरक्षण",
+                "मरुभूमि में बावड़ियों, सरोवरों और नहरों द्वारा जल-क्रांति का नेतृत्व",
+                "क्षत्रिय कुल की मर्यादा, गोत्र-परंपरा और मातृभूमि के प्रति अटूट निष्ठा"
+            )
+        ),
+        YugaHistoryRecord(
+            id = "treta_yuga",
+            yugaNameHindi = "त्रेता युग (Treta Yuga) में भूमिका",
+            periodSubtitle = "रामायण काल एवं सूर्यवंशी साम्राज्य",
+            headline = "अयोध्या के राजमार्गों, सरोवरों और सेतु-निर्माण परंपरा से जुड़ाव",
+            description = "त्रेता युग में सूर्यवंशी राजाओं के शासनकाल में नगर-नियोजन, विशाल यज्ञशालाओं, जल-सरोवरों और सैन्य मार्गों के निर्माण में ओड क्षत्रिय पूर्वजों का विशेष योगदान रहा। राजा भागीरथ के जल-प्रवाह अभियान में भी ओड पूर्वजों ने भूमि और तटबंध निर्माण का कार्य किया, जिससे समाज में 'भागीरथी ओड' परंपरा भी प्रचलित हुई।",
+            keyContributions = listOf(
+                "महाराजा भागीरथ के पथ-प्रदर्शन में नदी-तटबंध व नहर निर्माण की परंपरा",
+                "प्राचीन कोसल और पंचाल राज्यों में दुर्ग व सरोवर स्थापत्य",
+                "धर्म और मर्यादा की रक्षा के लिए सूर्यवंशी सेनाओं में सहभागिता"
+            )
+        ),
+        YugaHistoryRecord(
+            id = "dwapara_yuga",
+            yugaNameHindi = "द्वापर युग (Dwapara Yuga) में भूमिका",
+            periodSubtitle = "महाभारत काल • इंद्रप्रस्थ एवं द्वारका",
+            headline = "इंद्रप्रस्थ के दुर्ग-प्राचीर और कुरुक्षेत्र की सैन्य व्यूह-रचना",
+            description = "द्वापर युग में पांडवों की राजधानी इंद्रप्रस्थ के जल-सरोवरों, राजमार्गों और सुरक्षा प्राचीरों के निर्माण तथा महाभारत युद्ध के दौरान सैन्य शिविरों और सुरक्षा खाइयों के निर्माण में ओड क्षत्रियों की महत्वपूर्ण भूमिका रही।",
+            keyContributions = listOf(
+                "खांडवप्रस्थ को भव्य इंद्रप्रस्थ बनाने में भूमि व जल-संरचना का योगदान",
+                "द्वारका और आनर्त प्रदेश (गुजरात) के प्राचीन जल-दुर्गों का सुदृढ़ीकरण",
+                "धर्मयुद्ध में पांडव पक्ष के सैन्य अभियांत्रिकी मोर्चे का संचालन"
+            )
+        ),
+        YugaHistoryRecord(
+            id = "kali_yuga",
+            yugaNameHindi = "कलयुग एवं मध्यकालीन राजपूत काल",
+            periodSubtitle = "राजपूताना, गुजरात, मालवा और उत्तर भारत",
+            headline = "चित्तौड़, रणथंभौर, पाटन और कुंभलगढ़ से लेकर आधुनिक भारत तक",
+            description = "मध्यकाल में मेवाड़, मारवाड़, ढूंढाड़, गुजरात और मालवा के विशाल किलों, बावड़ियों (रानी की वाव, सहस्रलिंग तालाब, चांद बावड़ी) और सुरक्षा दीवारों में ओड राजपूत समाज के राजाओं, सरदारों और शिल्पियों का अमूल्य योगदान रहा। आधुनिक युग में समाज के युवा प्रशासन, सेना, इंजीनियरिंग और व्यापार में देश का नाम रोशन कर रहे हैं।",
+            keyContributions = listOf(
+                "राजपूताना के अभेद्य दुर्गों और ऐतिहासिक बावड़ियों का निर्माण व रक्षण",
+                "सती शिरोमणि माता जसमा ओडन का सर्वोच्च बलिदान और स्वाभिमान आंदोलन",
+                "आधुनिक भारत में शिक्षा, प्रशासन (IAS/IPS/RAS), सेना और उद्योग में अग्रणी योगदान"
+            )
+        )
+    )
+
+    // Great Kings & Leaders of Oad Rajput Lineage (Section 4.3 of PRD)
+    val royalKingsList: List<RoyalKingRecord> = listOf(
+        RoyalKingRecord(
+            id = "king_1",
+            kingName = "महाराजा ओडण देव (राजा ओड्रसेन)",
+            dynastyTitle = "आदि संस्थापक • ओड क्षत्रिय राजवंश",
+            reignRegion = "प्राचीन उड्र-मालवा एवं मरुधरा क्षेत्र",
+            era = "प्राचीन काल",
+            legacySummary = "इनके पराक्रम और प्रजा-वत्सल शासन के नाम से ही समाज की पहचान 'ओड राजपूत' के रूप में सुदृढ़ हुई। इन्होंने अपने राज्य में सैकड़ों जल-दुर्गों और अकाल-राहत सरोवरों की स्थापना की।",
+            monumentsAndForts = "प्राचीन ओड्रगढ़ दुर्ग एवं सहस्र-सरोवर श्रृंखला"
+        ),
+        RoyalKingRecord(
+            id = "king_2",
+            kingName = "राजा भागीरथ सिंह ओड (वंश परंपरा)",
+            dynastyTitle = "जल-स्थापत्य एवं दुर्ग शिरोमणि",
+            reignRegion = "उत्तर एवं पश्चिमी भारत",
+            era = "पौराणिक एवं प्रारंभिक ऐतिहासिक काल",
+            legacySummary = "दुर्गम पर्वतों को काटकर नदियों और नहरों की धारा मोड़ने की विद्या के कारण ओड राजपूत समाज स्वयं को भागीरथ परंपरा का गौरवशाली उत्तराधिकारी मानता है।",
+            monumentsAndForts = "प्राचीन नहर तंत्र एवं पर्वतीय जल-दुर्ग"
+        ),
+        RoyalKingRecord(
+            id = "king_3",
+            kingName = "राव रूपाजी ओड एवं सरदार जसवंत सिंह",
+            dynastyTitle = "स्वाभिमान रक्षक • पाटन-मालवा गढ़पति",
+            reignRegion = "मालवा, मेवाड़ एवं पाटन (गुजरात)",
+            era = "१२वीं शताब्दी",
+            legacySummary = "सती शिरोमणि माता जसमा ओडन के कालखंड में समाज की आन-बान-शान के लिए पाटन की शाही सेना से लोहा लेने वाले वीर ओड राजपूत योद्धा, जिनके नाम से समाज के अनेक गोत्र और शाखाएँ आगे बढ़ीं।",
+            monumentsAndForts = "सहस्रलिंग सरोवर पाटन एवं मालवा के गढ़"
+        ),
+        RoyalKingRecord(
+            id = "king_4",
+            kingName = "राणा संग्राम सिंह ओड (गढ़-नायक)",
+            dynastyTitle = "दुर्ग रक्षक एवं सैन्य सेनापति",
+            reignRegion = "मेवाड़ एवं मारवाड़ (राजस्थान)",
+            era = "१५वीं - १६वीं शताब्दी",
+            legacySummary = "राजपूताना के युद्धों में किलों की प्राचीर निर्माण, सुरंग व्यूह-रचना और युद्ध मोर्चे पर अदम्य साहस दिखाने वाले प्रसिद्ध ओड राजपूत सेनानायक।",
+            monumentsAndForts = "मेवाड़-मारवाड़ के पर्वतीय दुर्ग एवं बावड़ियाँ"
+        )
+    )
+
+    // Current Logged-In User Default Profile
+    val defaultCurrentUser = SamajMember(
+        uid = "usr_current_01",
+        fullName = "ठाकुर राजवीर सिंह ओड",
+        gotraOrLineage = "चौहान (ओड राजपूत)",
+        age = 29,
+        education = "B.Tech (Civil Engineering), RTU",
+        areaType = AreaType.RURAL,
+        state = "राजस्थान (Rajasthan)",
+        district = "जयपुर (Jaipur)",
+        tehsilOrCity = "सांगानेर (Sanganer)",
+        villageOrWard = "मुहाना (Muhana)",
+        workType = WorkType.GOVERNMENT_JOB,
+        designation = "सहायक अभियंता (AEn - PWD)",
+        workLocation = "जयपुर, राजस्थान",
+        allowDirectCall = false,
+        allowWhatsApp = true,
+        maskedPhoneHint = "+91 ••••• ••210",
+        publicPhoneIfAllowed = "+91 98290 11210",
+        referralCode = "OAD-RAJVEER01"
+    )
+
+    // Realistic Community Directory Members across States, Districts, Villages & Cities
+    val initialDirectoryMembers: List<SamajMember> = listOf(
+        defaultCurrentUser,
+        SamajMember(
+            uid = "usr_02",
+            fullName = "कुंवर विक्रम सिंह ओड",
+            gotraOrLineage = "सोलंकी (ओड राजपूत)",
+            age = 32,
+            education = "MBA (Finance), Gujarat University",
+            areaType = AreaType.RURAL,
+            state = "गुजरात (Gujarat)",
+            district = "पाटन (Patan)",
+            tehsilOrCity = "पाटन तालुका (Patan Taluka)",
+            villageOrWard = "अनावाड़ा (Anavada)",
+            workType = WorkType.BUSINESS,
+            designation = "निदेशक (मां जसमा इंफ्रास्ट्रक्चर प्रा. लि.)",
+            workLocation = "पाटन एवं अहमदाबाद, गुजरात",
+            allowDirectCall = true,
+            allowWhatsApp = true,
+            publicPhoneIfAllowed = "+91 98250 77441",
+            adminRole = AdminRole.STATE_ADMIN,
+            adminState = "गुजरात (Gujarat)",
+            adminDistrict = "पाटन (Patan)"
+        ),
+        SamajMember(
+            uid = "usr_03",
+            fullName = "डॉ. पूनम कंवर ओड",
+            gotraOrLineage = "राठौड़ (ओड राजपूत)",
+            age = 28,
+            education = "MBBS, MD (SMS Medical College)",
+            areaType = AreaType.URBAN,
+            state = "राजस्थान (Rajasthan)",
+            district = "जयपुर (Jaipur)",
+            tehsilOrCity = "जयपुर नगर निगम (Jaipur City)",
+            villageOrWard = "वार्ड 18, वैशाली नगर",
+            workType = WorkType.GOVERNMENT_JOB,
+            designation = "चिकित्सा अधिकारी (Medical Officer)",
+            workLocation = "एसएमएस अस्पताल, जयपुर",
+            allowDirectCall = false,
+            allowWhatsApp = false
+        ),
+        SamajMember(
+            uid = "usr_04",
+            fullName = "इं. महेंद्र सिंह ओड",
+            gotraOrLineage = "पंवार (ओड राजपूत)",
+            age = 27,
+            education = "B.Tech (Computer Science)",
+            areaType = AreaType.RURAL,
+            state = "राजस्थान (Rajasthan)",
+            district = "जयपुर (Jaipur)",
+            tehsilOrCity = "सांगानेर (Sanganer)",
+            villageOrWard = "मुहाना (Muhana)",
+            workType = WorkType.PRIVATE_JOB,
+            designation = "सीनियर सॉफ्टवेयर आर्किटेक्ट",
+            workLocation = "इन्फोसिस कैंपस, जयपुर",
+            allowDirectCall = false,
+            allowWhatsApp = true,
+            publicPhoneIfAllowed = "+91 97845 33901",
+            adminRole = AdminRole.DISTRICT_ADMIN,
+            adminState = "राजस्थान (Rajasthan)",
+            adminDistrict = "जयपुर (Jaipur)"
+        ),
+        SamajMember(
+            uid = "usr_05",
+            fullName = "ठाकुर भंवरलाल सिंह ओड",
+            gotraOrLineage = "भाटी (ओड राजपूत)",
+            age = 54,
+            education = "M.A. (History), JNVU Jodhpur",
+            areaType = AreaType.RURAL,
+            state = "राजस्थान (Rajasthan)",
+            district = "जोधपुर (Jodhpur)",
+            tehsilOrCity = "मंडोर (Mandore)",
+            villageOrWard = "दईजर (Daijar)",
+            workType = WorkType.GOVERNMENT_JOB,
+            designation = "प्रधानाचार्य (Principal - राजकीय उच्च माध्यमिक विद्यालय)",
+            workLocation = "मंडोर, जोधपुर",
+            allowDirectCall = true,
+            allowWhatsApp = true,
+            publicPhoneIfAllowed = "+91 94141 88220",
+            adminRole = AdminRole.STATE_ADMIN,
+            adminState = "राजस्थान (Rajasthan)",
+            adminDistrict = "जोधपुर (Jodhpur)"
+        ),
+        SamajMember(
+            uid = "usr_06",
+            fullName = "कुंवर हर्षवर्धन ओड",
+            gotraOrLineage = "चौहान (ओड राजपूत)",
+            age = 22,
+            education = "UPSC / RAS मुख्य परीक्षा अभ्यर्थी (B.A. Hons)",
+            areaType = AreaType.RURAL,
+            state = "राजस्थान (Rajasthan)",
+            district = "जयपुर (Jaipur)",
+            tehsilOrCity = "आमेर (Amber)",
+            villageOrWard = "अचरोल (Achrol)",
+            workType = WorkType.STUDENT,
+            designation = "सिविल सेवा प्रतियोगी छात्र (UPSC Aspirant)",
+            workLocation = "गोपालपुरा बाईपास, जयपुर",
+            allowDirectCall = false,
+            allowWhatsApp = false
+        ),
+        SamajMember(
+            uid = "usr_07",
+            fullName = "सेठ दिलीप भाई ओड",
+            gotraOrLineage = "सोलंकी (ओड राजपूत)",
+            age = 41,
+            education = "B.Com, LLB",
+            areaType = AreaType.URBAN,
+            state = "गुजरात (Gujarat)",
+            district = "अहमदाबाद (Ahmedabad)",
+            tehsilOrCity = "अहमदाबाद महानगर (AMC)",
+            villageOrWard = "वार्ड 12, बोपल-घाटलोडिया",
+            workType = WorkType.BUSINESS,
+            designation = "चेयरमैन (राजपूत बिल्डकॉन एंड स्टोन एक्सपोर्ट्स)",
+            workLocation = "एसजी हाईवे, अहमदाबाद",
+            allowDirectCall = true,
+            allowWhatsApp = true,
+            publicPhoneIfAllowed = "+91 98980 65112"
+        ),
+        SamajMember(
+            uid = "usr_08",
+            fullName = "सूबेदार मेजर रणवीर सिंह ओड",
+            gotraOrLineage = "तंवर (ओड राजपूत)",
+            age = 46,
+            education = "स्नातक (भारतीय थल सेना)",
+            areaType = AreaType.RURAL,
+            state = "हरियाणा (Haryana)",
+            district = "हिसार (Hisar)",
+            tehsilOrCity = "हांसी (Hansi)",
+            villageOrWard = "सोरखी (Sorkhi)",
+            workType = WorkType.GOVERNMENT_JOB,
+            designation = "सूबेदार मेजर (भारतीय सेना - राजपूताना राइफल्स)",
+            workLocation = "हिसार सैन्य छावनी, हरियाणा",
+            allowDirectCall = false,
+            allowWhatsApp = true,
+            publicPhoneIfAllowed = "+91 94162 44091"
+        ),
+        SamajMember(
+            uid = "usr_09",
+            fullName = "श्रीमती अंजलि सिंह ओड",
+            gotraOrLineage = "सिसोदिया (ओड राजपूत)",
+            age = 31,
+            education = "M.Tech (Structural Engineering)",
+            areaType = AreaType.URBAN,
+            state = "राजस्थान (Rajasthan)",
+            district = "उदयपुर (Udaipur)",
+            tehsilOrCity = "उदयपुर सिटी (Udaipur City)",
+            villageOrWard = "वार्ड 7, हिरण मगरी सेक्टर-4",
+            workType = WorkType.PRIVATE_JOB,
+            designation = "प्रोजेक्ट मैनेजर (L&T Construction)",
+            workLocation = "उदयपुर, राजस्थान",
+            allowDirectCall = false,
+            allowWhatsApp = false
+        ),
+        SamajMember(
+            uid = "usr_10",
+            fullName = "ठाकुर देवेंद्र सिंह ओड",
+            gotraOrLineage = "परमार (ओड राजपूत)",
+            age = 36,
+            education = "M.Sc. (Agriculture)",
+            areaType = AreaType.RURAL,
+            state = "मध्य प्रदेश (Madhya Pradesh)",
+            district = "उज्जैन (Ujjain)",
+            tehsilOrCity = "घट्टिया (Ghatiya)",
+            villageOrWard = "पानबिहार (Panbihar)",
+            workType = WorkType.BUSINESS,
+            designation = "संचालक (मालवा एग्रो एवं सीड्स कंपनी)",
+            workLocation = "उज्जैन, मध्य प्रदेश",
+            allowDirectCall = true,
+            allowWhatsApp = true,
+            publicPhoneIfAllowed = "+91 94250 91234",
+            adminRole = AdminRole.DISTRICT_ADMIN,
+            adminState = "मध्य प्रदेश (Madhya Pradesh)",
+            adminDistrict = "उज्जैन (Ujjain)"
+        )
+    )
+
+    // Initial Secure 1-on-1 & Regional Group Chat Rooms (Section 4.5 of PRD)
+    fun buildInitialChatRooms(members: List<SamajMember>): List<ChatRoom> {
+        val vikram = members.find { it.uid == "usr_02" } ?: members.first()
+        val poonam = members.find { it.uid == "usr_03" } ?: members.first()
+        val mahendra = members.find { it.uid == "usr_04" } ?: members.first()
+        val bhanwar = members.find { it.uid == "usr_05" } ?: members.first()
+
+        return listOf(
+            // 1-on-1 Direct Chats (Instagram-style with Hidden Phone Numbers)
+            ChatRoom(
+                chatId = "dm_usr_current_01_usr_02",
+                type = ChatRoomType.DIRECT_MESSAGE,
+                title = vikram.fullName,
+                subtitle = "${vikram.designation} • ${vikram.villageOrWard}, ${vikram.district}",
+                regionBadge = "पाटन, गुजरात",
+                peerMember = vikram,
+                messages = listOf(
+                    ChatMessage(
+                        id = "m1",
+                        senderId = vikram.uid,
+                        senderName = vikram.fullName,
+                        text = "जय माता जसमा जी की भाई साहब! अगले माह पाटन धाम में समाज का वार्षिक महासम्मेलन आयोजित हो रहा है।",
+                        timeLabel = "10:15 AM"
+                    ),
+                    ChatMessage(
+                        id = "m2",
+                        senderId = "usr_current_01",
+                        senderName = "ठाकुर राजवीर सिंह ओड",
+                        text = "जय माता जसमा जी की विक्रम भाई! जयपुर जिले और सांगानेर ब्लॉक से हम ५० से अधिक समाज बंधु साथ पधार रहे हैं।",
+                        timeLabel = "10:18 AM"
+                    ),
+                    ChatMessage(
+                        id = "m3",
+                        senderId = vikram.uid,
+                        senderName = vikram.fullName,
+                        text = "बहुत ही हर्ष की बात है! पाटन धर्मशाला में सभी के ठहरने की उत्तम व्यवस्था कर दी गई है।",
+                        timeLabel = "10:21 AM"
+                    )
+                )
+            ),
+            ChatRoom(
+                chatId = "dm_usr_current_01_usr_04",
+                type = ChatRoomType.DIRECT_MESSAGE,
+                title = mahendra.fullName,
+                subtitle = "${mahendra.designation} • ${mahendra.villageOrWard}, ${mahendra.district}",
+                regionBadge = "मुहाना, जयपुर",
+                peerMember = mahendra,
+                messages = listOf(
+                    ChatMessage(
+                        id = "m4",
+                        senderId = mahendra.uid,
+                        senderName = mahendra.fullName,
+                        text = "राम-राम राजवीर जी! मैंने डायरेक्टरी में देखा आप भी मुहाना (सांगानेर) से हैं। इस रविवार गाँव की बैठक में मिलते हैं।",
+                        timeLabel = "कल"
+                    ),
+                    ChatMessage(
+                        id = "m5",
+                        senderId = "usr_current_01",
+                        senderName = "ठाकुर राजवीर सिंह ओड",
+                        text = "जय माता जसमा जी की महेंद्र भाई! बिल्कुल, रविवार सुबह १० बजे समाज भवन में मिलते हैं।",
+                        timeLabel = "कल"
+                    )
+                )
+            ),
+            ChatRoom(
+                chatId = "dm_usr_current_01_usr_03",
+                type = ChatRoomType.DIRECT_MESSAGE,
+                title = poonam.fullName,
+                subtitle = "${poonam.designation} • ${poonam.tehsilOrCity}",
+                regionBadge = "जयपुर शहर",
+                peerMember = poonam,
+                messages = listOf(
+                    ChatMessage(
+                        id = "m6",
+                        senderId = poonam.uid,
+                        senderName = poonam.fullName,
+                        text = "नमस्कार भाई साहब, जयपुर में समाज के बुजुर्गों के लिए निःशुल्क स्वास्थ्य शिविर के आयोजन हेतु आपका मार्गदर्शन चाहिए।",
+                        timeLabel = "सोमवार"
+                    )
+                )
+            ),
+            ChatRoom(
+                chatId = "dm_usr_current_01_usr_05",
+                type = ChatRoomType.DIRECT_MESSAGE,
+                title = bhanwar.fullName,
+                subtitle = "${bhanwar.designation} • ${bhanwar.district}",
+                regionBadge = "मंडोर, जोधपुर",
+                peerMember = bhanwar,
+                messages = listOf(
+                    ChatMessage(
+                        id = "m7",
+                        senderId = bhanwar.uid,
+                        senderName = bhanwar.fullName,
+                        text = "जय माता जसमा! मारवाड़ क्षेत्र के प्राचीन ओड राजपूत वंशावली दस्तावेज मैंने संकलित किए हैं।",
+                        timeLabel = "रविवार"
+                    )
+                )
+            ),
+
+            // Regional Community Group Chats (State / District / Village Level - Section 4.5)
+            ChatRoom(
+                chatId = "grp_rj_jaipur_samaj",
+                type = ChatRoomType.REGIONAL_GROUP,
+                title = "जयपुर जिला ओड राजपूत समाज ग्रुप",
+                subtitle = "जिला स्तरीय समूह • सांगानेर, आमेर एवं जयपुर महानगर",
+                regionBadge = "जिला ग्रुप • 418 सदस्य",
+                memberCount = 418,
+                isJoined = true,
+                messages = listOf(
+                    ChatMessage(
+                        id = "gm1",
+                        senderId = "usr_04",
+                        senderName = "इं. महेंद्र सिंह ओड",
+                        text = "सभी समाज बंधुओं को सूचित किया जाता है कि आगामी पूर्णिमा को माता जसमा की महाआरती एवं प्रतिभा सम्मान समारोह आयोजित होगा।",
+                        timeLabel = "11:05 AM"
+                    ),
+                    ChatMessage(
+                        id = "gm2",
+                        senderId = "usr_03",
+                        senderName = "डॉ. पूनम कंवर ओड",
+                        text = "समारोह में १०वीं और १२वीं में ८५% से अधिक अंक लाने वाले समाज के छात्र-छात्राओं को सम्मानित किया जाएगा।",
+                        timeLabel = "11:30 AM"
+                    )
+                )
+            ),
+            ChatRoom(
+                chatId = "grp_gj_patan_dham",
+                type = ChatRoomType.REGIONAL_GROUP,
+                title = "पाटन धाम माता जसमा सेवा मंडल (अखिल भारतीय)",
+                subtitle = "राष्ट्रीय समूह • सहस्रलिंग तालाब पाटन धाम यात्रा एवं इतिहास",
+                regionBadge = "राष्ट्रीय ग्रुप • 1,280 सदस्य",
+                memberCount = 1280,
+                isJoined = true,
+                messages = listOf(
+                    ChatMessage(
+                        id = "gm3",
+                        senderId = "usr_02",
+                        senderName = "कुंवर विक्रम सिंह ओड",
+                        text = "जय सती शिरोमणि माता जसमा! पाटन मंदिर परिसर में नए यात्री निवास का निर्माण कार्य पूर्ण हो चुका है।",
+                        timeLabel = "09:40 AM"
+                    )
+                )
+            ),
+            ChatRoom(
+                chatId = "grp_youth_career",
+                type = ChatRoomType.REGIONAL_GROUP,
+                title = "ओड राजपूत युवा रोजगार एवं प्रशासनिक ग्रुप",
+                subtitle = "युवा नेटवर्किंग • सरकारी नौकरी, UPSC/RAS एवं व्यापार मार्गदर्शन",
+                regionBadge = "युवा ग्रुप • 865 सदस्य",
+                memberCount = 865,
+                isJoined = true,
+                messages = listOf(
+                    ChatMessage(
+                        id = "gm4",
+                        senderId = "usr_06",
+                        senderName = "कुंवर हर्षवर्धन ओड",
+                        text = "जयपुर में RAS और इंजीनियरिंग की तैयारी करने वाले युवाओं के लिए निःशुल्क टेस्ट सीरीज और नोट्स उपलब्ध हैं।",
+                        timeLabel = "कल"
+                    )
+                )
+            )
+        )
+    }
+}

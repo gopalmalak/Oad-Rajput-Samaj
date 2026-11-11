@@ -1,0 +1,939 @@
+package com.example.ui.components
+
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Policy
+import androidx.compose.material.icons.filled.ReportProblem
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.example.ui.theme.AlertCrimson
+import com.example.ui.theme.BrightGold
+import com.example.ui.theme.CardPureWhite
+import com.example.ui.theme.DeepMaroon
+import com.example.ui.theme.DeepSaffron
+import com.example.ui.theme.HeritageGold
+import com.example.ui.theme.IvoryBackground
+import com.example.ui.theme.PrivacyGreen
+import com.example.ui.theme.RoyalMaroon
+import com.example.ui.theme.SaffronPrimary
+import com.example.ui.theme.SoftGoldCream
+import com.example.ui.theme.TextDarkBrown
+import com.example.ui.theme.TextMutedBrown
+
+/**
+ * 1. GOOGLE PLAY UGC POLICY: 3-DOTS (⋮) CONTEXT MENU FOR CONTENT REPORTING & USER BLOCKING
+ * Placed on every Social Post card, Reel overlay, Comment item, and Member Profile.
+ */
+@Composable
+fun UgcThreeDotsMenuButton(
+    targetContentLabel: String,
+    targetUserName: String,
+    onReportSubmitted: (reason: String) -> Unit,
+    onBlockUserConfirmed: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconTint: Color = RoyalMaroon,
+    containerColor: Color = Color.Transparent,
+    testTagPrefix: String = "ugc_context_menu"
+) {
+    val context = LocalContext.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
+    var showBlockConfirmDialog by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(containerColor)
+                .testTag("${testTagPrefix}_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "रिपोर्ट या ब्लॉक विकल्प (More Options)",
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            modifier = Modifier
+                .background(CardPureWhite)
+                .border(1.2.dp, HeritageGold, RoundedCornerShape(12.dp))
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = "🚨 रिपोर्ट करें (Report Abuse / Inappropriate Content)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.5.sp,
+                            color = AlertCrimson
+                        )
+                        Text(
+                            text = "स्पैम, अभद्र भाषा, अनुचित मीडिया या फर्जी प्रोफाइल",
+                            fontSize = 10.5.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.ReportProblem,
+                        contentDescription = "Report Abuse",
+                        tint = AlertCrimson,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    showReportDialog = true
+                },
+                modifier = Modifier.testTag("${testTagPrefix}_report_item")
+            )
+
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
+
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = "🚫 ब्लॉक करें (Block User)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.5.sp,
+                            color = RoyalMaroon
+                        )
+                        Text(
+                            text = "'$targetUserName' के सभी पोस्ट, रील्स व चैट तुरंत छुपाएँ",
+                            fontSize = 10.5.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Block,
+                        contentDescription = "Block User",
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    showBlockConfirmDialog = true
+                },
+                modifier = Modifier.testTag("${testTagPrefix}_block_item")
+            )
+        }
+    }
+
+    if (showReportDialog) {
+        ReportAbuseDialog(
+            targetContentLabel = targetContentLabel,
+            targetUserName = targetUserName,
+            onDismiss = { showReportDialog = false },
+            onConfirmReport = { selectedReason ->
+                showReportDialog = false
+                onReportSubmitted(selectedReason)
+                Toast.makeText(
+                    context,
+                    "धन्यवाद, आपकी रिपोर्ट एडमिन टीम को भेज दी गई है।",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        )
+    }
+
+    if (showBlockConfirmDialog) {
+        Dialog(onDismissRequest = { showBlockConfirmDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = CardPureWhite,
+                border = BorderStroke(2.dp, HeritageGold),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = null,
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "🚫 यूज़र को ब्लॉक करें (Block User)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            color = RoyalMaroon
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "क्या आप '$targetUserName' को ब्लॉक करना चाहते हैं?\n\n" +
+                            "• इस यूज़र के सभी सोशल पोस्ट, रील्स, कमेंट्स और चैट संदेश आपकी स्क्रीन से तुरंत हटा दिए जाएंगे।\n" +
+                            "• यह ब्लॉक एडमिन सुरक्षा लॉग में भी दर्ज हो जाएगा।",
+                        fontSize = 13.sp,
+                        color = TextDarkBrown,
+                        lineHeight = 19.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showBlockConfirmDialog = false },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, HeritageGold)
+                        ) {
+                            Text("रद्द करें", color = RoyalMaroon, fontWeight = FontWeight.Bold)
+                        }
+
+                        Button(
+                            onClick = {
+                                showBlockConfirmDialog = false
+                                onBlockUserConfirmed()
+                                Toast.makeText(
+                                    context,
+                                    "🚫 '$targetUserName' को ब्लॉक कर दिया गया है।",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .testTag("confirm_block_user_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Block,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("हाँ, ब्लॉक करें", fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dialog allowing the user to select an abuse reason (Spam, Harassment, Inappropriate Media, Fake Profile)
+ * and submit it to the Super Admin Moderation Queue.
+ */
+@Composable
+fun ReportAbuseDialog(
+    targetContentLabel: String,
+    targetUserName: String,
+    onDismiss: () -> Unit,
+    onConfirmReport: (String) -> Unit
+) {
+    val reasons = listOf(
+        "स्पैम या भ्रामक प्रचार (Spam)",
+        "उत्पीड़न या अभद्र भाषा (Harassment)",
+        "अनुचित फोटो या वीडियो (Inappropriate Media)",
+        "फर्जी प्रोफाइल या गलत पहचान (Fake Profile)"
+    )
+    var selectedReason by remember { mutableStateOf(reasons.first()) }
+    var extraNote by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = CardPureWhite,
+            border = BorderStroke(2.dp, HeritageGold),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.ReportProblem,
+                            contentDescription = null,
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "🚨 सामग्री की रिपोर्ट करें",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            color = RoyalMaroon
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = RoyalMaroon)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Surface(
+                    color = SoftGoldCream.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = "रिपोर्ट का विषय: $targetContentLabel",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = RoyalMaroon
+                        )
+                        Text(
+                            text = "संबंधित यूज़र: $targetUserName",
+                            fontSize = 11.5.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "कृपया रिपोर्ट करने का कारण चुनें (Select Reason):",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = RoyalMaroon
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                reasons.forEachIndexed { index, reason ->
+                    val isSelected = selectedReason == reason
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { selectedReason = reason }
+                            .testTag("report_reason_option_$index"),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) SoftGoldCream else IvoryBackground,
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) SaffronPrimary else HeritageGold.copy(alpha = 0.6f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = { selectedReason = reason },
+                                colors = RadioButtonDefaults.colors(selectedColor = SaffronPrimary)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = reason,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                color = TextDarkBrown
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = extraNote,
+                    onValueChange = { extraNote = it },
+                    label = { Text("अतिरिक्त विवरण (वैकल्पिक)") },
+                    placeholder = { Text("यदि कोई अन्य जानकारी हो तो यहाँ लिखें...") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("report_extra_note_input"),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronPrimary,
+                        unfocusedBorderColor = HeritageGold
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("रद्द करें", color = RoyalMaroon)
+                    }
+                    Button(
+                        onClick = {
+                            val fullReason = if (extraNote.isNotBlank()) {
+                                "$selectedReason — (${extraNote.trim()})"
+                            } else {
+                                selectedReason
+                            }
+                            onConfirmReport(fullReason)
+                        },
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("submit_abuse_report_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                    ) {
+                        Text(
+                            text = "रिपोर्ट सबमिट करें",
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 2. GOOGLE DATA SAFETY POLICY: ACCOUNT & DATA DELETION FLOW + PRIVACY POLICY LINK CARD
+ * Placed in ProfileBioDataScreen.kt under Privacy / Settings.
+ */
+@Composable
+fun AccountDeletionAndPrivacyComplianceCard(
+    onOpenPrivacyPolicyDialog: () -> Unit,
+    onConfirmDeleteAccountAndData: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var showDeleteConfirmModal by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = CardPureWhite,
+        border = BorderStroke(1.5.dp, HeritageGold),
+        shadowElevation = 2.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Security,
+                    contentDescription = null,
+                    tint = RoyalMaroon,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "गोपनीयता, डेटा सुरक्षा एवं अकाउंट नियंत्रण",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.5.sp,
+                        color = RoyalMaroon
+                    )
+                    Text(
+                        text = "Google Play Data Safety & User Privacy Controls",
+                        fontSize = 11.5.sp,
+                        color = TextMutedBrown
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 1. In-App Privacy Policy & Terms of Service Viewer Button
+            OutlinedButton(
+                onClick = onOpenPrivacyPolicyDialog,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("profile_privacy_policy_button"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.4.dp, RoyalMaroon),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = SoftGoldCream.copy(alpha = 0.65f),
+                    contentColor = RoyalMaroon
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Policy,
+                    contentDescription = "Privacy Policy",
+                    tint = DeepSaffron,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "गोपनीयता नीति (Privacy Policy) एवं नियम व शर्तें (Terms of Service)",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.5.sp,
+                    color = RoyalMaroon,
+                    maxLines = 1
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 2. Prominent Red Outlined Button for Account & Data Deletion
+            OutlinedButton(
+                onClick = { showDeleteConfirmModal = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("delete_account_and_data_button"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.8.dp, AlertCrimson),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color(0xFFFFEBEE),
+                    contentColor = AlertCrimson
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteForever,
+                    contentDescription = "Delete Account & Data",
+                    tint = AlertCrimson,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "⚠️ मेरा अकाउंट एवं डेटा डिलीट करें (Delete Account & Data)",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.sp,
+                    color = AlertCrimson
+                )
+            }
+        }
+    }
+
+    if (showDeleteConfirmModal) {
+        Dialog(onDismissRequest = { showDeleteConfirmModal = false }) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = CardPureWhite,
+                border = BorderStroke(2.dp, AlertCrimson),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "⚠️ अकाउंट एवं संपूर्ण डेटा स्थायी रूप से हटाएँ?",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.5.sp,
+                            color = AlertCrimson
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Surface(
+                        color = Color(0xFFFFEBEE),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "डिलीट की पुष्टि करने पर निम्नलिखित डेटा स्थायी रूप से हट जाएगा:",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                color = RoyalMaroon
+                            )
+                            Text(
+                                text = "• आपका व्यक्तिगत बायो-डाटा कार्ड, गोत्र व पता समाज डायरेक्टरी से हट जाएगा।",
+                                fontSize = 12.sp,
+                                color = TextDarkBrown
+                            )
+                            Text(
+                                text = "• आपके द्वारा अपलोड किए गए सभी सोशल पोस्ट्स, रील्स, स्टोरीज और रक्तदाता रिकॉर्ड मिटा दिए जाएंगे।",
+                                fontSize = 12.sp,
+                                color = TextDarkBrown
+                            )
+                            Text(
+                                text = "• आपके सभी व्यक्तिगत चैट संदेश और लॉगिन सेशन समाप्त हो जाएंगे और आपको लॉगिन स्क्रीन पर भेज दिया जाएगा।",
+                                fontSize = 12.sp,
+                                color = TextDarkBrown
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showDeleteConfirmModal = false },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.2.dp, RoyalMaroon)
+                        ) {
+                            Text("रद्द करें (Cancel)", color = RoyalMaroon, fontWeight = FontWeight.Bold)
+                        }
+
+                        Button(
+                            onClick = {
+                                showDeleteConfirmModal = false
+                                Toast.makeText(
+                                    context,
+                                    "आपका अकाउंट और व्यक्तिगत डेटा स्थायी रूप से हटा दिया गया है।",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                onConfirmDeleteAccountAndData()
+                            },
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .testTag("confirm_delete_account_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteForever,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "स्थायी डिलीट करें",
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 3. IN-APP PRIVACY POLICY & TERMS OF SERVICE VIEWER DIALOG
+ * Displays complete privacy statement:
+ * - Phone number encryption and hidden-number chat guarantee.
+ * - Explanation of data collected (Name, Gotra, Location, Work type).
+ * - Affirmation that community data is strictly private and never sold to third parties.
+ * - UGC Safety & Account Deletion rights.
+ */
+@Composable
+fun PrivacyPolicyAndTermsDialog(
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = CardPureWhite,
+            border = BorderStroke(2.2.dp, HeritageGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 600.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Royal Header
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
+                            )
+                        )
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = BrightGold,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "गोपनीयता नीति एवं नियम व शर्तें",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.5.sp
+                                )
+                                Text(
+                                    text = "Privacy Policy & Terms of Service • Oad Rajput Samaj",
+                                    color = SoftGoldCream,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close",
+                                tint = BrightGold
+                            )
+                        }
+                    }
+                }
+
+                // Scrollable Policy Body
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    _PolicySectionBlock(
+                        badgeTitle = "1. मोबाइल नंबर एन्क्रिप्शन एवं गुप्त चैट गारंटी (Phone Number Encryption & Hidden-Number Chat)",
+                        bodyHindi = "• ओड राजपूत समाज ऐप में आपका 10-अंकों का मोबाइल नंबर उच्च-स्तरीय एन्क्रिप्शन (SHA-256 / टोकनाइजेशन) के साथ सुरक्षित रखा जाता है।\n" +
+                            "• 'सुरक्षित समाज चैट (Secret Chat)' में बिना आपका मोबाइल नंबर प्रकट किए समाज बंधुओं से संवाद करने की पूर्ण गारंटी है।\n" +
+                            "• आपका फोन नंबर केवल तभी दिखेगा जब आप स्वयं 'प्रोफाइल गोपनीयता सेटिंग्स' में 'सीधे कॉल की अनुमति (Allow Direct Call)' या 'आपातकालीन रक्तदान कॉल' को चालू (ON) करेंगे।"
+                    )
+
+                    _PolicySectionBlock(
+                        badgeTitle = "2. एकत्रित किए जाने वाले डेटा का विवरण (Explanation of Data Collected)",
+                        bodyHindi = "समाज डायरेक्टरी, वंशावली और आपातकालीन सेवा केंद्र के सुचारू संचालन हेतु केवल निम्नलिखित आवश्यक जानकारी एकत्रित की जाती है:\n" +
+                            "• पूरा नाम एवं आयु (Full Name & Age)\n" +
+                            "• गोत्र / सूर्यवंश-रघुवंश शाखा (Gotra & Lineage)\n" +
+                            "• भौगोलिक स्थान: राज्य, जिला, तहसील/शहर एवं गाँव/वार्ड (State, District, Tehsil & Village)\n" +
+                            "• कार्य का प्रकार, पद एवं शैक्षणिक योग्यता (Work Type, Designation & Education)\n" +
+                            "• वैकल्पिक रक्त समूह (Blood Group for Emergency SOS)"
+                    )
+
+                    _PolicySectionBlock(
+                        badgeTitle = "3. तृतीय-पक्ष डेटा सुरक्षा व शून्य-बिक्री वचन (Strictly Private — Never Sold to Third Parties)",
+                        bodyHindi = "• हम स्पष्ट रूप से वचन देते हैं कि ओड राजपूत समाज के किसी भी सदस्य का व्यक्तिगत डेटा, बायो-डाटा, फोटो या संपर्क सूत्र पूर्णतः निजी एवं सुरक्षित है।\n" +
+                            "• यह डेटा किसी भी तृतीय-पक्ष विज्ञापन कंपनी, डेटा ब्रोकर या बाहरी संस्था को कभी भी बेचा, साझा या किराए पर नहीं दिया जाता है।"
+                    )
+
+                    _PolicySectionBlock(
+                        badgeTitle = "4. यूज़र-जनरेटेड कंटेंट (UGC) मर्यादा एवं रिपोर्ट/ब्लॉक नियम (Google Play UGC Policy)",
+                        bodyHindi = "• समाज फ़ीड, रील्स, स्टोरी या चैट में किसी भी प्रकार की अभद्र भाषा, राजनैतिक द्वेष, स्पैम, भ्रामक या अनुचित मीडिया पोस्ट करना सख्त वर्जित है।\n" +
+                            "• प्रत्येक पोस्ट, रील, कमेंट और प्रोफाइल पर 3-डॉटेड (⋮) मेनू में '🚨 रिपोर्ट करें' और '🚫 ब्लॉक करें' की सुविधा उपलब्ध है। उल्लंघन करने वाले खाते को सुपर एडमिन द्वारा तुरंत प्रतिबंधित किया जाता है।"
+                    )
+
+                    _PolicySectionBlock(
+                        badgeTitle = "5. अकाउंट एवं डेटा स्थायी रूप से डिलीट करने का अधिकार (Account & Data Deletion Right)",
+                        bodyHindi = "• Google Play Data Safety नीति के अंतर्गत प्रत्येक सदस्य को किसी भी समय अपना अकाउंट और संपूर्ण व्यक्तिगत डेटा हटाने का पूर्ण अधिकार है।\n" +
+                            "• आप 'प्रोफाइल व बायो-डाटा' स्क्रीन में जाकर '⚠️ मेरा अकाउंट एवं डेटा डिलीट करें' बटन दबाकर अपना बायो-डाटा, पोस्ट्स और चैट तुरंत स्थायी रूप से डिलीट कर सकते हैं।"
+                    )
+                }
+
+                HorizontalDivider(color = HeritageGold.copy(alpha = 0.5f))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("close_privacy_policy_dialog_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "मैंने गोपनीयता नीति एवं शर्तें पढ़ ली हैं (I Understand)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _PolicySectionBlock(
+    badgeTitle: String,
+    bodyHindi: String
+) {
+    Surface(
+        color = SoftGoldCream.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, HeritageGold),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = badgeTitle,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp,
+                color = RoyalMaroon
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = bodyHindi,
+                fontSize = 12.sp,
+                color = TextDarkBrown,
+                lineHeight = 18.sp
+            )
+        }
+    }
+}
+
+/**
+ * 4. COMMUNITY GUIDELINES FIRST-TIME POST AGREEMENT CHECKBOX
+ * Shown before publishing a new Post, Reel, or Story via the "+" creator modal.
+ */
+@Composable
+fun CommunityGuidelinesAgreementCheckbox(
+    isAccepted: Boolean,
+    onAcceptedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = "community_guidelines_checkbox"
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isAccepted) SoftGoldCream.copy(alpha = 0.7f) else Color(0xFFFFF8E1),
+        border = BorderStroke(
+            width = 1.3.dp,
+            color = if (isAccepted) PrivacyGreen else SaffronPrimary
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onAcceptedChange(!isAccepted) }
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = isAccepted,
+                onCheckedChange = onAcceptedChange,
+                colors = CheckboxDefaults.colors(
+                    checkedColor = PrivacyGreen,
+                    uncheckedColor = RoyalMaroon,
+                    checkmarkColor = Color.White
+                )
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "मैं समाज की मर्यादा और नियमों के पालन की सहमति देता हूँ।",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.5.sp,
+                    color = RoyalMaroon
+                )
+                Text(
+                    text = "अभद्र, भ्रामक या समाज विरोधी पोस्ट करने पर खाता ब्लॉक किया जा सकता है।",
+                    fontSize = 10.5.sp,
+                    color = TextMutedBrown
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.Gavel,
+                contentDescription = null,
+                tint = if (isAccepted) PrivacyGreen else DeepSaffron,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}

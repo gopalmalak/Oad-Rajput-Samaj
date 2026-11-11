@@ -1,0 +1,883 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FilterAltOff
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Work
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.example.model.AreaType
+import com.example.model.LgdLocationRegistry
+import com.example.model.SamajMember
+import com.example.model.WorkType
+import com.example.ui.components.AdmobBannerAd
+import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.UgcThreeDotsMenuButton
+import com.example.ui.theme.BrightGold
+import com.example.ui.theme.CardPureWhite
+import com.example.ui.theme.DeepMaroon
+import com.example.ui.theme.DeepSaffron
+import com.example.ui.theme.HeritageGold
+import com.example.ui.theme.IvoryBackground
+import com.example.ui.theme.PrivacyGreen
+import com.example.ui.theme.RoyalMaroon
+import com.example.ui.theme.SaffronPrimary
+import com.example.ui.theme.SoftGoldCream
+import com.example.ui.theme.TextDarkBrown
+import com.example.ui.theme.TextMutedBrown
+import com.example.viewmodel.SamajUiState
+
+@Composable
+fun DirectorySearchScreen(
+    uiState: SamajUiState,
+    availableStates: List<String>,
+    availableDistricts: List<String>,
+    availableTehsilsOrCities: List<String>,
+    availableVillages: List<String>,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectAreaType: (AreaType?) -> Unit,
+    onSelectState: (String?) -> Unit,
+    onSelectDistrict: (String?) -> Unit,
+    onSelectTehsilOrCity: (String?) -> Unit,
+    onSelectVillage: (String?) -> Unit,
+    onClearAllFilters: () -> Unit,
+    onStartSecretChat: (SamajMember) -> Unit,
+    onInspectMemberBio: (SamajMember?) -> Unit,
+    onReportMember: (SamajMember, String) -> Unit = { _, _ -> },
+    onBlockMember: (SamajMember) -> Unit = {}
+) {
+    var locallyBlockedIds by remember { mutableStateOf(setOf<String>()) }
+    val members = uiState.filteredMembers.filterNot { it.uid in locallyBlockedIds }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(IvoryBackground)
+    ) {
+        // 1. FILTER & SEARCH CONTROL HEADER
+        Surface(
+            color = CardPureWhite,
+            shadowElevation = 4.dp,
+            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                // Search Bar + Reset Filter Button
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = uiState.searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("directory_search_input"),
+                        placeholder = {
+                            Text(
+                                "नाम, गोत्र, पद या गाँव से खोजें...",
+                                fontSize = 13.sp
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = SaffronPrimary
+                            )
+                        },
+                        trailingIcon = {
+                            if (uiState.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchQueryChange("") }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SaffronPrimary,
+                            unfocusedBorderColor = HeritageGold
+                        )
+                    )
+
+                    if (uiState.filterAreaType != null || uiState.filterState != null || uiState.searchQuery.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = onClearAllFilters,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SoftGoldCream)
+                                .border(1.dp, HeritageGold, RoundedCornerShape(10.dp))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FilterAltOff,
+                                contentDescription = "Reset Filters",
+                                tint = RoyalMaroon
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Rural / Urban Filter Chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "क्षेत्र:",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RoyalMaroon
+                    )
+                    FilterChip(
+                        selected = uiState.filterAreaType == null,
+                        onClick = { onSelectAreaType(null) },
+                        label = { Text("सभी (All)", fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SaffronPrimary,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                    FilterChip(
+                        selected = uiState.filterAreaType == AreaType.RURAL,
+                        onClick = { onSelectAreaType(AreaType.RURAL) },
+                        label = { Text("ग्रामीण (Rural)", fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SaffronPrimary,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                    FilterChip(
+                        selected = uiState.filterAreaType == AreaType.URBAN,
+                        onClick = { onSelectAreaType(AreaType.URBAN) },
+                        label = { Text("शहरी (Urban)", fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SaffronPrimary,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Row 1 Cascading Dropdowns: State & District
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    _CascadingFilterSelector(
+                        label = "राज्य (State)",
+                        selectedValue = uiState.filterState,
+                        options = availableStates,
+                        enabled = true,
+                        onSelect = onSelectState,
+                        modifier = Modifier.weight(1f)
+                    )
+                    _CascadingFilterSelector(
+                        label = "जिला (District)",
+                        selectedValue = uiState.filterDistrict,
+                        options = availableDistricts,
+                        enabled = uiState.filterState != null,
+                        onSelect = onSelectDistrict,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Row 2 Cascading Dropdowns: Tehsil/Block/City & Village/Ward
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    _CascadingFilterSelector(
+                        label = if (uiState.filterAreaType == AreaType.URBAN) {
+                            "शहर / नगर (City)"
+                        } else {
+                            "तहसील / शहर (Tehsil/City)"
+                        },
+                        selectedValue = uiState.filterTehsilOrCity,
+                        options = availableTehsilsOrCities,
+                        enabled = uiState.filterDistrict != null,
+                        onSelect = onSelectTehsilOrCity,
+                        modifier = Modifier.weight(1f)
+                    )
+                    _CascadingFilterSelector(
+                        label = if (uiState.filterAreaType == AreaType.URBAN) {
+                            "वार्ड (Ward)"
+                        } else {
+                            "गाँव / वार्ड (Village)"
+                        },
+                        selectedValue = uiState.filterVillage,
+                        options = availableVillages,
+                        enabled = uiState.filterTehsilOrCity != null || availableVillages.isNotEmpty(),
+                        onSelect = onSelectVillage,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 2. DIRECTORY RESULTS + LIVE DEMOGRAPHIC STATS BANNER
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("directory_member_list"),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 80.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // LIVE STATS BANNER (Section 4.4 of PRD: सांख्यिकी)
+            item {
+                _DemographicStatsCard(
+                    scopeTitle = uiState.activeRegionStatsTitle,
+                    filteredMembers = members
+                )
+            }
+
+            if (members.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                        border = BorderStroke(1.dp, HeritageGold)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "चयनित फ़िल्टर में कोई सदस्य नहीं मिला",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = onClearAllFilters,
+                                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                            ) {
+                                Text("सभी फ़िल्टर रीसेट करें (Show All)")
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(members, key = { it.uid }) { member ->
+                    _DirectoryMemberCard(
+                        member = member,
+                        isCurrentUser = member.uid == uiState.currentUser.uid,
+                        onStartSecretChat = { onStartSecretChat(member) },
+                        onViewBioCard = { onInspectMemberBio(member) },
+                        onReportMember = { reason -> onReportMember(member, reason) },
+                        onBlockMember = {
+                            locallyBlockedIds = locallyBlockedIds + member.uid
+                            onBlockMember(member)
+                        }
+                    )
+                }
+
+                item {
+                    AdmobBannerAd(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp)
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
+        }
+    }
+
+    // DIGITAL BIO-DATA POPUP FOR ANY DIRECTORY MEMBER
+    if (uiState.selectedMemberBioModal != null) {
+        val m = uiState.selectedMemberBioModal
+        Dialog(onDismissRequest = { onInspectMemberBio(null) }) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = CardPureWhite,
+                border = BorderStroke(2.dp, HeritageGold),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RoyalMemberAvatar(
+                            initials = m.avatarInitials,
+                            size = 56.dp,
+                            avatarStyleId = m.avatarStyleId
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = m.fullName,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            )
+                            Text(
+                                text = "${m.gotraOrLineage} • आयु ${m.age} वर्ष",
+                                fontSize = 12.5.sp,
+                                color = DeepSaffron,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (m.uid != uiState.currentUser.uid) {
+                            UgcThreeDotsMenuButton(
+                                targetContentLabel = "सदस्य प्रोफाइल: ${m.fullName}",
+                                targetUserName = m.fullName,
+                                onReportSubmitted = { reason -> onReportMember(m, reason) },
+                                onBlockUserConfirmed = {
+                                    locallyBlockedIds = locallyBlockedIds + m.uid
+                                    onBlockMember(m)
+                                    onInspectMemberBio(null)
+                                },
+                                iconTint = RoyalMaroon,
+                                testTagPrefix = "member_modal_ugc_menu_${m.uid}"
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = HeritageGold
+                    )
+                    _BioRow("शिक्षा (Education)", m.education)
+                    _BioRow("क्षेत्र का प्रकार", m.areaType.hindiLabel)
+                    _BioRow("पता (Location)", m.formattedLocation)
+                    _BioRow("कार्य का प्रकार", m.workType.hindiLabel)
+                    _BioRow("पद (Designation)", m.designation)
+                    _BioRow("कार्यस्थल (Workplace)", m.workLocation)
+                    _BioRow(
+                        "मोबाइल गोपनीयता",
+                        if (m.allowDirectCall) m.publicPhoneIfAllowed else "${m.maskedPhoneHint} (चैट द्वारा संपर्क करें)"
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { onInspectMemberBio(null) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("बंद करें")
+                        }
+                        if (m.uid != uiState.currentUser.uid) {
+                            Button(
+                                onClick = { onStartSecretChat(m) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                            ) {
+                                Text("गुप्त चैट करें")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _BioRow(label: String, value: String) {
+    PaddingValues(vertical = 4.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            color = TextMutedBrown,
+            modifier = Modifier.weight(0.42f)
+        )
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextDarkBrown,
+            modifier = Modifier.weight(0.58f)
+        )
+    }
+}
+
+@Composable
+private fun _CascadingFilterSelector(
+    label: String,
+    selectedValue: String?,
+    options: List<String>,
+    enabled: Boolean,
+    onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var isManualTyping by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        Box {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = enabled) { expanded = true },
+                shape = RoundedCornerShape(10.dp),
+                color = if (!enabled) Color(0xFFF3EFEA) else if (selectedValue != null || isManualTyping) SoftGoldCream else CardPureWhite,
+                border = BorderStroke(
+                    width = if (selectedValue != null || isManualTyping) 1.6.dp else 1.dp,
+                    color = if (selectedValue != null || isManualTyping) SaffronPrimary else HeritageGold
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = selectedValue ?: if (isManualTyping) "खुद टाइप करें..." else label,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (selectedValue != null || isManualTyping) FontWeight.Bold else FontWeight.Medium,
+                        color = if (!enabled) Color.Gray else if (selectedValue != null || isManualTyping) RoyalMaroon else TextMutedBrown,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = if (enabled) DeepSaffron else Color.Gray,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("सभी दिखाएँ (All)") },
+                    onClick = {
+                        expanded = false
+                        isManualTyping = false
+                        onSelect(null)
+                    }
+                )
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            expanded = false
+                            isManualTyping = false
+                            onSelect(option)
+                        }
+                    )
+                }
+                HorizontalDivider(color = HeritageGold.copy(alpha = 0.5f))
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = LgdLocationRegistry.ADD_MANUALLY_OPTION,
+                            color = DeepSaffron,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        isManualTyping = true
+                        onSelect("")
+                    }
+                )
+            }
+        }
+
+        if (isManualTyping) {
+            OutlinedTextField(
+                value = selectedValue ?: "",
+                onValueChange = { typed ->
+                    onSelect(typed.ifBlank { null })
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                placeholder = { Text(label, fontSize = 11.sp) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        tint = SaffronPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = {
+                            isManualTyping = false
+                            onSelect(null)
+                        },
+                        modifier = Modifier.size(20.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Clear,
+                            contentDescription = "Close manual",
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SaffronPrimary,
+                    unfocusedBorderColor = HeritageGold
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun _DemographicStatsCard(
+    scopeTitle: String,
+    filteredMembers: List<SamajMember>
+) {
+    // Scale sample count realistically so village/district/state level numbers reflect community scale
+    val registeredCount = filteredMembers.size
+    val govtCount = filteredMembers.count { it.workType == WorkType.GOVERNMENT_JOB }
+    val privateCount = filteredMembers.count { it.workType == WorkType.PRIVATE_JOB }
+    val businessCount = filteredMembers.count { it.workType == WorkType.BUSINESS }
+    val studentCount = filteredMembers.count { it.workType == WorkType.STUDENT }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.6.dp, HeritageGold)
+    ) {
+        Column(
+            modifier = Modifier
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
+                    )
+                )
+                .padding(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.15f))
+                        .border(1.dp, BrightGold, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Groups,
+                        contentDescription = null,
+                        tint = BrightGold,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "क्षेत्रीय समाज सांख्यिकी (Live Region Stats)",
+                        color = BrightGold,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = scopeTitle,
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+                Surface(
+                    color = BrightGold,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "$registeredCount सदस्य",
+                        color = DeepMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 10.dp),
+                color = BrightGold.copy(alpha = 0.4f)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceAround
+            ) {
+                _StatCounterPill("सरकारी जॉब", govtCount)
+                _StatCounterPill("प्राइवेट जॉब", privateCount)
+                _StatCounterPill("व्यवसाय", businessCount)
+                _StatCounterPill("छात्र", studentCount)
+            }
+        }
+    }
+}
+
+@Composable
+private fun _StatCounterPill(label: String, count: Int) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = "$count",
+            color = BrightGold,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 15.5.sp
+        )
+        Text(
+            text = label,
+            color = SoftGoldCream,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
+private fun _DirectoryMemberCard(
+    member: SamajMember,
+    isCurrentUser: Boolean,
+    onStartSecretChat: () -> Unit,
+    onViewBioCard: () -> Unit,
+    onReportMember: (String) -> Unit = {},
+    onBlockMember: () -> Unit = {}
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onViewBioCard() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.3.dp, HeritageGold),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                RoyalMemberAvatar(
+                    initials = member.avatarInitials,
+                    size = 52.dp,
+                    avatarStyleId = member.avatarStyleId
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isCurrentUser) "${member.fullName} (आप)" else member.fullName,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = SoftGoldCream,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, HeritageGold)
+                            ) {
+                                Text(
+                                    text = if (member.areaType == AreaType.RURAL) "ग्रामीण" else "शहरी",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DeepSaffron,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (!isCurrentUser) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                UgcThreeDotsMenuButton(
+                                    targetContentLabel = "सदस्य प्रोफाइल: ${member.fullName}",
+                                    targetUserName = member.fullName,
+                                    onReportSubmitted = onReportMember,
+                                    onBlockUserConfirmed = onBlockMember,
+                                    iconTint = RoyalMaroon,
+                                    testTagPrefix = "member_card_ugc_menu_${member.uid}"
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "${member.gotraOrLineage} • ${member.education}",
+                        fontSize = 12.sp,
+                        color = DeepSaffron,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Work,
+                            contentDescription = null,
+                            tint = RoyalMaroon,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${member.designation} (${member.workType.shortHindi}) • ${member.workLocation}",
+                            fontSize = 12.8.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextDarkBrown
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = TextMutedBrown,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = member.formattedLocation,
+                            fontSize = 12.2.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 10.dp),
+                color = HeritageGold.copy(alpha = 0.45f)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "Hidden Phone",
+                        tint = PrivacyGreen,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "नंबर गोपनीय (${member.maskedPhoneHint})",
+                        fontSize = 11.5.sp,
+                        color = PrivacyGreen,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onViewBioCard,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HeritageGold)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Badge,
+                            contentDescription = "Bio-Data",
+                            tint = RoyalMaroon,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("बायो-डाटा", fontSize = 12.sp, color = RoyalMaroon)
+                    }
+
+                    if (!isCurrentUser) {
+                        Button(
+                            onClick = onStartSecretChat,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Chat,
+                                contentDescription = "Secret Chat",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "गुप्त चैट",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "507532524254",
+    "project_id": "oad-rajput-samaj-84053",
+    "storage_bucket": "oad-rajput-samaj-84053.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:507532524254:android:ab9908c9fe6ee7314ee04f",
+        "android_client_info": {
+          "package_name": "com.aistudio.oadrajputsamaj.kxmzpq"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAF21FxQMUwjpMx2m1paRI-E-jSaH077OI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,1547 @@
+package com.example
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.TempleHindu
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.TempleHindu
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.model.AppMaintenanceConfig
+import com.example.model.AppOpenPopupBannerConfig
+import com.example.model.SamajServiceModule
+import com.example.ui.components.AdminEmailPasswordLoginDialog
+import com.example.ui.components.KeystoreFingerprintExtractor
+import com.example.ui.screens.AdminDashboardScreen
+import com.example.ui.screens.CreateContentBottomSheet
+import com.example.ui.screens.DedicatedSamajStoriesScreen
+import com.example.ui.screens.DirectorySearchScreen
+import com.example.ui.screens.FullScreenStoryViewerDialog
+import com.example.ui.screens.HomeHistoryScreen
+import com.example.ui.screens.IncomingEmergencyAlertDialog
+import com.example.ui.screens.LiveEmergencyTrackingScreen
+import com.example.ui.screens.LoginOtpScreen
+import com.example.ui.screens.ProfileBioDataScreen
+import com.example.ui.screens.SamajLiveStreamRoomDialog
+import com.example.ui.screens.SamajServiceModuleHostScreen
+import com.example.ui.screens.SecureChatScreen
+import com.example.ui.screens.SocialCommentsBottomSheet
+import com.example.ui.screens.UploadStoryModalDialog
+import com.example.ui.screens.VerifiedDigitalIdCardModalDialog
+import com.example.ui.screens.VerticalReelsPlayerSection
+import com.example.ui.theme.AlertCrimson
+import com.example.ui.theme.BrightGold
+import com.example.ui.theme.CardPureWhite
+import com.example.ui.theme.DeepMaroon
+import com.example.ui.theme.DeepSaffron
+import com.example.ui.theme.EmeraldVerified
+import com.example.ui.theme.HeritageGold
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.RoyalMaroon
+import com.example.ui.theme.SaffronPrimary
+import com.example.ui.theme.SoftGoldCream
+import com.example.ui.theme.TextDarkBrown
+import com.example.ui.theme.TextMutedBrown
+import com.example.ui.theme.WarmSandSurface
+import com.example.viewmodel.MainTab
+import com.example.viewmodel.SamajUiState
+import com.example.viewmodel.SamajViewModel
+
+import com.google.android.gms.ads.MobileAds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        // Initialize Google Mobile Ads SDK in a background thread
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                MobileAds.initialize(this@MainActivity) {}
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "MobileAds init failed: ${e.message}")
+            }
+        }
+
+        setContent {
+            MyApplicationTheme {
+                OadRajputSamajAppRoot()
+            }
+        }
+    }
+}
+
+@Composable
+fun OadRajputSamajAppRoot(
+    samajViewModel: SamajViewModel = viewModel()
+) {
+    val uiState by samajViewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var activeReelIdForCommentsTab by remember { mutableStateOf<String?>(null) }
+    var activeReelsTabStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
+    var showReelsTabUploadStoryModal by remember { mutableStateOf(false) }
+    var showDedicatedStoriesInReelsTab by remember { mutableStateOf(false) }
+    var showCreateContentSheet by remember { mutableStateOf(false) }
+
+    // Live Stream Simulator State (Host / Viewer Room)
+    var isLiveStreamRoomOpen by remember { mutableStateOf(false) }
+    var liveStreamTitle by remember {
+        mutableStateOf("॥ जय माता जसमा ओडन — समाज लाइव संवाद व महाआरती ॥")
+    }
+    var liveStreamTopic by remember {
+        mutableStateOf("🚩 कुलदेवी महाआरती व दर्शन")
+    }
+    var liveStreamUseMaaJasmaBg by remember { mutableStateOf(true) }
+    var liveViewerCount by remember { mutableIntStateOf(156) }
+
+    LaunchedEffect(Unit) {
+        KeystoreFingerprintExtractor.logFingerprintsInternally(context)
+        samajViewModel.syncWithRepository(context)
+    }
+
+    if (uiState.isShowingAdminDashboard) {
+        BackHandler { samajViewModel.setShowAdminDashboard(false) }
+        AdminDashboardScreen(
+            uiState = uiState,
+            samajViewModel = samajViewModel,
+            onExitToUserApp = { samajViewModel.setShowAdminDashboard(false) },
+            onLogoutAdmin = samajViewModel::logoutSuperAdmin
+        )
+    } else if (uiState.isShowingLoginScreen) {
+        BackHandler { samajViewModel.toggleLoginScreen(false) }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                LoginOtpScreen(
+                    uiState = uiState,
+                    onPhoneChange = samajViewModel::updateLoginPhone,
+                    onOtpChange = samajViewModel::updateLoginOtp,
+                    onRequestOtp = samajViewModel::requestOtp,
+                    onVerifyOtp = samajViewModel::verifyOtpAndLogin,
+                    onResetPhoneStep = samajViewModel::resetOtpStep,
+                    onSkipToDemoApp = { samajViewModel.toggleLoginScreen(false) },
+                    onActivateSuperAdminMode = samajViewModel::activateSuperAdminLoginOnOtpScreen,
+                    onAuthenticateSuperAdminRoot = samajViewModel::authenticateSuperAdminRoot,
+                    onSendFirebaseOtp = { phone, activity ->
+                        samajViewModel.sendOtp(phoneNumber = phone, activity = activity, isResend = false)
+                    },
+                    onResendFirebaseOtp = { activity ->
+                        samajViewModel.resendOtp(activity = activity)
+                    },
+                    onVerifyFirebaseOtp = { code ->
+                        samajViewModel.verifyOtp(code = code)
+                    },
+                    onGoogleSignInSuccess = samajViewModel::onGoogleSignInAuthenticated,
+                    onGoogleSignInError = samajViewModel::onGoogleSignInError,
+                    onOpenAdminEmailLoginDialog = { samajViewModel.setShowAdminEmailLoginDialog(true) }
+                )
+            }
+        }
+    } else if (uiState.maintenanceConfig.isMaintenanceModeEnabled && !uiState.isAdminLoggedIn) {
+        RoyalMaintenanceModeScreen(
+            config = uiState.maintenanceConfig,
+            onSuperAdminBypass = {
+                samajViewModel.setShowAdminDashboard(true)
+            }
+        )
+    } else if (uiState.activeEmergencyTrackingSession != null && uiState.isShowingLiveTrackingFullScreen) {
+        BackHandler { samajViewModel.setShowLiveTrackingFullScreen(false) }
+        LiveEmergencyTrackingScreen(
+            session = uiState.activeEmergencyTrackingSession!!,
+            onAdvanceRouteStep = samajViewModel::advanceLiveEmergencyRouteStep,
+            onTogglePauseSimulation = samajViewModel::togglePauseLiveTrackingSimulation,
+            onResetSimulation = samajViewModel::resetLiveTrackingSimulationToStart,
+            onUpdateGpsPermission = samajViewModel::updateLiveTrackingGpsPermissionStatus,
+            onMinimizeToRadar = { samajViewModel.setShowLiveTrackingFullScreen(false) },
+            onEndTrackingSession = samajViewModel::endEmergencyTrackingSession
+        )
+    } else {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = {
+                _RoyalTopAppBar(
+                    currentTab = uiState.currentTab,
+                    isAdminLoggedIn = uiState.isAdminLoggedIn,
+                    onOpenAdminDashboard = { samajViewModel.setShowAdminDashboard(true) },
+                    onOpenCreateContent = { showCreateContentSheet = true },
+                    onOpenLoginPreview = { samajViewModel.toggleLoginScreen(true) },
+                    onOpenReferral = { samajViewModel.toggleReferralSheet(true) }
+                )
+            },
+            bottomBar = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    _RoyalBottomNavigationBar(
+                        currentTab = uiState.currentTab,
+                        onSelectTab = { tab ->
+                            if (tab == MainTab.HOME_HISTORY && uiState.activeServiceModule != null) {
+                                samajViewModel.openServiceModule(null)
+                            }
+                            samajViewModel.selectTab(tab)
+                        }
+                    )
+                }
+            },
+            floatingActionButton = {
+                // Only show compact bottom-end FAB on Home Timeline Feed (homeFeedMode == 0 and no active utility module) or Profile Media Grid (selectedProfileTab == 0 && !isEditingProfile).
+                // Completely hidden on Reels tab, Home Reels mode, Utility Modules, and Profile Form/Bio-Data tabs so it never overlaps reel captions or form inputs.
+                val showCompactFab = (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 0 && uiState.activeServiceModule == null) ||
+                    (uiState.currentTab == MainTab.PROFILE_BIODATA && !uiState.isEditingProfile && uiState.selectedProfileTab == 0)
+
+                if (showCompactFab) {
+                    ExtendedFloatingActionButton(
+                        onClick = { showCreateContentSheet = true },
+                        modifier = Modifier
+                            .height(44.dp)
+                            .testTag("create_content_fab")
+                            .border(1.4.dp, HeritageGold, RoundedCornerShape(22.dp)),
+                        containerColor = SaffronPrimary,
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(22.dp),
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Create Content",
+                            tint = BrightGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "नया पोस्ट / रील डालें",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (uiState.currentTab) {
+                    MainTab.HOME_HISTORY -> {
+                        if (uiState.activeServiceModule != null) {
+                            SamajServiceModuleHostScreen(
+                                uiState = uiState,
+                                samajViewModel = samajViewModel,
+                                onBackToHome = { samajViewModel.openServiceModule(null) },
+                                onNavigateToSecretChat = {
+                                    samajViewModel.openServiceModule(null)
+                                    samajViewModel.selectTab(MainTab.SECURE_CHAT)
+                                }
+                            )
+                        } else {
+                            HomeHistoryScreen(
+                                uiState = uiState,
+                                suryavanshLineageList = samajViewModel.suryavanshLineageList,
+                                maaJasmaChapters = samajViewModel.maaJasmaChapters,
+                                yugaHistoryList = samajViewModel.yugaHistoryList,
+                                royalKingsList = samajViewModel.royalKingsList,
+                                onSelectHomeFeedMode = samajViewModel::selectHomeFeedMode,
+                                onToggleFollowAuthor = samajViewModel::toggleFollowAuthor,
+                                onTogglePostLike = samajViewModel::togglePostLike,
+                                onAddPostComment = samajViewModel::addPostComment,
+                                onToggleReelLike = samajViewModel::toggleReelLike,
+                                onAddReelComment = samajViewModel::addReelComment,
+                                onStoryViewed = samajViewModel::markStoryViewed,
+                                onPublishOwnStory = samajViewModel::publishOwnStory,
+                                onSelectHistorySection = samajViewModel::selectHistorySection,
+                                onLineageSearchQueryChange = samajViewModel::updateLineageSearchQuery,
+                                onSelectLineageEra = samajViewModel::selectLineageEraFilter,
+                                onToggleLineageEraExpanded = samajViewModel::toggleLineageEraExpanded,
+                                onAdjustFontScale = samajViewModel::adjustReaderFontScale,
+                                onOpenChapter = samajViewModel::openChapterDialog,
+                                onOpenReferralSheet = { samajViewModel.toggleReferralSheet(true) },
+                                onNavigateToDirectory = { samajViewModel.selectTab(MainTab.DIRECTORY) },
+                                onNavigateToProfileDashboard = { samajViewModel.selectTab(MainTab.PROFILE_BIODATA) },
+                                onOpenCreateContentSheet = { showCreateContentSheet = true },
+                                onOpenServiceModule = samajViewModel::openServiceModule,
+                                onReportContent = samajViewModel::reportUgcContent,
+                                onBlockUser = samajViewModel::blockUserAndHideContent,
+                                onDispatchEmergencyToHelper = { helper ->
+                                    samajViewModel.dispatchEmergencySignalToHelper(
+                                        helper = helper,
+                                        customDistressNoteHindi = uiState.selectedDistressReasonHindi
+                                    )
+                                },
+                                onOpenLiveTrackingScreen = {
+                                    samajViewModel.setShowLiveTrackingFullScreen(true)
+                                },
+                                liveViewerCount = liveViewerCount,
+                                onOpenLiveStreamRoom = {
+                                    isLiveStreamRoomOpen = true
+                                }
+                            )
+                        }
+                    }
+
+                    MainTab.REELS -> {
+                        if (showDedicatedStoriesInReelsTab) {
+                            DedicatedSamajStoriesScreen(
+                                stories = uiState.stories,
+                                followedAuthorIds = uiState.followedAuthorIds,
+                                followersCount = uiState.followersCount,
+                                followingCount = uiState.followingCount,
+                                onOpenStoryIndex = { idx -> activeReelsTabStoryViewerIndex = idx },
+                                onOpenUploadStoryModal = { showReelsTabUploadStoryModal = true },
+                                onToggleFollow = samajViewModel::toggleFollowAuthor,
+                                onNavigateToProfileDashboard = { samajViewModel.selectTab(MainTab.PROFILE_BIODATA) },
+                                onBackToReelsPlayer = { showDedicatedStoriesInReelsTab = false },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            // 100% Full-Screen Vertical Short Video Player (no top horizontal stories carousel crowding it)
+                            VerticalReelsPlayerSection(
+                                reels = uiState.reels,
+                                followedAuthorIds = uiState.followedAuthorIds,
+                                onToggleFollow = samajViewModel::toggleFollowAuthor,
+                                onToggleReelLike = samajViewModel::toggleReelLike,
+                                onOpenReelComments = { reel -> activeReelIdForCommentsTab = reel.id },
+                                onShareReel = { samajViewModel.toggleReferralSheet(true) },
+                                modifier = Modifier.fillMaxSize(),
+                                onReportReel = { reel, reason ->
+                                    samajViewModel.reportUgcContent("REEL", reel.id, reel.authorName, reason)
+                                },
+                                onBlockReelAuthor = { reel ->
+                                    samajViewModel.blockUserAndHideContent(reel.authorId, reel.authorName)
+                                },
+                                onOpenStoriesOption = {
+                                    showDedicatedStoriesInReelsTab = true
+                                }
+                            )
+                        }
+                        if (activeReelsTabStoryViewerIndex != null) {
+                            FullScreenStoryViewerDialog(
+                                stories = uiState.stories,
+                                initialIndex = activeReelsTabStoryViewerIndex ?: 0,
+                                followedAuthorIds = uiState.followedAuthorIds,
+                                onToggleFollow = samajViewModel::toggleFollowAuthor,
+                                onStoryViewed = samajViewModel::markStoryViewed,
+                                onOpenUploadStoryModal = {
+                                    activeReelsTabStoryViewerIndex = null
+                                    showReelsTabUploadStoryModal = true
+                                },
+                                onDismiss = { activeReelsTabStoryViewerIndex = null }
+                            )
+                        }
+                        if (showReelsTabUploadStoryModal) {
+                            UploadStoryModalDialog(
+                                onPublishStory = { title, subtitle, useMaaJasma ->
+                                    samajViewModel.publishOwnStory(title, subtitle, useMaaJasma)
+                                    showReelsTabUploadStoryModal = false
+                                    activeReelsTabStoryViewerIndex = 0
+                                },
+                                onDismiss = { showReelsTabUploadStoryModal = false }
+                            )
+                        }
+                        val reelForComments = uiState.reels.find { it.id == activeReelIdForCommentsTab }
+                        if (reelForComments != null) {
+                            SocialCommentsBottomSheet(
+                                contentTitle = reelForComments.reelTitleHindi,
+                                comments = reelForComments.comments,
+                                onSendComment = { text -> samajViewModel.addReelComment(reelForComments.id, text) },
+                                onDismiss = { activeReelIdForCommentsTab = null },
+                                onReportComment = { comment, reason ->
+                                    samajViewModel.reportUgcContent("COMMENT", comment.id, comment.authorName, reason)
+                                },
+                                onBlockCommentAuthor = { comment ->
+                                    samajViewModel.blockUserAndHideContent("", comment.authorName)
+                                }
+                            )
+                        }
+                    }
+
+                    MainTab.DIRECTORY -> {
+                        DirectorySearchScreen(
+                            uiState = uiState,
+                            availableStates = samajViewModel.getAvailableStates(),
+                            availableDistricts = samajViewModel.getAvailableDistricts(uiState.filterState),
+                            availableTehsilsOrCities = samajViewModel.getAvailableTehsilsOrCities(
+                                uiState.filterState,
+                                uiState.filterDistrict,
+                                uiState.filterAreaType
+                            ),
+                            availableVillages = samajViewModel.getAvailableVillages(
+                                uiState.filterState,
+                                uiState.filterDistrict,
+                                uiState.filterTehsilOrCity
+                            ),
+                            onSearchQueryChange = samajViewModel::setDirectorySearchQuery,
+                            onSelectAreaType = samajViewModel::setDirectoryAreaFilter,
+                            onSelectState = samajViewModel::setDirectoryStateFilter,
+                            onSelectDistrict = samajViewModel::setDirectoryDistrictFilter,
+                            onSelectTehsilOrCity = samajViewModel::setDirectoryTehsilFilter,
+                            onSelectVillage = samajViewModel::setDirectoryVillageFilter,
+                            onClearAllFilters = samajViewModel::clearDirectoryFilters,
+                            onStartSecretChat = samajViewModel::startOrOpenDirectChatWith,
+                            onInspectMemberBio = samajViewModel::showMemberBioModal,
+                            onReportMember = { member, reason ->
+                                samajViewModel.reportUgcContent("MEMBER_PROFILE", member.uid, member.fullName, reason)
+                            },
+                            onBlockMember = { member ->
+                                samajViewModel.blockUserAndHideContent(member.uid, member.fullName)
+                            }
+                        )
+                    }
+
+                    MainTab.SECURE_CHAT -> {
+                        SecureChatScreen(
+                            uiState = uiState,
+                            onSelectSubTab = samajViewModel::selectChatSubTab,
+                            onOpenChatRoom = samajViewModel::openChatRoom,
+                            onSendMessage = samajViewModel::sendChatMessage
+                        )
+                    }
+
+                    MainTab.PROFILE_BIODATA -> {
+                        ProfileBioDataScreen(
+                            uiState = uiState,
+                            onSetEditingMode = samajViewModel::setEditingProfile,
+                            onUpdateProfilePhoto = samajViewModel::updateProfilePhoto,
+                            onToggleProfileFollow = { samajViewModel.toggleFollowAuthor("self_profile_follow") },
+                            onSaveProfile = samajViewModel::saveUpdatedProfile,
+                            onOpenReferralSheet = { samajViewModel.toggleReferralSheet(true) },
+                            onPreviewOtpLoginScreen = { samajViewModel.toggleLoginScreen(true) },
+                            onSelectProfileTab = samajViewModel::selectProfileTab,
+                            onOpenCreateContentSheet = { showCreateContentSheet = true },
+                            onTogglePostLike = samajViewModel::togglePostLike,
+                            onAddPostComment = samajViewModel::addPostComment,
+                            onToggleReelLike = samajViewModel::toggleReelLike,
+                            onAddReelComment = samajViewModel::addReelComment,
+                            onSharePost = { samajViewModel.toggleReferralSheet(true) },
+                            onToggleDigitalIdOrientation = samajViewModel::toggleDigitalIdOrientation,
+                            onSetShowDigitalIdModal = samajViewModel::setShowDigitalIdModalInProfile,
+                            onUpdateBloodDonorStatus = samajViewModel::updateCurrentUserBloodDonorProfile,
+                            onDeleteAccountAndData = samajViewModel::deleteCurrentUserAccountAndData
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // GLOBAL INCOMING EMERGENCY ALERT POPUP (Displayed on User B's screen whenever User A dispatches an SOS signal)
+    val incomingAlert = uiState.incomingEmergencyAlert
+    if (incomingAlert != null) {
+        IncomingEmergencyAlertDialog(
+            alert = incomingAlert,
+            onAcceptAndNavigate = samajViewModel::acceptEmergencyAlertAndStartNavigation,
+            onDeclineAlert = samajViewModel::declineEmergencyAlert
+        )
+    }
+
+    // BLOCKING FORCE UPDATE DIALOG (SYSTEM 2)
+    val isClientOutdated = uiState.simulatedClientVersionCode < uiState.versionControlConfig.minimumSupportedVersionCode
+    if (isClientOutdated && !uiState.isShowingAdminDashboard && !uiState.isShowingLoginScreen) {
+        BlockingForceUpdateDialog(
+            currentVersionCode = uiState.simulatedClientVersionCode,
+            minRequiredVersionCode = uiState.versionControlConfig.minimumSupportedVersionCode,
+            latestVersionName = uiState.versionControlConfig.latestPlayStoreVersionName,
+            releaseNotesHindi = uiState.versionControlConfig.releaseNotesHindi,
+            playStoreUrl = uiState.versionControlConfig.playStoreUrl,
+            onSimulateUpdateToLatest = {
+                samajViewModel.setSimulatedClientVersionCode(102)
+            }
+        )
+    }
+
+    // APP-OPEN ANNOUNCEMENT POPUP BANNER DIALOG (Admin Controlled)
+    val showAppOpenPopup = uiState.popupBannerEnabled &&
+        !uiState.hasDismissedPopupBannerInSession &&
+        !uiState.isShowingAdminDashboard &&
+        !uiState.isShowingLoginScreen &&
+        !uiState.maintenanceConfig.isMaintenanceModeEnabled &&
+        !isClientOutdated &&
+        uiState.incomingEmergencyAlert == null &&
+        !(uiState.activeEmergencyTrackingSession != null && uiState.isShowingLiveTrackingFullScreen)
+
+    if (showAppOpenPopup) {
+        AppOpenAnnouncementPopupDialog(
+            config = uiState.popupBannerConfig,
+            onDismiss = samajViewModel::dismissPopupBannerForSession,
+            onActionClick = { targetUrl ->
+                samajViewModel.dismissPopupBannerForSession()
+                if (targetUrl.isNotBlank()) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                        context.startActivity(intent)
+                    } catch (_: Exception) {}
+                }
+            }
+        )
+    }
+
+    // SUPER ADMIN GMAIL / PASSWORD AUTHENTICATION MODAL
+    if (uiState.showAdminEmailLoginDialog) {
+        AdminEmailPasswordLoginDialog(
+            uiState = uiState,
+            samajViewModel = samajViewModel,
+            onDismiss = { samajViewModel.setShowAdminEmailLoginDialog(false) },
+            onSwitchToOtpLogin = {
+                samajViewModel.setShowAdminEmailLoginDialog(false)
+                samajViewModel.toggleLoginScreen(true)
+                samajViewModel.activateSuperAdminLoginOnOtpScreen()
+            }
+        )
+    }
+
+    // GLOBAL DIGITAL SAMAJ ID CARD MODAL (When opened from Samaj Services Hub or Profile)
+    if (uiState.showDigitalIdModalInProfile && uiState.currentTab != MainTab.PROFILE_BIODATA) {
+        val currentUserBloodGroup = uiState.currentUserBloodGroup.label
+        VerifiedDigitalIdCardModalDialog(
+            member = uiState.currentUser,
+            bloodGroupLabel = currentUserBloodGroup,
+            meta = uiState.digitalIdCardMeta,
+            isHorizontal = uiState.isDigitalIdHorizontal,
+            onToggleOrientation = samajViewModel::toggleDigitalIdOrientation,
+            onDismiss = { samajViewModel.setShowDigitalIdModalInProfile(false) }
+        )
+    }
+
+    // CONTENT CREATION BOTTOM SHEET (POST, REEL, STORY & GO LIVE)
+    if (showCreateContentSheet) {
+        CreateContentBottomSheet(
+            currentUser = uiState.currentUser,
+            onPublishFeedPost = samajViewModel::addNewFeedPost,
+            onPublishReel = samajViewModel::addNewReel,
+            onPublishStory = samajViewModel::publishOwnStory,
+            onStartLiveStream = { title, topic, useMaaJasma ->
+                liveStreamTitle = title
+                liveStreamTopic = topic
+                liveStreamUseMaaJasmaBg = useMaaJasma
+                isLiveStreamRoomOpen = true
+            },
+            onDismiss = { showCreateContentSheet = false }
+        )
+    }
+
+    // FULL-SCREEN HOST / COMMUNITY LIVE STREAMING ROOM DIALOG
+    if (isLiveStreamRoomOpen) {
+        SamajLiveStreamRoomDialog(
+            hostMember = uiState.currentUser,
+            streamTitle = liveStreamTitle,
+            streamTopic = liveStreamTopic,
+            useMaaJasmaBackground = liveStreamUseMaaJasmaBg,
+            initialViewerCount = liveViewerCount,
+            onViewerCountChanged = { updatedCount ->
+                liveViewerCount = updatedCount
+            },
+            onEndLive = {
+                isLiveStreamRoomOpen = false
+            }
+        )
+    }
+
+    // REFERRAL / INVITE SAMAJ FRIENDS DIALOG (Section 4.6 of PRD)
+    if (uiState.showReferralSheet) {
+        val appId = "com.aistudio.oadrajputsamaj.kxmzpq"
+        val playStoreReferralUrl = "https://play.google.com/store/apps/details?id=$appId&referrer=${uiState.currentUser.referralCode}"
+
+        _InviteSamajDialog(
+            uiState = uiState,
+            playStoreUrl = playStoreReferralUrl,
+            onDismiss = { samajViewModel.toggleReferralSheet(false) },
+            onShareViaSystem = {
+                val shareText = "॥ जय सती शिरोमणि माता जसमा ओडन ॥\n\n" +
+                    "ओड राजपूत समाज के गौरवशाली इतिहास, १०३ पीढ़ी सूर्यवंश-रघुवंश वंशावली, डायरेक्टरी और सुरक्षित चैट से जुड़ने के लिए नीचे दिए गए लिंक से ऐप डाउनलोड करें:\n\n" +
+                    "📲 प्ले स्टोर से डाउनलोड करें:\n" +
+                    "$playStoreReferralUrl\n\n" +
+                    "मेरा रेफरल कोड: ${uiState.currentUser.referralCode}"
+
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "समाज बंधुओं को आमंत्रित करें"))
+                samajViewModel.toggleReferralSheet(false)
+            },
+            onOpenPlayStore = {
+                val marketUri = Uri.parse("market://details?id=$appId&referrer=${uiState.currentUser.referralCode}")
+                val webFallbackUri = Uri.parse(playStoreReferralUrl)
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, marketUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                } catch (_: ActivityNotFoundException) {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, webFallbackUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun _RoyalTopAppBar(
+    currentTab: MainTab,
+    isAdminLoggedIn: Boolean,
+    onOpenAdminDashboard: () -> Unit,
+    onOpenCreateContent: () -> Unit,
+    onOpenLoginPreview: () -> Unit,
+    onOpenReferral: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
+                )
+            )
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "॥ जय माता जसमा ओडन ॥",
+                    color = BrightGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "ओड राजपूत समाज • ${currentTab.hindiTitle}",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isAdminLoggedIn) {
+                    OutlinedButton(
+                        onClick = onOpenAdminDashboard,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.2.dp, BrightGold),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = DeepMaroon,
+                            contentColor = BrightGold
+                        ),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("top_open_admin_console_button")
+                    ) {
+                        Text(
+                            text = "🛡️ एडमिन",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BrightGold
+                        )
+                    }
+                }
+
+                // Compact "+" icon in the top header bar (especially useful in Reels tab where bottom FAB is removed)
+                IconButton(
+                    onClick = onOpenCreateContent,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(SaffronPrimary, RoundedCornerShape(10.dp))
+                        .border(1.2.dp, BrightGold, RoundedCornerShape(10.dp))
+                        .testTag("top_create_content_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "नया पोस्ट / रील डालें",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // Quick toggle to test Mobile + OTP Login Screen with Maa Jasma Photo
+                OutlinedButton(
+                    onClick = onOpenLoginPreview,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BrightGold),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SoftGoldCream),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("top_login_preview_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhoneAndroid,
+                        contentDescription = "OTP Login Screen",
+                        tint = BrightGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "OTP",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SoftGoldCream
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenReferral,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                        .testTag("top_share_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Invite Friends",
+                        tint = BrightGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        // Golden Accent Bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(HeritageGold, BrightGold, HeritageGold)
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+private fun _RoyalBottomNavigationBar(
+    currentTab: MainTab,
+    onSelectTab: (MainTab) -> Unit
+) {
+    NavigationBar(
+        containerColor = CardPureWhite,
+        tonalElevation = 8.dp,
+        modifier = Modifier.border(
+            width = 1.2.dp,
+            color = HeritageGold,
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+        )
+    ) {
+        val items = listOf(
+            Triple(
+                MainTab.HOME_HISTORY,
+                Icons.Default.TempleHindu to Icons.Outlined.TempleHindu,
+                "गृह (फ़ीड)"
+            ),
+            Triple(
+                MainTab.REELS,
+                Icons.Default.PlayCircleFilled to Icons.Outlined.PlayCircleOutline,
+                "रील्स"
+            ),
+            Triple(
+                MainTab.DIRECTORY,
+                Icons.Default.Groups to Icons.Outlined.Groups,
+                "डायरेक्टरी"
+            ),
+            Triple(
+                MainTab.SECURE_CHAT,
+                Icons.AutoMirrored.Filled.Chat to Icons.AutoMirrored.Outlined.Chat,
+                "चैट"
+            ),
+            Triple(
+                MainTab.PROFILE_BIODATA,
+                Icons.Default.Badge to Icons.Outlined.Badge,
+                "प्रोफाइल"
+            )
+        )
+
+        items.forEach { (tab, icons, label) ->
+            val selected = currentTab == tab
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onSelectTab(tab) },
+                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                icon = {
+                    Icon(
+                        imageVector = if (selected) icons.first else icons.second,
+                        contentDescription = label
+                    )
+                },
+                label = {
+                    Text(
+                        text = label,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Color.White,
+                    selectedTextColor = RoyalMaroon,
+                    indicatorColor = SaffronPrimary,
+                    unselectedIconColor = RoyalMaroon.copy(alpha = 0.7f),
+                    unselectedTextColor = RoyalMaroon.copy(alpha = 0.75f)
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun _InviteSamajDialog(
+    uiState: SamajUiState,
+    playStoreUrl: String,
+    onDismiss: () -> Unit,
+    onShareViaSystem: () -> Unit,
+    onOpenPlayStore: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = CardPureWhite,
+            border = BorderStroke(2.dp, HeritageGold),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "समाज बंधुओं को आमंत्रित करें (Refer App)",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold
+                    ),
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "अपने गाँव, शहर और रिश्तेदारों को व्हाट्सएप या सोशल मीडिया पर सीधा गूगल प्ले स्टोर डाउनलोड लिंक भेजें ताकि संपूर्ण ओड राजपूत समाज एक मंच पर जुड़ सके।",
+                    style = MaterialTheme.typography.bodyMedium.copy(color = TextDarkBrown),
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    color = SoftGoldCream,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.2.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "आपका समाज रेफरल कोड",
+                            fontSize = 11.5.sp,
+                            color = RoyalMaroon
+                        )
+                        Text(
+                            text = uiState.currentUser.referralCode,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = DeepSaffron
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = playStoreUrl,
+                            fontSize = 10.5.sp,
+                            color = TextDarkBrown,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Direct Play Store Action Button
+                OutlinedButton(
+                    onClick = onOpenPlayStore,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .testTag("open_play_store_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, RoyalMaroon),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SoftGoldCream.copy(alpha = 0.6f),
+                        contentColor = RoyalMaroon
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircleFilled,
+                        contentDescription = "Open on Play Store",
+                        tint = DeepSaffron,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "गूगल प्ले स्टोर पर खोलें",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp,
+                        color = RoyalMaroon
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("बंद करें")
+                    }
+                    Button(
+                        onClick = onShareViaSystem,
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("share_referral_link_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("व्हाट्सएप / शेयर करें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// SYSTEM 1: ROYAL APP MAINTENANCE MODE SCREEN (KILL-SWITCH ACTIVE)
+// ============================================================================
+@Composable
+fun RoyalMaintenanceModeScreen(
+    config: AppMaintenanceConfig,
+    onSuperAdminBypass: () -> Unit
+) {
+    val context = LocalContext.current
+
+    Surface(
+        color = DeepMaroon,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            DeepMaroon,
+                            RoyalMaroon,
+                            Color(0xFF2A0006)
+                        )
+                    )
+                )
+                .statusBarsPadding()
+                .padding(20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                // Royal Sacred Crest
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.35f),
+                    border = BorderStroke(2.dp, BrightGold),
+                    modifier = Modifier.size(88.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Maintenance Icon",
+                            tint = BrightGold,
+                            modifier = Modifier.size(46.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Text(
+                    text = "॥ जय सती शिरोमणि माता जसमा ओडन ॥",
+                    color = BrightGold,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = "समाज ऐप मेंटेनेंस कार्य प्रगति पर है",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = "Maintenance & Core System Upgrade",
+                    color = SoftGoldCream,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // Information & Notice Card
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                    border = BorderStroke(1.5.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = config.maintenanceNoticeHindi,
+                            color = TextDarkBrown,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 21.sp
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Surface(
+                            color = WarmSandSurface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SaffronPrimary.copy(alpha = 0.5f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = DeepSaffron,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "अपेक्षित पुनः प्रारंभ: ${config.scheduledResumeTime}",
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${config.emergencyContactPhone}"))
+                                    context.startActivity(dialIntent)
+                                } catch (_: Exception) {}
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, DeepMaroon)
+                        ) {
+                            Icon(imageVector = Icons.Default.Call, contentDescription = null, tint = DeepMaroon, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "आपातकालीन हेल्पलाइन: ${config.emergencyContactPhone}",
+                                color = DeepMaroon,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Discreet Master Root Admin Bypass Button at Bottom
+            OutlinedButton(
+                onClick = onSuperAdminBypass,
+                border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = BrightGold),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+                    .testTag("maintenance_admin_bypass_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AdminPanelSettings,
+                    contentDescription = "Admin Bypass",
+                    tint = BrightGold,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "🛡️ सुपर एडमिन लॉगिन / बाईपास (Root: 9009342038)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
+// SYSTEM 2: BLOCKING FORCE UPDATE MODAL DIALOG
+// ============================================================================
+@Composable
+fun BlockingForceUpdateDialog(
+    currentVersionCode: Int,
+    minRequiredVersionCode: Int,
+    latestVersionName: String,
+    releaseNotesHindi: String,
+    playStoreUrl: String,
+    onSimulateUpdateToLatest: () -> Unit
+) {
+    val context = LocalContext.current
+
+    Dialog(onDismissRequest = { /* Blocking, cannot dismiss until updated */ }) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(2.dp, BrightGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("blocking_force_update_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = DeepMaroon,
+                    border = BorderStroke(1.5.dp, BrightGold),
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = "Force Update",
+                            tint = BrightGold,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "॥ जय सती शिरोमणि माता जसमा ओडन ॥",
+                    color = DeepSaffron,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Text(
+                    text = "📲 नया ऐप संस्करण अनिवार्य है!",
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = "App Update Required to Continue",
+                    color = TextMutedBrown,
+                    fontSize = 11.sp
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Surface(
+                    color = WarmSandSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("आपका वर्तमान संस्करण:", fontSize = 11.sp, color = TextMutedBrown)
+                            Text("v$currentVersionCode (पुराना)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AlertCrimson)
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("अनिवार्य नवीनतम संस्करण:", fontSize = 11.sp, color = TextMutedBrown)
+                            Text("v$minRequiredVersionCode ($latestVersionName)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = EmeraldVerified)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "नया क्या है? (Release Highlights):",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RoyalMaroon,
+                    modifier = Modifier.align(Alignment.Start)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Surface(
+                    color = Color(0xFFF1F8E9),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = releaseNotesHindi,
+                        color = TextDarkBrown,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Button(
+                    onClick = {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(playStoreUrl))
+                            context.startActivity(intent)
+                        } catch (e: ActivityNotFoundException) {
+                            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(playStoreUrl))
+                            context.startActivity(webIntent)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .testTag("force_update_play_store_button")
+                ) {
+                    Icon(imageVector = Icons.Default.PlayCircleFilled, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "🚀 Google Play Store से अभी अपडेट करें",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                        color = Color.White
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = onSimulateUpdateToLatest,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HeritageGold),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("simulate_force_update_success_button")
+                ) {
+                    Text(
+                        text = "⚙️ [डेमो मोड] ऐप अपडेट सिमुलेट करें (Code: 102)",
+                        fontSize = 10.sp,
+                        color = TextDarkBrown
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// APP-OPEN ANNOUNCEMENT POPUP BANNER DIALOG (SUPER ADMIN CONTROLLED)
+// ============================================================================
+@Composable
+fun AppOpenAnnouncementPopupDialog(
+    config: AppOpenPopupBannerConfig,
+    onDismiss: () -> Unit,
+    onActionClick: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val targetLink = config.effectiveDestinationUrl
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(2.dp, BrightGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("app_open_popup_announcement_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header Image Container with top-right [✕] dismiss button — clickable to open destinationUrl
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clickable {
+                            if (targetLink.isNotBlank()) {
+                                onActionClick(targetLink)
+                            }
+                        }
+                        .testTag("popup_banner_clickable_image")
+                ) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(config.imageUrl.ifBlank { R.drawable.img_maa_jasma_shrine })
+                            .crossfade(true)
+                            .placeholder(R.drawable.img_maa_jasma_shrine)
+                            .error(R.drawable.img_maa_jasma_shrine)
+                            .build(),
+                        contentDescription = config.titleHindi,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                    )
+
+                    // Subtle radiant overlay gradient for royal aesthetic
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.45f),
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.35f)
+                                    )
+                                )
+                            )
+                    )
+
+                    // Top Left Sacred Badge
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = DeepMaroon.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, BrightGold),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "🚩 समाज आधिकारिक सूचना",
+                            color = BrightGold,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    // Top Right Circular Close Icon Button [✕]
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(36.dp)
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            .border(1.2.dp, Color.White, CircleShape)
+                            .testTag("dismiss_popup_banner_icon_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Popup",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Announcement Body Content
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Text(
+                        text = "॥ जय सती शिरोमणि माता जसमा ओडन ॥",
+                        color = DeepSaffron,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Text(
+                        text = config.titleHindi,
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Surface(
+                        color = WarmSandSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = config.descriptionHindi,
+                            color = TextDarkBrown,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Action Buttons Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, HeritageGold),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("dismiss_popup_banner_button")
+                        ) {
+                            Text(
+                                text = "ठीक है / बंद करें",
+                                fontSize = 11.5.sp,
+                                color = TextDarkBrown,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (config.actionButtonTextHindi.isNotBlank()) {
+                            Button(
+                                onClick = { onActionClick(targetLink) },
+                                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .height(42.dp)
+                                    .testTag("action_popup_banner_button")
+                            ) {
+                                Text(
+                                    text = config.actionButtonTextHindi,
+                                    fontSize = 11.5.sp,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+

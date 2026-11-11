@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Oad Rajput Samaj</string>
+    <string name="jai_maa_jasma">॥ जय सती शिरोमणि माता जसमा ओडन ॥</string>
+    <string name="tab_home_history">गृह (इतिहास)</string>
+    <string name="tab_directory">समाज डायरेक्टरी</string>
+    <string name="tab_secure_chat">सुरक्षित चैट</string>
+    <string name="tab_profile_biodata">बायो-डाटा</string>
+    <string name="privacy_phone_hidden">आपका मोबाइल नंबर पूरी तरह गोपनीय है। बिना अनुमति किसी को नहीं दिखता।</string>
+</resources>

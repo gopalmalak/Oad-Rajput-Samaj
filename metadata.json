@@ -1,0 +1,6 @@
+{
+  "name": "Oad Rajput Samaj",
+  "description": "Community networking, bio-data directory, secure messaging, and cultural history platform for the Oad Rajput Samaj.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
