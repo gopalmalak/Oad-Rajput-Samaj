@@ -232,10 +232,22 @@ fun OadRajputSamajAppRoot(
     } else if (uiState.maintenanceConfig.isMaintenanceModeEnabled && !uiState.isAdminLoggedIn) {
         RoyalMaintenanceModeScreen(
             config = uiState.maintenanceConfig,
-            onSuperAdminBypass = {
-                samajViewModel.setShowAdminDashboard(true)
+            onAdminLoginClick = {
+                samajViewModel.setShowAdminEmailLoginDialog(true)
             }
         )
+        if (uiState.showAdminEmailLoginDialog) {
+            AdminEmailPasswordLoginDialog(
+                uiState = uiState,
+                samajViewModel = samajViewModel,
+                onDismiss = { samajViewModel.setShowAdminEmailLoginDialog(false) },
+                onSwitchToOtpLogin = {
+                    samajViewModel.setShowAdminEmailLoginDialog(false)
+                    samajViewModel.toggleLoginScreen(true)
+                    samajViewModel.activateSuperAdminLoginOnOtpScreen()
+                }
+            )
+        }
     } else if (uiState.activeEmergencyTrackingSession != null && uiState.isShowingLiveTrackingFullScreen) {
         BackHandler { samajViewModel.setShowLiveTrackingFullScreen(false) }
         LiveEmergencyTrackingScreen(
@@ -1013,7 +1025,7 @@ private fun _InviteSamajDialog(
 @Composable
 fun RoyalMaintenanceModeScreen(
     config: AppMaintenanceConfig,
-    onSuperAdminBypass: () -> Unit
+    onAdminLoginClick: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -1161,26 +1173,26 @@ fun RoyalMaintenanceModeScreen(
                 }
             }
 
-            // Discreet Master Root Admin Bypass Button at Bottom
+            // Secure Chief Administrator Login Button at Bottom
             OutlinedButton(
-                onClick = onSuperAdminBypass,
+                onClick = onAdminLoginClick,
                 border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.7f)),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = BrightGold),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp)
-                    .testTag("maintenance_admin_bypass_button")
+                    .testTag("maintenance_admin_login_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.AdminPanelSettings,
-                    contentDescription = "Admin Bypass",
+                    contentDescription = "Admin Login",
                     tint = BrightGold,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "🛡️ सुपर एडमिन लॉगिन / बाईपास (Root: 9009342038)",
+                    text = "🛡️ मुख्य प्रशासक लॉगिन (Super Admin Login)",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )

@@ -15,17 +15,17 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun `verify AdMob test config constants`() {
+  fun `verify AdMob test config constants and test mode`() {
     assertEquals("ca-app-pub-3940256099942544~3347511713", com.example.ui.components.AdMobConfig.TEST_APP_ID)
     assertEquals("ca-app-pub-3940256099942544/6300978111", com.example.ui.components.AdMobConfig.TEST_BANNER_AD_UNIT_ID)
+    assertEquals("ca-app-pub-3940256099942544/6300978111", com.example.ui.components.AdMobConfig.PRODUCTION_BANNER_AD_UNIT_ID)
+    assertTrue(com.example.ui.components.AdMobConfig.IS_TEST_MODE)
     assertEquals(com.example.ui.components.AdMobConfig.TEST_BANNER_AD_UNIT_ID, com.example.ui.components.AdMobConfig.activeBannerAdUnitId)
   }
 
   @Test
-  fun `verify Super Admin authorized email whitelist`() {
-    val whitelist = com.example.viewmodel.SamajViewModel.AUTHORIZED_ADMIN_EMAILS
-    assertTrue(whitelist.contains("admin@oadrajputsamaj.org"))
-    assertTrue(whitelist.contains("gopalmalak71@gmail.com"))
+  fun `verify Super Admin Firestore dynamic config path`() {
+    assertEquals("admin_config/super_admin", com.example.viewmodel.SamajViewModel.SUPER_ADMIN_CONFIG_PATH)
   }
 
   @Test

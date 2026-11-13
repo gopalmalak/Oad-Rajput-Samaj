@@ -133,7 +133,7 @@ fun AdminEnterpriseControlSystemsTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "🏛️ मास्टर रूट 9009342038 • 6 एंटरप्राइज कंट्रोल सिस्टम्स",
+                            text = "🏛️ सुपर एडमिन पोर्टल • 6 एंटरप्राइज कंट्रोल सिस्टम्स",
                             color = RoyalMaroon,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
@@ -339,7 +339,7 @@ private fun _EnterpriseSystem1SubAdminManagerCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "👑 मास्टर रूट (9009342038) द्वारा नया STATE_ADMIN / DISTRICT_ADMIN नियुक्त करें",
+                            text = "👑 मुख्य प्रशासक द्वारा नया STATE_ADMIN / DISTRICT_ADMIN नियुक्त करें",
                             color = DeepMaroon,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
@@ -1268,7 +1268,7 @@ private fun _EnterpriseSystem4DataExporterCard(
                     report = report,
                     onShareReport = {
                         val csvText = buildString {
-                            appendLine("॥ ओड राजपूत समाज मास्टर एडमिन (9009342038) — आधिकारिक डेटा रिपोर्ट ॥")
+                            appendLine("॥ ओड राजपूत समाज मुख्य प्रशासक — आधिकारिक डेटा रिपोर्ट ॥")
                             appendLine("फाइल: ${report.fileName} (${report.generatedAtHindi})")
                             appendLine(report.summaryNoteHindi)
                             appendLine(report.tableHeaders.joinToString(" | "))

@@ -83,19 +83,19 @@ jobs:
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo "$SIGNING_KEY_BASE64" | base64 --decode > "${{ github.workspace }}/upload-keystore.jks"
-          if [ ! -s "${{ github.workspace }}/upload-keystore.jks" ]; then
+          echo "$SIGNING_KEY_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+          if [ ! -s "${{ github.workspace }}/my-upload-key.jks" ]; then
             echo "::error::Failed to decode keystore file!"
             exit 1
           fi
-          echo "Production keystore successfully reconstructed."
+          echo "Production keystore successfully reconstructed as my-upload-key.jks."
 
       - name: Grant Execute Permission to Gradle Wrapper
         run: chmod +x ./gradlew
 
       - name: Build Signed Production Release Bundle (AAB)
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/upload-keystore.jks
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -104,7 +104,7 @@ jobs:
         run: |
           ./gradlew bundleRelease --stacktrace
 
-      - name: Locate Generated Release AAB
+      - name: Locate and Verify Release AAB Signature
         id: find_aab
         run: |
           AAB_PATH=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
@@ -114,6 +114,9 @@ jobs:
           fi
           echo "AAB_PATH=$AAB_PATH" >> $GITHUB_ENV
           echo "Found release bundle at: $AAB_PATH"
+          echo "Verifying digital signature with jarsigner..."
+          jarsigner -verify -verbose -certs "$AAB_PATH"
+          echo "Digital signature verification succeeded!"
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
@@ -139,5 +142,5 @@ jobs:
       - name: Cleanup Keystore Post-Build
         if: always()
         run: |
-          rm -f "${{ github.workspace }}/upload-keystore.jks"
-          echo "Production keystore removed from CI runner workspace."
+          rm -f "${{ github.workspace }}/my-upload-key.jks" "${{ github.workspace }}/upload-keystore.jks"
+          echo "Production keystore safely erased from CI runner workspace."

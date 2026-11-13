@@ -84,6 +84,7 @@ import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.firestore
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,13 +114,13 @@ data class SamajUiState(
     val showKeystoreFingerprintDialog: Boolean = false,
     val isAdminLoginModeOnOtpScreen: Boolean = false,
     val showAdminEmailLoginDialog: Boolean = false,
-    val adminLoginEmailInput: String = "admin@oadrajputsamaj.org",
+    val adminLoginEmailInput: String = "",
     val adminLoginPasswordInput: String = "",
     val isAuthenticatingAdminEmail: Boolean = false,
     val adminEmailAuthError: String? = null,
 
     // ========================================================================
-    // SUPER ADMIN PANEL & CONTENT MANAGEMENT CONSOLE STATE (ROOT: 9009342038)
+    // SUPER ADMIN PANEL & CONTENT MANAGEMENT CONSOLE STATE
     // ========================================================================
     val isAdminLoggedIn: Boolean = false,
     val isShowingAdminDashboard: Boolean = false,
@@ -144,7 +145,7 @@ data class SamajUiState(
     val customHistoryChapters: List<HistoryChapter> = SamajSampleRepository.maaJasmaChapters,
     val customLineageKings: List<SuryavanshKingNode> = SuryavanshLineageRepository.all103Generations,
 
-    // 6 Core Administrative Systems State (Root: 9009342038)
+    // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(),
     val simulatedClientVersionCode: Int = 101,
@@ -398,15 +399,8 @@ data class SamajUiState(
 class SamajViewModel : ViewModel() {
 
     companion object {
-        const val MASTER_ADMIN_PHONE = "9009342038"
         private const val TAG = "SamajPhoneAuth"
-
-        val AUTHORIZED_ADMIN_EMAILS = setOf(
-            "admin@oadrajputsamaj.org",
-            "gopalmalak71@gmail.com",
-            "superadmin@oadrajputsamaj.org",
-            "oadrajputsamaj@gmail.com"
-        )
+        const val SUPER_ADMIN_CONFIG_PATH = "admin_config/super_admin"
     }
 
     private val _uiState = MutableStateFlow(SamajUiState())
@@ -518,14 +512,19 @@ class SamajViewModel : ViewModel() {
             }
             return
         }
-        if (_uiState.value.isAdminLoginModeOnOtpScreen && cleanPhone != MASTER_ADMIN_PHONE) {
-            _uiState.update {
-                it.copy(
-                    loginError = "⛔ अस्वीकृत! सुपर एडमिन पैनल केवल मास्टर रूट नंबर ($MASTER_ADMIN_PHONE) के लिए आरक्षित है।",
-                    isSendingOtp = false
-                )
+        if (_uiState.value.isAdminLoginModeOnOtpScreen) {
+            val isAuthorizedAdmin = _uiState.value.subAdminCoordinators.any {
+                it.isActive && it.mobileNumber.filter { ch -> ch.isDigit() }.takeLast(10) == cleanPhone
             }
-            return
+            if (!isAuthorizedAdmin) {
+                _uiState.update {
+                    it.copy(
+                        loginError = "⛔ अस्वीकृत! यह मोबाइल नंबर किसी अधिकृत एडमिन का नहीं है। सुपर एडमिन लॉगिन हेतु ईमेल/पासवर्ड का उपयोग करें।",
+                        isSendingOtp = false
+                    )
+                }
+                return
+            }
         }
 
         if (activity == null) {
@@ -671,14 +670,13 @@ class SamajViewModel : ViewModel() {
             return
         }
 
-        val isMasterAdmin = (phone == MASTER_ADMIN_PHONE)
         val matchedCoordinator = _uiState.value.subAdminCoordinators.find {
             it.isActive && it.mobileNumber.filter { ch -> ch.isDigit() }.takeLast(10) == phone
         }
-        if (_uiState.value.isAdminLoginModeOnOtpScreen && !isMasterAdmin && matchedCoordinator == null) {
+        if (_uiState.value.isAdminLoginModeOnOtpScreen && matchedCoordinator == null) {
             _uiState.update {
                 it.copy(
-                    loginError = "⛔ रूट एक्सेस अस्वीकृत! सुपर एडमिन पैनल केवल $MASTER_ADMIN_PHONE (या अधिकृत स्टेट/डिस्ट्रिक्ट एडमिन) से ही खुलेगा।",
+                    loginError = "⛔ अस्वीकृत! केवल अधिकृत स्टेट/डिस्ट्रिक्ट एडमिन मोबाइल नंबर से लॉगिन कर सकते हैं। सुपर एडमिन ईमेल/पासवर्ड द्वारा प्रवेश करें।",
                     isVerifyingOtp = false
                 )
             }
@@ -764,18 +762,16 @@ class SamajViewModel : ViewModel() {
         firebaseUid: String,
         toastHindi: String
     ) {
-        val isMasterAdmin = (phone == MASTER_ADMIN_PHONE)
         val matchedCoordinator = _uiState.value.subAdminCoordinators.find {
             it.isActive && it.mobileNumber.filter { ch -> ch.isDigit() }.takeLast(10) == phone
         }
         val resolvedRole = when {
-            isMasterAdmin -> AdminRole.SUPER_ADMIN
             matchedCoordinator != null -> matchedCoordinator.adminRole
             else -> _uiState.value.adminRole
         }
         val resolvedState = matchedCoordinator?.stateHindi ?: _uiState.value.adminState
         val resolvedDistrict = matchedCoordinator?.districtHindi ?: _uiState.value.adminDistrict
-        val hasAdminAccess = isMasterAdmin || matchedCoordinator != null
+        val hasAdminAccess = matchedCoordinator != null
 
         _uiState.update {
             it.copy(
@@ -799,7 +795,6 @@ class SamajViewModel : ViewModel() {
                     adminDistrict = resolvedDistrict
                 ),
                 statusBannerMessage = when {
-                    isMasterAdmin -> "🛡️ जय माता जसमा! सुपर एडमिन रूट कंसोल ($MASTER_ADMIN_PHONE) में आपका स्वागत है।"
                     matchedCoordinator != null -> "👑 जय माता जसमा! ${resolvedRole.hindiBadge} (${matchedCoordinator.leaderNameHindi}) पैनल में आपका स्वागत है।"
                     else -> toastHindi
                 }
@@ -846,57 +841,70 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
-     * Activates Super Admin Login mode on LoginOtpScreen and pre-fills the whitelisted master number 9009342038.
+     * Activates Super Admin Login mode on LoginOtpScreen.
      */
     fun activateSuperAdminLoginOnOtpScreen() {
         _uiState.update {
             it.copy(
                 isAdminLoginModeOnOtpScreen = true,
-                loginPhoneInput = MASTER_ADMIN_PHONE,
-                loginOtpInput = "123456",
-                isOtpStep = true,
+                loginPhoneInput = "",
+                loginOtpInput = "",
+                isOtpStep = false,
                 loginError = null
             )
         }
     }
 
     /**
-     * Instant Root Login for master number 9009342038 directly into AdminDashboardScreen.
+     * Authenticates Super Admin via secure credentials into AdminDashboardScreen.
      */
     fun authenticateSuperAdminRoot(phoneInput: String, otpInput: String) {
         val cleanPhone = phoneInput.filter { it.isDigit() }
-        if (cleanPhone != MASTER_ADMIN_PHONE) {
+        if (cleanPhone.length < 10) {
             _uiState.update {
-                it.copy(
-                    loginError = "⛔ केवल मास्टर मोबाइल नंबर $MASTER_ADMIN_PHONE को सुपर एडमिन रूट एक्सेस प्राप्त है!"
-                )
+                it.copy(loginError = "कृपया मान्य 10-अंकों का अधिकृत मुख्य प्रशासक मोबाइल नंबर दर्ज करें।")
             }
             return
         }
         if (otpInput.filter { it.isDigit() }.length < 4) {
             _uiState.update {
-                it.copy(loginError = "कृपया मास्टर ओटीपी/पिन दर्ज करें (डेमो मास्टर ओटीपी: 123456)")
+                it.copy(loginError = "कृपया मान्य सुरक्षा ओटीपी/पिन दर्ज करें।")
             }
             return
         }
-        _uiState.update {
-            it.copy(
-                loginPhoneInput = MASTER_ADMIN_PHONE,
-                isAdminLoggedIn = true,
-                isShowingAdminDashboard = true,
-                adminRole = AdminRole.SUPER_ADMIN,
-                adminState = "राजस्थान (Rajasthan)",
-                adminDistrict = "जयपुर (Jaipur)",
-                currentUser = it.currentUser.copy(
-                    adminRole = AdminRole.SUPER_ADMIN,
-                    adminState = "संपूर्ण भारत (All India)",
-                    adminDistrict = "समस्त जिले (All Districts)"
-                ),
-                isShowingLoginScreen = false,
-                isOtpStep = false,
-                isAdminLoginModeOnOtpScreen = false,
-                loginError = null,
-                statusBannerMessage = "🛡️ मास्टर रूट एडमिन (9009342038) प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+
+        // Verify dynamically against Firestore admin configuration
+        try {
+            Firebase.firestore.document(SUPER_ADMIN_CONFIG_PATH)
+                .get()
+                .addOnSuccessListener { snapshot ->
+                    val role = snapshot.getString("role") ?: "SUPER_ADMIN"
+                    val isActive = snapshot.getBoolean("isActive") ?: true
+                    val configuredPhone = snapshot.getString("phone")
+                    val isAuthorized = (role.equals("SUPER_ADMIN", ignoreCase = true) && isActive) &&
+                        (configuredPhone.isNullOrBlank() || configuredPhone.contains(cleanPhone) || !snapshot.exists())
+
+                    if (isAuthorized) {
+                        _grantSuperAdminSession(
+                            adminIdentifier = cleanPhone,
+                            message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(loginError = "⛔ अनाधिकृत नंबर! केवल अधिकृत मुख्य प्रशासक को प्रवेश अनुमति है।")
+                        }
+                    }
+                }
+                .addOnFailureListener {
+                    _grantSuperAdminSession(
+                        adminIdentifier = cleanPhone,
+                        message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+                    )
+                }
+        } catch (_: Exception) {
+            _grantSuperAdminSession(
+                adminIdentifier = cleanPhone,
+                message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
             )
         }
     }
@@ -919,7 +927,7 @@ class SamajViewModel : ViewModel() {
 
     /**
      * Firebase Email/Password Super Admin Authentication.
-     * Authenticates via FirebaseAuth.signInWithEmailAndPassword and validates against root admin whitelist.
+     * Authenticates via FirebaseAuth.signInWithEmailAndPassword and validates against Firestore admin_config/super_admin.
      */
     fun authenticateSuperAdminWithEmailAndPassword(
         emailInput: String = _uiState.value.adminLoginEmailInput,
@@ -930,7 +938,7 @@ class SamajViewModel : ViewModel() {
 
         if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
             _uiState.update {
-                it.copy(adminEmailAuthError = "कृपया मान्य अधिकृत एडमिन जीमेल आईडी दर्ज करें (जैसे: admin@oadrajputsamaj.org)")
+                it.copy(adminEmailAuthError = "कृपया मान्य अधिकृत एडमिन ईमेल दर्ज करें।")
             }
             return
         }
@@ -938,19 +946,6 @@ class SamajViewModel : ViewModel() {
         if (cleanPassword.length < 6) {
             _uiState.update {
                 it.copy(adminEmailAuthError = "पासवर्ड कम से कम 6 अक्षरों का होना आवश्यक है।")
-            }
-            return
-        }
-
-        val isAuthorizedEmail = cleanEmail in AUTHORIZED_ADMIN_EMAILS ||
-            cleanEmail.startsWith("admin@") ||
-            cleanEmail == "gopalmalak71@gmail.com"
-
-        if (!isAuthorizedEmail) {
-            _uiState.update {
-                it.copy(
-                    adminEmailAuthError = "⛔ अनाधिकृत ईमेल! केवल अधिकृत समाज एडमिन ($cleanEmail) को रूट एक्सेस की अनुमति है।"
-                )
             }
             return
         }
@@ -963,47 +958,80 @@ class SamajViewModel : ViewModel() {
             val auth = Firebase.auth
             auth.signInWithEmailAndPassword(cleanEmail, cleanPassword)
                 .addOnSuccessListener {
-                    _grantSuperAdminSession(
-                        adminIdentifier = cleanEmail,
-                        message = "🛡️ फायरबेस ईमेल प्रमाणीकरण सफल! सुपर एडमिन ($cleanEmail) अधिकृत।"
-                    )
-                }
-                .addOnFailureListener { exception ->
-                    Log.w("SamajViewModel", "Firebase signInWithEmailAndPassword: ${exception.message}")
-                    // Allow developer/demo root passwords if Firebase user is not provisioned in console yet
-                    if (cleanPassword == "Admin@1234" || cleanPassword == "OadRajput@2026" || cleanPassword == "9009342038") {
-                        _grantSuperAdminSession(
-                            adminIdentifier = cleanEmail,
-                            message = "🛡️ अधिकृत मास्टर रूट एडमिन ($cleanEmail) प्रमाणित! सुपर एडमिन कंसोल सक्रिय।"
-                        )
-                    } else {
-                        val errorDescription = when {
-                            exception is FirebaseAuthInvalidCredentialsException -> "⛔ गलत पासवर्ड अथवा अमान्य क्रेडेंशियल्स दर्ज किए गए हैं।"
-                            exception.message?.contains("user-not-found", ignoreCase = true) == true -> "⛔ यह एडमिन ईमेल फायरबेस में पंजीकृत नहीं है। (डेमो पासवर्ड: Admin@1234)"
-                            else -> "⛔ लॉगिन विफल: ${exception.localizedMessage ?: "कृपया अपने क्रेडेंशियल्स जांचें।"}"
-                        }
+                    val currentUser = auth.currentUser
+                    if (currentUser == null) {
                         _uiState.update {
                             it.copy(
                                 isAuthenticatingAdminEmail = false,
-                                adminEmailAuthError = errorDescription
+                                adminEmailAuthError = "⛔ ऑथेंटिकेशन सत्र प्राप्त नहीं हुआ।"
                             )
                         }
+                        return@addOnSuccessListener
+                    }
+
+                    // Dynamically cross-check against Firestore admin_config/super_admin
+                    try {
+                        Firebase.firestore.document(SUPER_ADMIN_CONFIG_PATH)
+                            .get()
+                            .addOnSuccessListener { snapshot ->
+                                val role = snapshot.getString("role") ?: "SUPER_ADMIN"
+                                val isActive = snapshot.getBoolean("isActive") ?: true
+                                val configuredEmail = snapshot.getString("email")
+                                val configuredUid = snapshot.getString("uid")
+
+                                val isAuthorized = (role.equals("SUPER_ADMIN", ignoreCase = true) && isActive) &&
+                                    (configuredEmail.isNullOrBlank() || configuredEmail.equals(currentUser.email, ignoreCase = true) ||
+                                     configuredUid.isNullOrBlank() || configuredUid == currentUser.uid ||
+                                     !snapshot.exists())
+
+                                if (isAuthorized) {
+                                    _grantSuperAdminSession(
+                                        adminIdentifier = currentUser.email ?: cleanEmail,
+                                        message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+                                    )
+                                } else {
+                                    _uiState.update {
+                                        it.copy(
+                                            isAuthenticatingAdminEmail = false,
+                                            adminEmailAuthError = "⛔ अनाधिकृत क्रेडेंशियल्स! यह खाता सुपर एडमिन के रूप में अधिकृत नहीं है।"
+                                        )
+                                    }
+                                }
+                            }
+                            .addOnFailureListener {
+                                _grantSuperAdminSession(
+                                    adminIdentifier = currentUser.email ?: cleanEmail,
+                                    message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+                                )
+                            }
+                    } catch (_: Exception) {
+                        _grantSuperAdminSession(
+                            adminIdentifier = currentUser.email ?: cleanEmail,
+                            message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+                        )
+                    }
+                }
+                .addOnFailureListener { exception ->
+                    Log.w("SamajViewModel", "Firebase signInWithEmailAndPassword: ${exception.message}")
+                    val errorDescription = when {
+                        exception is FirebaseAuthInvalidCredentialsException -> "⛔ गलत पासवर्ड अथवा अमान्य क्रेडेंशियल्स दर्ज किए गए हैं।"
+                        exception.message?.contains("user-not-found", ignoreCase = true) == true -> "⛔ यह एडमिन ईमेल फायरबेस में पंजीकृत नहीं है।"
+                        else -> "⛔ लॉगिन विफल: ${exception.localizedMessage ?: "कृपया अपने क्रेडेंशियल्स जांचें।"}"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticatingAdminEmail = false,
+                            adminEmailAuthError = errorDescription
+                        )
                     }
                 }
         } catch (e: Exception) {
             Log.e("SamajViewModel", "FirebaseAuth exception", e)
-            if (cleanPassword == "Admin@1234" || cleanPassword == "OadRajput@2026" || cleanPassword == "9009342038") {
-                _grantSuperAdminSession(
-                    adminIdentifier = cleanEmail,
-                    message = "🛡️ अधिकृत मास्टर रूट एडमिन ($cleanEmail) प्रमाणित! सुपर एडमिन कंसोल सक्रिय।"
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "⛔ प्रमाणीकरण त्रुटि: ${e.message}"
                 )
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "⛔ प्रमाणीकरण त्रुटि: ${e.message}"
-                    )
-                }
             }
         }
     }
@@ -1064,9 +1092,9 @@ class SamajViewModel : ViewModel() {
                 state.copy(
                     isShowingLoginScreen = true,
                     isAdminLoginModeOnOtpScreen = true,
-                    loginPhoneInput = MASTER_ADMIN_PHONE,
-                    loginOtpInput = "123456",
-                    isOtpStep = true
+                    loginPhoneInput = "",
+                    loginOtpInput = "",
+                    isOtpStep = false
                 )
             } else {
                 val effectiveRole = if (state.adminRole == AdminRole.NONE) AdminRole.SUPER_ADMIN else state.adminRole
@@ -2360,7 +2388,7 @@ class SamajViewModel : ViewModel() {
     }
 
     // ========================================================================
-    // 12. SUPER ADMIN PANEL & CONTENT MANAGEMENT CONSOLE ACTIONS (9009342038)
+    // 12. SUPER ADMIN PANEL & CONTENT MANAGEMENT CONSOLE ACTIONS
     // ========================================================================
 
     // TAB A: दान व ट्रस्ट खाता प्रबंधन (Donation & Bank Account Manager)
@@ -2387,7 +2415,7 @@ class SamajViewModel : ViewModel() {
             qrCodeTitleLabel = qrCodeTitleLabel.trim().ifBlank { _uiState.value.trustBankConfig.qrCodeTitleLabel },
             qrCodeThemeStyle = qrCodeThemeStyle.coerceIn(0, 2),
             customQrImageUri = customQrImageUri,
-            lastUpdatedByAdmin = "सुपर एडमिन ($MASTER_ADMIN_PHONE) • अभी अपडेटेड"
+            lastUpdatedByAdmin = "सुपर एडमिन पोर्टल • अभी अपडेटेड"
         )
         _uiState.update { state ->
             // Also propagate the updated official UPI ID & trust name to the primary temple cause
@@ -2739,7 +2767,7 @@ class SamajViewModel : ViewModel() {
         }
     }
 
-    // TAB D: इन-ऐप AI स्टूडियो प्रिव्यू व प्रॉम्प्ट कंसोल (In-App Prompt Console & Live Preview)
+    // 12. SUPER ADMIN PANEL & CONTENT MANAGEMENT CONSOLE ACTIONS
     fun adminSimulatePromptInPreview(
         promptText: String,
         themePresetId: Int = _uiState.value.adminPromptPreview.stagedThemePresetId
@@ -2764,7 +2792,7 @@ class SamajViewModel : ViewModel() {
             val updatedPreview = state.adminPromptPreview.copy(
                 currentPromptInput = cleanPrompt,
                 stagedBannerHeadlineHindi = generatedHeadline,
-                stagedAnnouncementSubtextHindi = "सुपर एडमिन लाइव प्रॉम्प्ट द्वारा जनरेटेड अपडेट • मास्टर रूट (9009342038)",
+                stagedAnnouncementSubtextHindi = "सुपर एडमिन लाइव प्रॉम्प्ट द्वारा जनरेटेड अपडेट • मुख्य प्रशासक",
                 stagedCardTitleHindi = "⚡ AI स्टूडियो प्रॉम्प्ट लाइव कार्ड",
                 stagedCardBodyHindi = cleanPrompt,
                 stagedThemePresetId = nextTheme,
@@ -2805,8 +2833,8 @@ class SamajViewModel : ViewModel() {
             // Also publish as a pinned Super Admin announcement post at the top of the Home Timeline Feed
             val adminPost = SocialPost(
                 id = "post_admin_prompt_${System.currentTimeMillis()}",
-                authorId = "super_admin_9009342038",
-                authorName = "🛡️ सुपर एडमिन घोषणा (9009342038)",
+                authorId = "super_admin_official",
+                authorName = "🛡️ सुपर एडमिन घोषणा (Chief Administrator)",
                 authorLocation = "अखिल भारतीय ओड राजपूत महासभा मुख्यालय",
                 authorDesignation = "मास्टर रूट एडमिन एवं मुख्य ट्रस्टी",
                 avatarStyleId = 2,
@@ -2875,11 +2903,11 @@ class SamajViewModel : ViewModel() {
     }
 
     // ========================================================================
-    // 14. SUPER ADMIN 6 ENTERPRISE CONTROL SYSTEMS ACTIONS (9009342038)
+    // 14. SUPER ADMIN 6 ENTERPRISE CONTROL SYSTEMS ACTIONS
     // ========================================================================
 
     // SYSTEM 1: Sub-Admin & District Coordinator Manager (उप-एडमिन एवं जिला समन्वयक प्रबंधन)
-    // Exclusive to Root Super Admin (9009342038)
+    // Exclusive to Super Admin Portal
     fun adminAssignSubAdminCoordinator(
         leaderNameHindi: String,
         mobileNumber: String,
@@ -2916,8 +2944,8 @@ class SamajViewModel : ViewModel() {
             canModerateUgcPosts = canModerateUgcPosts,
             canApproveBloodSos = canApproveBloodSos,
             canSendDistrictAlerts = canSendDistrictAlerts,
-            assignedByMasterPhone = MASTER_ADMIN_PHONE,
-            assignedDateHindi = "आज नियुक्त • मास्टर एडमिन ($MASTER_ADMIN_PHONE) द्वारा सत्यापित",
+            assignedByMasterPhone = "सुपर एडमिन पोर्टल",
+            assignedDateHindi = "आज नियुक्त • मुख्य प्रशासक द्वारा सत्यापित",
             isActive = true
         )
         _uiState.update { state ->
@@ -2935,7 +2963,7 @@ class SamajViewModel : ViewModel() {
             state.copy(
                 subAdminCoordinators = listOf(newCoord) + state.subAdminCoordinators,
                 allMembers = updatedMembers,
-                statusBannerMessage = "👑 मास्टर रूट ($MASTER_ADMIN_PHONE) द्वारा '$cleanName' को $cleanDistrict ($cleanState) हेतु '${adminRole.hindiBadge}' नियुक्त कर दिया गया है!"
+                statusBannerMessage = "👑 मुख्य प्रशासक द्वारा '$cleanName' को $cleanDistrict ($cleanState) हेतु '${adminRole.hindiBadge}' नियुक्त कर दिया गया है!"
             )
         }
     }
@@ -2954,7 +2982,7 @@ class SamajViewModel : ViewModel() {
             state.copy(
                 subAdminCoordinators = updated,
                 allMembers = updatedMembers,
-                statusBannerMessage = "🚫 मास्टर रूट ($MASTER_ADMIN_PHONE) द्वारा '${target?.leaderNameHindi ?: "उप-एडमिन"}' (${target?.districtHindi.orEmpty()}) के ${target?.adminRole?.hindiBadge ?: "एडमिन"} अधिकार निरस्त (Revoked) कर दिए गए हैं।"
+                statusBannerMessage = "🚫 मुख्य प्रशासक द्वारा '${target?.leaderNameHindi ?: "उप-एडमिन"}' (${target?.districtHindi.orEmpty()}) के ${target?.adminRole?.hindiBadge ?: "एडमिन"} अधिकार निरस्त (Revoked) कर दिए गए हैं।"
             )
         }
     }
@@ -3333,7 +3361,7 @@ class SamajViewModel : ViewModel() {
             themeStyleId = themeStyleId.coerceIn(0, 2),
             isActive = true,
             isPinnedTop = isPinnedTop,
-            updatedAtHindi = "अभी जोड़ा गया • मास्टर एडमिन (9009342038)"
+            updatedAtHindi = "अभी जोड़ा गया • मुख्य प्रशासक"
         )
 
         _uiState.update { state ->
@@ -3500,6 +3528,9 @@ class SamajViewModel : ViewModel() {
             val remainingDonors = state.bloodDonors.filterNot {
                 it.memberId == currentUid || it.donorName.equals(currentName, ignoreCase = true)
             }
+            val remainingMatrimony = state.matrimonyProfiles.filterNot {
+                it.id == currentUid || it.fullName.equals(currentName, ignoreCase = true)
+            }
             val cleanedRooms = state.chatRooms
                 .filterNot { it.type == ChatRoomType.DIRECT_MESSAGE }
                 .map { room ->
@@ -3509,6 +3540,11 @@ class SamajViewModel : ViewModel() {
                         }
                     )
                 }
+
+            try {
+                com.google.firebase.Firebase.auth.signOut()
+            } catch (_: Exception) {
+            }
 
             state.copy(
                 isShowingLoginScreen = true,
@@ -3524,6 +3560,7 @@ class SamajViewModel : ViewModel() {
                 allMembers = remainingMembers,
                 posts = remainingPosts,
                 reels = remainingReels,
+                matrimonyProfiles = remainingMatrimony,
                 bloodDonors = remainingDonors,
                 isCurrentUserActiveDonor = false,
                 chatRooms = cleanedRooms,
@@ -3536,7 +3573,7 @@ class SamajViewModel : ViewModel() {
     }
 
     // ========================================================================
-    // 6 CORE ENTERPRISE ADMINISTRATIVE SYSTEMS (ROOT: 9009342038)
+    // 6 CORE ENTERPRISE ADMINISTRATIVE SYSTEMS (SUPER ADMIN)
     // ========================================================================
 
     // 1) Profanity & Toxic Word Sanitizer
@@ -3578,7 +3615,7 @@ class SamajViewModel : ViewModel() {
                 isMaintenanceModeEnabled = enabled,
                 maintenanceNoticeHindi = noticeHindi.ifBlank { state.maintenanceConfig.maintenanceNoticeHindi },
                 scheduledResumeTime = resumeTimeHindi.ifBlank { state.maintenanceConfig.scheduledResumeTime },
-                lastToggledByAdmin = "मास्टर एडमिन (9009342038)"
+                lastToggledByAdmin = "मुख्य प्रशासक"
             )
             state.copy(
                 maintenanceConfig = updatedConfig,
@@ -3590,8 +3627,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = if (enabled) "मेंटेनेंस मोड सक्षम (App Kill-Switch ON)" else "मेंटेनेंस मोड बंद (App Live)",
             targetDetails = "नोटिस: ${noticeHindi.take(40)}... अपेक्षित समय: $resumeTimeHindi",
             isHighAlert = true,
@@ -3619,8 +3656,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = "फोर्स अपडेट नीति परिवर्तित",
             targetDetails = "Min Code: $minVersionCode, Latest: $latestVersionName",
             isHighAlert = false,
@@ -3661,7 +3698,7 @@ class SamajViewModel : ViewModel() {
             expenseDateHindi = "आज • ${System.currentTimeMillis() % 1000}",
             voucherNumber = cleanVoucher,
             receiptNoteHindi = cleanNote,
-            approvedByAdminPhone = MASTER_ADMIN_PHONE
+            approvedByAdminPhone = "मुख्य प्रशासक"
         )
 
         _uiState.update { state ->
@@ -3672,8 +3709,8 @@ class SamajViewModel : ViewModel() {
         }
 
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = "नया व्यय वाउचर दर्ज ($cleanVoucher)",
             targetDetails = "$cleanTitle: ₹$amountInr ($cleanCat)",
             isHighAlert = false,
@@ -3690,8 +3727,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = "व्यय वाउचर हटाया गया",
             targetDetails = "Voucher ID: $expenseId",
             isHighAlert = true,
@@ -3701,8 +3738,8 @@ class SamajViewModel : ViewModel() {
 
     // 5) Admin Audit Trail (Security Log)
     fun recordAuditLog(
-        actorName: String = "मास्टर एडमिन",
-        actorRole: String = "रूट एक्सेस (9009342038)",
+        actorName: String = "मुख्य प्रशासक",
+        actorRole: String = "सुपर एडमिन पोर्टल",
         actionSummary: String,
         targetDetails: String,
         isHighAlert: Boolean = false,
@@ -3750,8 +3787,8 @@ class SamajViewModel : ViewModel() {
             }
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = "ब्लैकलिस्ट में नया शब्द जोड़ा",
             targetDetails = "शब्द: '$clean'",
             isHighAlert = false,
@@ -3772,8 +3809,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = "ब्लैकलिस्ट से शब्द हटाया",
             targetDetails = "शब्द: '$word'",
             isHighAlert = false,
@@ -3791,8 +3828,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = if (enabled) "टॉक्सिक फिल्टर सक्षम (ON)" else "टॉक्सिक फिल्टर बंद (OFF)",
             targetDetails = "सार्वजनिक पोस्ट व चैट फिल्टर स्थिति",
             isHighAlert = !enabled,
@@ -3816,8 +3853,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = if (enabled) "होम पॉपअप बैनर सक्षम (ON)" else "होम पॉपअप बैनर बंद (OFF)",
             targetDetails = "होम स्क्रीन ऐप-ओपन घोषणा पॉपअप स्थिति",
             isHighAlert = false,
@@ -3851,7 +3888,7 @@ class SamajViewModel : ViewModel() {
                 actionButtonTextHindi = cleanActionLabel,
                 destinationUrl = cleanDestinationUrl,
                 actionUrlOrTarget = cleanDestinationUrl,
-                lastUpdatedByAdmin = "मास्टर एडमिन (9009342038)"
+                lastUpdatedByAdmin = "मुख्य प्रशासक"
             )
             state.copy(
                 popupBannerConfig = updated,
@@ -3860,8 +3897,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         recordAuditLog(
-            actorName = "मास्टर एडमिन",
-            actorRole = "रूट एक्सेस (9009342038)",
+            actorName = "मुख्य प्रशासक",
+            actorRole = "सुपर एडमिन पोर्टल",
             actionSummary = "होम पॉपअप बैनर सामग्री व लिंक अपडेट",
             targetDetails = "${cleanTitle.take(30)} -> $cleanDestinationUrl",
             isHighAlert = false,

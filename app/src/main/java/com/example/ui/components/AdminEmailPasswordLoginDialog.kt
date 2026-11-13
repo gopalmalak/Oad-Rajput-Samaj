@@ -269,13 +269,13 @@ fun AdminEmailPasswordLoginDialog(
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(
-                            text = "💡 अधिकृत रूट एडमिन आईडी:",
+                            text = "💡 अधिकृत सुपर एडमिन लॉगिन:",
                             color = RoyalMaroon,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "admin@oadrajputsamaj.org • gopalmalak71@gmail.com\nडेमो मास्टर पासवर्ड: Admin@1234 अथवा OadRajput@2026",
+                            text = "कृपया अपने अधिकृत संस्थागत एडमिन ईमेल एवं पासवर्ड से लॉगिन करें। प्रमाणीकरण फायरबेस सुरक्षा नियमों द्वारा सत्यापित किया जाएगा।",
                             color = TextDarkBrown,
                             fontSize = 10.5.sp
                         )
@@ -344,7 +344,7 @@ fun AdminEmailPasswordLoginDialog(
                     border = BorderStroke(1.dp, SaffronPrimary)
                 ) {
                     Text(
-                        text = "मास्टर मोबाइल नंबर (9009342038) OTP से लॉगिन करें",
+                        text = "मास्टर मोबाइल नंबर OTP से लॉगिन करें",
                         color = SaffronPrimary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold

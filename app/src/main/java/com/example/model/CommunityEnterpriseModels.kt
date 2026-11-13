@@ -464,7 +464,7 @@ data class TrustBankAccountConfig(
     val qrCodeTitleLabel: String = "पाटण धाम एवं समाज विकास आधिकारिक मर्चेंट QR (BHIM / GPay / PhonePe)",
     val qrCodeThemeStyle: Int = 0, // 0 = Royal Gold Crest QR, 1 = Saffron Mandir QR, 2 = Emerald Verified 80G QR
     val customQrImageUri: String? = null,
-    val lastUpdatedByAdmin: String = "मास्टर एडमिन (9009342038)"
+    val lastUpdatedByAdmin: String = "मुख्य प्रशासक (Chief Administrator)"
 )
 
 data class KundaliMilanConfig(
@@ -511,12 +511,12 @@ data class AdminPromptPreviewConfig(
     val isLiveAppliedToApp: Boolean = false,
     val appliedHistoryLogs: List<String> = listOf(
         "सिस्टम प्रारंभ: रॉयल राजपूताना केसरिया-मैरून थीम व १०३ पीढ़ी वंशावली सक्रिय।",
-        "मास्टर रूट एक्सेस (9009342038) सुरक्षा नीति सक्षम।"
+        "सुपर एडमिन सुरक्षा नीति सक्षम।"
     )
 )
 
 // ============================================================================
-// 13. SUPER ADMIN 6 ENTERPRISE CONTROL SYSTEMS MODELS (ROOT: 9009342038)
+// 13. SUPER ADMIN 6 ENTERPRISE CONTROL SYSTEMS MODELS
 // ============================================================================
 
 // 1) Sub-Admin & District Coordinator Manager (उप-एडमिन एवं जिला समन्वयक प्रबंधन)
@@ -533,7 +533,7 @@ data class SubAdminCoordinatorRecord(
     val canModerateUgcPosts: Boolean = true,
     val canApproveBloodSos: Boolean = true,
     val canSendDistrictAlerts: Boolean = false,
-    val assignedByMasterPhone: String = "9009342038",
+    val assignedByMasterPhone: String = "super_admin",
     val assignedDateHindi: String = "सक्रिय • 2026",
     val isActive: Boolean = true
 )
@@ -605,7 +605,7 @@ data class HomeDynamicNoticeBanner(
     val themeStyleId: Int = 0, // 0 = Royal Maroon & Gold, 1 = Kesariya Saffron, 2 = Emergency Crimson
     val isActive: Boolean = true,
     val isPinnedTop: Boolean = true,
-    val updatedAtHindi: String = "अभी लाइव (मास्टर एडमिन 9009342038)"
+    val updatedAtHindi: String = "अभी लाइव (मुख्य प्रशासक)"
 )
 
 object AdminEnterpriseSampleRepository {
@@ -746,7 +746,7 @@ object AdminEnterpriseSampleRepository {
             themeStyleId = 0,
             isActive = true,
             isPinnedTop = true,
-            updatedAtHindi = "मास्टर एडमिन (9009342038) द्वारा पिन किया गया"
+            updatedAtHindi = "मुख्य प्रशासक द्वारा पिन किया गया"
         ),
         HomeDynamicNoticeBanner(
             id = "hb_2",
@@ -816,8 +816,8 @@ object AdminEnterpriseSampleRepository {
     val initialAuditLogs: List<AdminAuditLogEntry> = listOf(
         AdminAuditLogEntry(
             id = "aud_01",
-            actorNameHindi = "मास्टर एडमिन",
-            actorRoleHindi = "रूट एक्सेस (9009342038)",
+            actorNameHindi = "मुख्य प्रशासक",
+            actorRoleHindi = "सुपर एडमिन पोर्टल",
             actionSummaryHindi = "सुरक्षा सत्र लॉगिन",
             targetDetailsHindi = "बायोमेट्रिक व मास्टर ओटीपी प्रमाणीकरण सफल। एडमिन कंसोल सक्रिय।",
             timestampHindi = "आज • 10:45 AM",
@@ -826,8 +826,8 @@ object AdminEnterpriseSampleRepository {
         ),
         AdminAuditLogEntry(
             id = "aud_02",
-            actorNameHindi = "मास्टर एडमिन",
-            actorRoleHindi = "रूट एक्सेस (9009342038)",
+            actorNameHindi = "मुख्य प्रशासक",
+            actorRoleHindi = "सुपर एडमिन पोर्टल",
             actionSummaryHindi = "व्यय वाउचर #EXP-PATAN-2026-081 स्वीकृत",
             targetDetailsHindi = "पाटण धाम मंदिर मार्बल कार्य हेतु ₹8,50,000 व्यय लेजर में दर्ज।",
             timestampHindi = "आज • 09:15 AM",
@@ -846,8 +846,8 @@ object AdminEnterpriseSampleRepository {
         ),
         AdminAuditLogEntry(
             id = "aud_04",
-            actorNameHindi = "मास्टर एडमिन",
-            actorRoleHindi = "रूट एक्सेस (9009342038)",
+            actorNameHindi = "मुख्य प्रशासक",
+            actorRoleHindi = "सुपर एडमिन पोर्टल",
             actionSummaryHindi = "मास ब्रॉडकास्ट पुश अलर्ट प्रेषित",
             targetDetailsHindi = "अखिल भारतीय स्तर पर 18,450 सदस्यों को महासम्मेलन सूचना भेजी गई।",
             timestampHindi = "कल • 11:20 AM",
@@ -866,8 +866,8 @@ object AdminEnterpriseSampleRepository {
         ),
         AdminAuditLogEntry(
             id = "aud_06",
-            actorNameHindi = "मास्टर एडमिन",
-            actorRoleHindi = "रूट एक्सेस (9009342038)",
+            actorNameHindi = "मुख्य प्रशासक",
+            actorRoleHindi = "सुपर एडमिन पोर्टल",
             actionSummaryHindi = "टॉक्सिक शब्द ब्लैकलिस्ट अपडेट",
             targetDetailsHindi = "सार्वजनिक चैट एवं कमेंट्स में अपशब्दों व फर्जी प्रचार पर स्वतः फिल्टर लागू।",
             timestampHindi = "3 दिन पूर्व • 06:40 PM",
@@ -952,7 +952,7 @@ object AdminEnterpriseSampleRepository {
 }
 
 // ============================================================================
-// 14. SUPER ADMIN 6 CORE ADMINISTRATIVE SYSTEMS MODELS (ROOT: 9009342038)
+// 14. SUPER ADMIN 6 CORE ADMINISTRATIVE SYSTEMS MODELS
 // ============================================================================
 
 // 1) Maintenance Mode & App Kill-Switch
@@ -960,8 +960,8 @@ data class AppMaintenanceConfig(
     val isMaintenanceModeEnabled: Boolean = false,
     val maintenanceNoticeHindi: String = "समाज ऐप मेंटेनेंस एवं डेटाबेस अपग्रेड कार्य प्रगति पर है, कृपया थोड़ी देर बाद पुनः प्रयास करें।",
     val scheduledResumeTime: String = "आज सायं 08:00 बजे",
-    val emergencyContactPhone: String = "9009342038",
-    val lastToggledByAdmin: String = "मास्टर एडमिन (9009342038)"
+    val emergencyContactPhone: String = "admin@oadrajputsamaj.org",
+    val lastToggledByAdmin: String = "मुख्य प्रशासक (Super Admin)"
 )
 
 // 2) Force Update Version Controller
@@ -984,7 +984,7 @@ data class CommunityExpenseRecord(
     val expenseDateHindi: String,
     val voucherNumber: String,
     val receiptNoteHindi: String,
-    val approvedByAdminPhone: String = "9009342038"
+    val approvedByAdminPhone: String = "मुख्य प्रशासक"
 )
 
 // 4) Admin Audit Trail (Security Log)
@@ -1028,7 +1028,7 @@ data class AppOpenPopupBannerConfig(
     val actionButtonTextHindi: String = "अधिक जानकारी व फॉलो करें",
     val destinationUrl: String = "https://www.instagram.com/oadrajputsamaj",
     val actionUrlOrTarget: String = "https://www.instagram.com/oadrajputsamaj",
-    val lastUpdatedByAdmin: String = "मास्टर एडमिन (9009342038)"
+    val lastUpdatedByAdmin: String = "मुख्य प्रशासक (Super Admin)"
 ) {
     val effectiveDestinationUrl: String
         get() = destinationUrl.ifBlank { actionUrlOrTarget }

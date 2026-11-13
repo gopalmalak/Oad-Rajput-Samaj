@@ -187,7 +187,7 @@ fun AdminCoreEnterpriseAdministrativeSystemsTab(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = "मास्टर रूट 9009342038 • सुपर एडमिन नियंत्रण कक्ष",
+                                    text = "सुपर एडमिन पोर्टल • मुख्य प्रशासक नियंत्रण कक्ष",
                                     color = RoyalMaroon,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp
@@ -433,7 +433,7 @@ private fun _AdminMaintenanceModeCard(
                             fontSize = 14.sp
                         )
                         Text(
-                            text = "Maintenance Mode & App Kill-Switch (Master 9009342038)",
+                            text = "Maintenance Mode & App Kill-Switch (Admin)",
                             color = TextMutedBrown,
                             fontSize = 10.sp
                         )
@@ -480,7 +480,7 @@ private fun _AdminMaintenanceModeCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (config.isMaintenanceModeEnabled) {
-                            "⚠️ मेंटेनेंस मोड सक्रिय है! सामान्य उपयोगकर्ता ऐप में प्रवेश नहीं कर सकते। केवल मास्टर नंबर (9009342038) बाईपास कर सकता है।"
+                            "⚠️ मेंटेनेंस मोड सक्रिय है! सामान्य उपयोगकर्ता ऐप में प्रवेश नहीं कर सकते। केवल अधिकृत सुपर एडमिन लॉगिन कर सकते हैं।"
                         } else {
                             "✅ ऐप सामान्य रूप से सभी समाज बंधुओं के लिए लाइव है।"
                         },

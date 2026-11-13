@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -26,11 +28,42 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePropsFile = rootProject.file("keystore.properties")
+      val keystoreProps = Properties()
+      if (keystorePropsFile.exists()) {
+        FileInputStream(keystorePropsFile).use { input ->
+          keystoreProps.load(input)
+        }
+      }
+
+      val keystorePath = System.getenv("KEYSTORE_PATH")
+        ?: keystoreProps.getProperty("KEYSTORE_PATH")
+        ?: "${rootDir}/my-upload-key.jks"
+
       storeFile = file(keystorePath)
-      storePassword = System.getenv("KEY_STORE_PASSWORD") ?: System.getenv("STORE_PASSWORD")
-      keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
-      keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("KEY_STORE_PASSWORD") ?: System.getenv("STORE_PASSWORD")
+      storePassword = System.getenv("KEY_STORE_PASSWORD")
+        ?: System.getenv("STORE_PASSWORD")
+        ?: keystoreProps.getProperty("KEY_STORE_PASSWORD")
+        ?: keystoreProps.getProperty("STORE_PASSWORD")
+
+      keyAlias = System.getenv("KEY_ALIAS")
+        ?: keystoreProps.getProperty("KEY_ALIAS")
+        ?: "upload"
+
+      keyPassword = System.getenv("KEY_PASSWORD")
+        ?: System.getenv("KEY_STORE_PASSWORD")
+        ?: System.getenv("STORE_PASSWORD")
+        ?: keystoreProps.getProperty("KEY_PASSWORD")
+
+      val isReleaseBuild = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
+      }
+      val targetFile = storeFile
+      if (isReleaseBuild && (storePassword.isNullOrBlank() || targetFile == null || !targetFile.exists())) {
+        throw org.gradle.api.GradleException(
+          "Missing release signing credentials! Please provide KEYSTORE_PATH, KEY_STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD via environment variables or keystore.properties."
+        )
+      }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -44,6 +77,7 @@ android {
     release {
       isCrunchPngs = true
       isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

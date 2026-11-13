@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.ReportProblem
@@ -80,6 +81,7 @@ import com.example.ui.theme.SaffronPrimary
 import com.example.ui.theme.SoftGoldCream
 import com.example.ui.theme.TextDarkBrown
 import com.example.ui.theme.TextMutedBrown
+import com.example.ui.theme.WarmSandSurface
 
 /**
  * 1. GOOGLE PLAY UGC POLICY: 3-DOTS (⋮) CONTEXT MENU FOR CONTENT REPORTING & USER BLOCKING
@@ -777,6 +779,11 @@ fun PrivacyPolicyAndTermsDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     _PolicySectionBlock(
+                        badgeTitle = "0. गैर-सरकारी संस्था अस्वीकरण (Non-Government Entity Disclaimer)",
+                        bodyHindi = "अस्वीकरण (Disclaimer): यह ऐप केवल ओड राजपूत समाज के सामुदायिक एवं सांस्कृतिक जुड़ाव के लिए बनाया गया एक निजी प्लेटफॉर्म है। इसका किसी भी सरकारी विभाग या संस्था से कोई सीधा संबंध नहीं है। (This app is a private community initiative and is NOT an official government entity or affiliated with any government department)."
+                    )
+
+                    _PolicySectionBlock(
                         badgeTitle = "1. मोबाइल नंबर एन्क्रिप्शन एवं गुप्त चैट गारंटी (Phone Number Encryption & Hidden-Number Chat)",
                         bodyHindi = "• ओड राजपूत समाज ऐप में आपका 10-अंकों का मोबाइल नंबर उच्च-स्तरीय एन्क्रिप्शन (SHA-256 / टोकनाइजेशन) के साथ सुरक्षित रखा जाता है।\n" +
                             "• 'सुरक्षित समाज चैट (Secret Chat)' में बिना आपका मोबाइल नंबर प्रकट किए समाज बंधुओं से संवाद करने की पूर्ण गारंटी है।\n" +
@@ -934,6 +941,53 @@ fun CommunityGuidelinesAgreementCheckbox(
                 tint = if (isAccepted) PrivacyGreen else DeepSaffron,
                 modifier = Modifier.size(18.dp)
             )
+        }
+    }
+}
+
+/**
+ * Google Play Non-Government Entity Compliance Disclaimer Banner.
+ * Clearly informs users that this application is a private cultural community platform
+ * and has no affiliation with or endorsement from any government agency or department.
+ */
+@Composable
+fun NonGovtEntityDisclaimerBanner(
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("non_govt_disclaimer_banner"),
+        shape = RoundedCornerShape(12.dp),
+        color = WarmSandSurface,
+        border = BorderStroke(1.2.dp, HeritageGold.copy(alpha = 0.85f))
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Info,
+                contentDescription = "Disclaimer",
+                tint = DeepSaffron,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "अस्वीकरण (Disclaimer):",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    color = DeepMaroon
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "यह ऐप केवल ओड राजपूत समाज के सामुदायिक एवं सांस्कृतिक जुड़ाव के लिए बनाया गया एक निजी प्लेटफॉर्म है। इसका किसी भी सरकारी विभाग या संस्था से कोई सीधा संबंध नहीं है।",
+                    fontSize = 10.5.sp,
+                    color = TextDarkBrown,
+                    lineHeight = 14.5.sp
+                )
+            }
         }
     }
 }

@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -39,26 +37,36 @@ import com.google.android.gms.ads.LoadAdError
 
 /**
  * Google AdMob Centralized Configuration.
- * Defaults to Google's official Test Ad IDs for safe development and preview.
- * Replace [productionBannerAdUnitId] with your official production ID when releasing on Google Play.
+ * Conforms to Google Play Ads Policy:
+ * - Test mode enabled by default to prevent policy strikes during QA/review.
+ * - Centralized production Ad Unit ID constant.
  */
 object AdMobConfig {
-    // Official Google Test IDs (Never click production ads during development)
+    // Flag to ensure test ads are served safely during development & pre-release testing
+    const val IS_TEST_MODE: Boolean = true
+
+    // Official Google Test IDs (Safe for testing and Google review teams)
     const val TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713"
     const val TEST_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
 
-    // Set your production AdMob Banner Unit ID here before publishing
-    var productionBannerAdUnitId: String? = null
+    // Set production AdMob Banner Unit ID when publishing to production
+    const val PRODUCTION_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
+
+    var customProductionBannerAdUnitId: String? = null
 
     val activeBannerAdUnitId: String
-        get() = productionBannerAdUnitId ?: TEST_BANNER_AD_UNIT_ID
+        get() = if (IS_TEST_MODE) {
+            TEST_BANNER_AD_UNIT_ID
+        } else {
+            customProductionBannerAdUnitId ?: PRODUCTION_BANNER_AD_UNIT_ID
+        }
 }
 
 /**
  * Reusable Jetpack Compose Google AdMob Banner Ad component.
  * Integrates [AndroidView] with [AdView] and applies standard Material 3
  * Rajput aesthetic borders with official Play Store ad compliance labeling.
- * Handles load errors gracefully with a fallback community banner.
+ * Features safe margins (12.dp top/bottom) to prevent accidental clicks.
  */
 @Composable
 fun AdmobBannerAd(
@@ -84,7 +92,7 @@ fun AdmobBannerAd(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("admob_banner_container"),
         shape = RoundedCornerShape(12.dp),
         color = SoftGoldCream.copy(alpha = 0.5f),
@@ -97,7 +105,7 @@ fun AdmobBannerAd(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Google Play policy compliant ad indicator
+            // Google Play policy compliant ad indicator (clear label to avoid accidental clicks)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -106,7 +114,7 @@ fun AdmobBannerAd(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "प्रायोजित • SPONSORED",
+                    text = "विज्ञापन (Advertisement) • प्रायोजित",
                     color = TextMutedBrown,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
@@ -181,4 +189,20 @@ fun AdmobBannerAd(
             }
         }
     }
+}
+
+/**
+ * Convenience alias for [AdmobBannerAd].
+ */
+@Composable
+fun AdMobBannerView(
+    modifier: Modifier = Modifier,
+    adUnitId: String = AdMobConfig.activeBannerAdUnitId,
+    adSize: AdSize = AdSize.BANNER
+) {
+    AdmobBannerAd(
+        modifier = modifier,
+        adUnitId = adUnitId,
+        adSize = adSize
+    )
 }

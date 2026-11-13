@@ -37,6 +37,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,12 +62,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.GoogleSignInButton
 import com.example.ui.components.KeystoreFingerprintExtractor
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.NonGovtEntityDisclaimerBanner
 import com.example.ui.components.PhonePrivacyShieldBanner
 import com.example.ui.components.PrivacyPolicyAndTermsDialog
 import com.example.ui.theme.BrightGold
@@ -75,6 +83,7 @@ import com.example.ui.theme.DeepSaffron
 import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.HeritageGold
 import com.example.ui.theme.IvoryBackground
+import com.example.ui.theme.TextDarkBrown
 import com.example.ui.theme.RoyalMaroon
 import com.example.ui.theme.SaffronPrimary
 import com.example.ui.theme.SoftGoldCream
@@ -104,8 +113,9 @@ fun LoginOtpScreen(
     var showSuperAdminVault by remember(uiState.isAdminLoginModeOnOtpScreen) {
         mutableStateOf(uiState.isAdminLoginModeOnOtpScreen)
     }
-    var adminPhoneField by remember { mutableStateOf("9009342038") }
-    var adminOtpField by remember { mutableStateOf("123456") }
+    var isTermsAccepted by remember { mutableStateOf(false) }
+    var adminPhoneField by remember { mutableStateOf("") }
+    var adminOtpField by remember { mutableStateOf("") }
     var showPrivacyPolicyModal by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.loginStatusToastHindi) {
@@ -324,7 +334,75 @@ fun LoginOtpScreen(
                         text = "गोपनीयता की गारंटी: आपका मोबाइल नंबर फायरबेस ऑथेंटिकेशन द्वारा सुरक्षित है और बिना अनुमति किसी को नहीं दिखेगा।"
                     )
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Non-Government Entity Disclaimer Banner
+                    NonGovtEntityDisclaimerBanner()
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Mandatory Terms & Privacy Consent Checkbox
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mandatory_terms_consent_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = isTermsAccepted,
+                            onCheckedChange = { isTermsAccepted = it },
+                            modifier = Modifier.testTag("terms_privacy_checkbox"),
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = SaffronPrimary,
+                                checkmarkColor = Color.White
+                            )
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        val consentText = buildAnnotatedString {
+                            append("मैं ")
+                            pushStringAnnotation(tag = "TERMS", annotation = "terms")
+                            withStyle(
+                                SpanStyle(
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.Bold,
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            ) {
+                                append("नियम एवं शर्तें (Terms)")
+                            }
+                            pop()
+                            append(" और ")
+                            pushStringAnnotation(tag = "PRIVACY", annotation = "privacy")
+                            withStyle(
+                                SpanStyle(
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.Bold,
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            ) {
+                                append("गोपनीयता नीति (Privacy Policy)")
+                            }
+                            pop()
+                            append(" से सहमत हूँ।")
+                        }
+                        ClickableText(
+                            text = consentText,
+                            onClick = { offset ->
+                                consentText.getStringAnnotations(tag = "TERMS", start = offset, end = offset).firstOrNull()?.let {
+                                    showPrivacyPolicyModal = true
+                                }
+                                consentText.getStringAnnotations(tag = "PRIVACY", start = offset, end = offset).firstOrNull()?.let {
+                                    showPrivacyPolicyModal = true
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.5.sp,
+                                color = TextDarkBrown
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
 
                     Button(
                         onClick = {
@@ -334,7 +412,7 @@ fun LoginOtpScreen(
                                 onRequestOtp()
                             }
                         },
-                        enabled = !uiState.isSendingOtp,
+                        enabled = isTermsAccepted && !uiState.isSendingOtp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
@@ -397,7 +475,7 @@ fun LoginOtpScreen(
                                 onVerifyOtp()
                             }
                         },
-                        enabled = !uiState.isVerifyingOtp,
+                        enabled = isTermsAccepted && !uiState.isVerifyingOtp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
@@ -527,6 +605,7 @@ fun LoginOtpScreen(
                 ) {
                     OutlinedButton(
                         onClick = onOpenAdminEmailLoginDialog,
+                        enabled = isTermsAccepted,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -558,6 +637,7 @@ fun LoginOtpScreen(
                             showSuperAdminVault = !showSuperAdminVault
                             onActivateSuperAdminMode()
                         },
+                        enabled = isTermsAccepted,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -617,7 +697,7 @@ fun LoginOtpScreen(
                                         fontSize = 14.sp
                                     )
                                     Text(
-                                        text = "केवल अधिकृत मास्टर नंबर (9009342038) को प्रवेश अनुमति है",
+                                        text = "केवल अधिकृत मुख्य प्रशासक को प्रवेश अनुमति है",
                                         color = SoftGoldCream,
                                         fontSize = 11.sp
                                     )
@@ -688,6 +768,7 @@ fun LoginOtpScreen(
                                 onClick = {
                                     onAuthenticateSuperAdminRoot(adminPhoneField, adminOtpField)
                                 },
+                                enabled = isTermsAccepted,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(50.dp)
@@ -706,7 +787,7 @@ fun LoginOtpScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "सुपर एडमिन डैशबोर्ड खोलें (9009342038)",
+                                    text = "सुपर एडमिन डैशबोर्ड खोलें",
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 14.sp
                                 )

@@ -114,7 +114,7 @@ import com.example.viewmodel.SamajViewModel
 
 /**
  * Super Admin Panel & Enterprise Systems Control Center
- * Root Access Phone: 9009342038
+ * Super Admin & Chief Administrator Access
  *
  * Implements a single, smooth vertical scroll container with direct, fully populated
  * visible royal control modules with zero blank spaces or broken outer wrappers.
@@ -295,7 +295,7 @@ private fun _AdminTopStickyBar(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "सुपर एडमिन • 9009342038",
+                            text = "सुपर एडमिन पोर्टल • मुख्य प्रशासक",
                             color = BrightGold,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold

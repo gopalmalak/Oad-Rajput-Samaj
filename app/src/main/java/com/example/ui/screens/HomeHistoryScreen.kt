@@ -81,6 +81,7 @@ import com.example.model.SuryavanshKingNode
 import com.example.model.YugaHistoryRecord
 import com.example.ui.components.AdmobBannerAd
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.NonGovtEntityDisclaimerBanner
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -262,6 +263,13 @@ fun HomeHistoryScreen(
                 contentPadding = PaddingValues(bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Non-Government Entity Compliance Disclaimer Banner
+                item {
+                    NonGovtEntityDisclaimerBanner(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                    )
+                }
+
                 // SUPER ADMIN DYNAMIC TOP ANNOUNCEMENT & ALERT BANNERS
                 if (activeHomeBanners.isNotEmpty()) {
                     item {

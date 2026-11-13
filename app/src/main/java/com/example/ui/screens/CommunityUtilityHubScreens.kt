@@ -98,6 +98,7 @@ import com.example.model.SamajBusinessListing
 import com.example.model.SamajJobListing
 import com.example.model.SamajServiceModule
 import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.UgcThreeDotsMenuButton
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -830,7 +831,9 @@ fun MatrimonyHubSection(
         guardianPhone: String
     ) -> Unit,
     onContactGuardianSecretChat: () -> Unit,
-    onContactGuardianWithProfile: (MatrimonyProfile) -> Unit = {}
+    onContactGuardianWithProfile: (MatrimonyProfile) -> Unit = {},
+    onReportProfile: (targetType: String, targetId: String, authorName: String, reason: String) -> Unit = { _, _, _, _ -> },
+    onBlockProfile: (authorId: String, authorName: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     var showRegisterModal by remember { mutableStateOf(false) }
@@ -1085,7 +1088,9 @@ fun MatrimonyHubSection(
                         val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${profile.guardianPhoneText.filter { it.isDigit() || it == '+' }}"))
                         runCatching { context.startActivity(dialIntent) }
                     }
-                }
+                },
+                onReportProfile = onReportProfile,
+                onBlockProfile = onBlockProfile
             )
         }
     }
@@ -1106,7 +1111,9 @@ private fun _MatrimonyBioDataCard(
     profile: MatrimonyProfile,
     onToggleShortlist: () -> Unit,
     onContactGuardianChat: () -> Unit,
-    onCallGuardian: () -> Unit
+    onCallGuardian: () -> Unit,
+    onReportProfile: (targetType: String, targetId: String, authorName: String, reason: String) -> Unit = { _, _, _, _ -> },
+    onBlockProfile: (authorId: String, authorName: String) -> Unit = { _, _ -> }
 ) {
     Card(
         modifier = Modifier
@@ -1171,11 +1178,23 @@ private fun _MatrimonyBioDataCard(
                     }
                 }
 
-                IconButton(onClick = onToggleShortlist) {
-                    Icon(
-                        imageVector = if (profile.isShortlisted) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        contentDescription = "Shortlist",
-                        tint = if (profile.isShortlisted) SaffronPrimary else TextMutedBrown
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onToggleShortlist) {
+                        Icon(
+                            imageVector = if (profile.isShortlisted) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = "Shortlist",
+                            tint = if (profile.isShortlisted) SaffronPrimary else TextMutedBrown
+                        )
+                    }
+                    UgcThreeDotsMenuButton(
+                        targetContentLabel = "बायो-डाटा (${profile.fullName})",
+                        targetUserName = profile.fullName,
+                        onReportSubmitted = { reason ->
+                            onReportProfile("MATRIMONY_PROFILE", profile.id, profile.fullName, reason)
+                        },
+                        onBlockUserConfirmed = {
+                            onBlockProfile(profile.id, profile.fullName)
+                        }
                     )
                 }
             }

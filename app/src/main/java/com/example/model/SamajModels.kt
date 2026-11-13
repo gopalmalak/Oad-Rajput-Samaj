@@ -15,7 +15,7 @@ enum class WorkType(val hindiLabel: String, val shortHindi: String) {
 
 enum class AdminRole(val hindiTitle: String, val englishTitle: String) {
     NONE("सामान्य सदस्य (Member)", "Regular Member"),
-    SUPER_ADMIN("सुपर एडमिन (Super Admin)", "Super Admin (Root: 9009342038)"),
+    SUPER_ADMIN("सुपर एडमिन (Super Admin)", "Super Admin (Chief Administrator)"),
     STATE_ADMIN("प्रदेश एडमिन (State Admin)", "State Admin"),
     DISTRICT_ADMIN("जिला एडमिन (District Admin)", "District Admin");
 
