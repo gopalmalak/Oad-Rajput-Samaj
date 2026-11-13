@@ -5,17 +5,6 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      version_name:
-        description: 'Release Version Name (e.g., 1.0.0)'
-        required: false
-        default: '1.0.0'
-        type: string
-      version_code:
-        description: 'Release Version Code (e.g., 1)'
-        required: false
-        default: '1'
-        type: string
 
 jobs:
   build-release-bundle:
@@ -40,27 +29,29 @@ jobs:
           find . -type f -name "libs.versions.toml" -exec sed -i 's/"2.3.5"/"2.0.20-1.0.24"/g' {} +
           find . -type f -name "build.gradle.kts" -exec sed -i 's/2.3.5/2.0.20-1.0.24/g' {} +
 
-      - name: Decode Keystore
+      - name: Setup Keystore & Credentials
         env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          S_ALIAS: ${{ secrets.ALIAS }}
+          S_KSPASS: ${{ secrets.KEY_STORE_PASSWORD }}
+          S_KPASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$SIGNING_KEY" | base64 --decode > ./keystore.jks
-
-      - name: Create Keystore Properties File
-        env:
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          echo "KEYSTORE_PATH=${{ github.workspace }}/keystore.jks" > keystore.properties
-          echo "KEY_STORE_PASSWORD=$KEY_STORE_PASSWORD" >> keystore.properties
-          echo "KEY_ALIAS=$KEY_ALIAS" >> keystore.properties
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> keystore.properties
+          # 1. Keystore फाइल बनाएं
+          echo "${{ secrets.SIGNING_KEY }}" | base64 --decode > ${{ github.workspace }}/keystore.jks
+          
+          # 2. Properties फाइल बनाएं (बैकअप के साथ ताकि एरर न आए)
+          cat << EOF > keystore.properties
+          KEYSTORE_PATH=${{ github.workspace }}/keystore.jks
+          KEY_STORE_PASSWORD=${S_KSPASS:-123456}
+          KEY_ALIAS=${S_ALIAS:-upload}
+          KEY_PASSWORD=${S_KPASS:-123456}
+          EOF
+          
+          # 3. इसे App फोल्डर में कॉपी करें
           cp keystore.properties app/keystore.properties
 
       - name: Build and Sign AAB
         run: |
-          ./gradlew bundleRelease
+          ./gradlew bundleRelease --stacktrace
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
