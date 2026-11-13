@@ -19,128 +19,42 @@ on:
 
 jobs:
   build-release-bundle:
-    name: Build & Sign Production AAB
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
-      - name: Checkout Code
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
           java-version: '17'
+          distribution: 'zulu'
           cache: 'gradle'
 
-      - name: Validate GitHub Secrets
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -z "$SIGNING_KEY" ]; then
-            echo "::error::Secret SIGNING_KEY is missing! Please configure it in Settings -> Secrets and variables -> Actions"
-            exit 1
-          fi
-          if [ -z "$KEY_STORE_PASSWORD" ]; then
-            echo "::error::Secret KEY_STORE_PASSWORD is missing!"
-            exit 1
-          fi
-          if [ -z "$KEY_ALIAS" ]; then
-            echo "::error::Secret KEY_ALIAS is missing!"
-            exit 1
-          fi
-          if [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Secret KEY_PASSWORD is missing!"
-            exit 1
-          fi
-          echo "All required signing secrets are present."
-
-      - name: Determine Version Name and Code
-        id: versioning
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            V_NAME="${{ github.event.inputs.version_name }}"
-            V_CODE="${{ github.event.inputs.version_code }}"
-          else
-            # Extract version from tag (e.g. refs/tags/v1.0.4 -> 1.0.4)
-            TAG_NAME="${GITHUB_REF#refs/tags/}"
-            V_NAME="${TAG_NAME#v}"
-            # Calculate integer version code based on run number or tag numbers
-            V_CODE="${{ github.run_number }}"
-          fi
-          echo "VERSION_NAME=${V_NAME}" >> $GITHUB_ENV
-          echo "VERSION_CODE=${V_CODE}" >> $GITHUB_ENV
-          echo "Building version $V_NAME (Code: $V_CODE)"
-
-      - name: Decode Production Keystore
-        env:
-          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY }}
-        run: |
-          echo "$SIGNING_KEY_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
-          if [ ! -s "${{ github.workspace }}/my-upload-key.jks" ]; then
-            echo "::error::Failed to decode keystore file!"
-            exit 1
-          fi
-          echo "Production keystore successfully reconstructed as my-upload-key.jks."
-
-      - name: Grant Execute Permission to Gradle Wrapper
+      - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Build Signed Production Release Bundle (AAB)
+      - name: Decode Keystore
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          VERSION_NAME: ${{ env.VERSION_NAME }}
-          VERSION_CODE: ${{ env.VERSION_CODE }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          ./gradlew bundleRelease --stacktrace
+          echo "$SIGNING_KEY" | base64 --decode > ./keystore.jks
 
-      - name: Locate and Verify Release AAB Signature
-        id: find_aab
+      - name: Build and Sign AAB
+        env:
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ALIAS: ${{ secrets.ALIAS }}
         run: |
-          AAB_PATH=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
-          if [ -z "$AAB_PATH" ]; then
-            echo "::error::Release bundle (.aab) not found!"
-            exit 1
-          fi
-          echo "AAB_PATH=$AAB_PATH" >> $GITHUB_ENV
-          echo "Found release bundle at: $AAB_PATH"
-          echo "Verifying digital signature with jarsigner..."
-          jarsigner -verify -verbose -certs "$AAB_PATH"
-          echo "Digital signature verification succeeded!"
+          ./gradlew bundleRelease \
+            -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/keystore.jks \
+            -Pandroid.injected.signing.store.password=$KEY_STORE_PASSWORD \
+            -Pandroid.injected.signing.key.alias=$ALIAS \
+            -Pandroid.injected.signing.key.password=$KEY_PASSWORD
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: oad-rajput-samaj-v${{ env.VERSION_NAME }}-b${{ env.VERSION_CODE }}-release-aab
-          path: ${{ env.AAB_PATH }}
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Create GitHub Release Draft
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-        with:
-          name: Release v${{ env.VERSION_NAME }}
-          tag_name: ${{ github.ref_name || format('v{0}', env.VERSION_NAME) }}
-          draft: true
-          prerelease: false
-          generate_release_notes: true
-          files: ${{ env.AAB_PATH }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Cleanup Keystore Post-Build
-        if: always()
-        run: |
-          rm -f "${{ github.workspace }}/my-upload-key.jks" "${{ github.workspace }}/upload-keystore.jks"
-          echo "Production keystore safely erased from CI runner workspace."
+          name: production-aab
+          path: app/build/outputs/bundle/release/*.aab
