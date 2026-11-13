@@ -35,6 +35,11 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
+      - name: Fix KSP Version Automatically
+        run: |
+          find . -type f -name "libs.versions.toml" -exec sed -i 's/"2.3.5"/"2.0.20-1.0.24"/g' {} +
+          find . -type f -name "build.gradle.kts" -exec sed -i 's/2.3.5/2.0.20-1.0.24/g' {} +
+
       - name: Decode Keystore
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
