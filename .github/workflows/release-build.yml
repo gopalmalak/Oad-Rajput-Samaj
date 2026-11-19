@@ -24,19 +24,23 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Auto-fix KSP, Environment & Missing Strings
+      - name: Auto-fix KSP, Version Code, Environment & Missing Strings
         run: |
           # 1. Fix KSP version
           find . -type f -name "libs.versions.toml" -exec sed -i 's/"2.3.5"/"2.0.20-1.0.24"/g' {} +
           find . -type f -name "build.gradle.kts" -exec sed -i 's/2.3.5/2.0.20-1.0.24/g' {} +
 
-          # 2. Setup .env file
+          # 2. Bump versionCode from 1 to 2
+          sed -i 's/versionCode = 1/versionCode = 2/g' app/build.gradle.kts
+          sed -i 's/versionName = "1.0"/versionName = "1.0.1"/g' app/build.gradle.kts
+
+          # 3. Setup .env file
           if [ -f .env.example ]; then cp .env.example .env; fi
 
-          # 3. Fix gradle.properties setting
+          # 4. Fix gradle.properties setting
           grep -q "android.disallowKotlinSourceSets=false" gradle.properties || echo "android.disallowKotlinSourceSets=false" >> gradle.properties
 
-          # 4. Inject missing default_web_client_id string
+          # 5. Inject missing default_web_client_id string
           mkdir -p app/src/main/res/values
           echo '<?xml version="1.0" encoding="utf-8"?><resources><string name="default_web_client_id">1234567890.apps.googleusercontent.com</string></resources>' > app/src/main/res/values/strings_auto_fix.xml
 
