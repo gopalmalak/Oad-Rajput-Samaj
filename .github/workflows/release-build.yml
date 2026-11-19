@@ -29,29 +29,28 @@ jobs:
           # 1. Fix KSP version
           find . -type f -name "libs.versions.toml" -exec sed -i 's/"2.3.5"/"2.0.20-1.0.24"/g' {} +
           find . -type f -name "build.gradle.kts" -exec sed -i 's/2.3.5/2.0.20-1.0.24/g' {} +
-          
+
           # 2. Setup .env file
           if [ -f .env.example ]; then cp .env.example .env; fi
-          
+
           # 3. Fix gradle.properties setting
           grep -q "android.disallowKotlinSourceSets=false" gradle.properties || echo "android.disallowKotlinSourceSets=false" >> gradle.properties
-          
+
           # 4. Inject missing default_web_client_id string
           mkdir -p app/src/main/res/values
           echo '<?xml version="1.0" encoding="utf-8"?><resources><string name="default_web_client_id">1234567890.apps.googleusercontent.com</string></resources>' > app/src/main/res/values/strings_auto_fix.xml
 
-      - name: Generate Fresh Keystore & Properties
+      - name: Restore Original Keystore & Properties
         run: |
-          rm -f ${{ github.workspace }}/keystore.jks
-          keytool -genkey -v -keystore ${{ github.workspace }}/keystore.jks -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass 123456 -keypass 123456 -dname "CN=Oad Rajput Samaj, OU=IT, O=Oad Rajput Samaj, L=Nalkheda, ST=Madhya Pradesh, C=IN"
-          
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > ${{ github.workspace }}/keystore.jks
+
           cat << EOF > keystore.properties
           KEYSTORE_PATH=${{ github.workspace }}/keystore.jks
           KEY_STORE_PASSWORD=123456
           KEY_ALIAS=upload
           KEY_PASSWORD=123456
           EOF
-          
+
           cp keystore.properties app/keystore.properties
 
       - name: Build and Sign AAB
