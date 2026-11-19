@@ -42,7 +42,7 @@ jobs:
 
       - name: Restore Original Keystore & Properties
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > ${{ github.workspace }}/keystore.jks
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > ${{ github.workspace }}/keystore.jks
 
           cat << EOF > keystore.properties
           KEYSTORE_PATH=${{ github.workspace }}/keystore.jks
