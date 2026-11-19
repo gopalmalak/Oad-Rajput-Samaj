@@ -41,8 +41,10 @@ jobs:
           echo '<?xml version="1.0" encoding="utf-8"?><resources><string name="default_web_client_id">1234567890.apps.googleusercontent.com</string></resources>' > app/src/main/res/values/strings_auto_fix.xml
 
       - name: Restore Original Keystore & Properties
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > ${{ github.workspace }}/keystore.jks
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -di > ${{ github.workspace }}/keystore.jks
 
           cat << EOF > keystore.properties
           KEYSTORE_PATH=${{ github.workspace }}/keystore.jks
