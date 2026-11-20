@@ -8,5 +8,6 @@
     <string name="privacy_phone_hidden">आपका मोबाइल नंबर पूरी तरह गोपनीय है। बिना अनुमति किसी को नहीं दिखता।</string>
     <string name="maps_status_active">Google Maps API सक्रिय • लाइव GPS रडार</string>
     <string name="maps_status_fallback">लाइव GPS रडार मैप मोड (Google Maps API Key कॉन्फ़िगर नहीं है)</string>
-    <string name="maps_open_google_maps">Google Maps</string>
+  <string name="maps_open_google_maps">Google Maps</string>
+    <string name="default_web_client_id" translatable="false">placeholder_web_client_id</string>
 </resources>
