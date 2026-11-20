@@ -476,18 +476,25 @@ fun ProfileBioDataScreen(
 
                     // Instagram Profile Content Grid (3-column square posts, vertical reels, and saved items)
                     item {
-                        InstagramProfileContentGrid(
-                            currentUser = uiState.currentUser,
-                            userPosts = uiState.currentUserPosts,
-                            userReels = uiState.currentUserReels,
-                            savedPosts = uiState.savedPosts,
-                            onTogglePostLike = onTogglePostLike,
-                            onAddPostComment = onAddPostComment,
-                            onToggleReelLike = onToggleReelLike,
-                            onAddReelComment = onAddReelComment,
-                            onOpenCreateContent = onOpenCreateContentSheet,
-                            onSharePost = onSharePost
-                        )
+                        if (uiState.isLoadingProfile) {
+                            com.example.ui.components.SamajLoadingIndicator(
+                                messageHindi = "प्रोफाइल जानकारी लोड हो रही है...",
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        } else {
+                            InstagramProfileContentGrid(
+                                currentUser = uiState.currentUser,
+                                userPosts = uiState.currentUserPosts,
+                                userReels = uiState.currentUserReels,
+                                savedPosts = uiState.savedPosts,
+                                onTogglePostLike = onTogglePostLike,
+                                onAddPostComment = onAddPostComment,
+                                onToggleReelLike = onToggleReelLike,
+                                onAddReelComment = onAddReelComment,
+                                onOpenCreateContent = onOpenCreateContentSheet,
+                                onSharePost = onSharePost
+                            )
+                        }
                     }
 
                     // Google Play Data Safety: Privacy Policy & Account/Data Deletion Card

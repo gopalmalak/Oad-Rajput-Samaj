@@ -131,9 +131,7 @@ fun LoginOtpScreen(
         )
     }
 
-    BackHandler {
-        onSkipToDemoApp()
-    }
+    // No demo skip bypass: authenticated Google session is required for live Firestore data.
 
     Column(
         modifier = Modifier
@@ -225,11 +223,7 @@ fun LoginOtpScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (uiState.isOtpStep) {
-                        "ओटीपी सत्यापन (OTP Verification)"
-                    } else {
-                        "मोबाइल नंबर से लॉगिन करें"
-                    },
+                    text = "ओड राजपूत समाज में प्रवेश करें",
                     style = MaterialTheme.typography.titleLarge.copy(
                         color = RoyalMaroon,
                         fontWeight = FontWeight.ExtraBold
@@ -238,16 +232,20 @@ fun LoginOtpScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (uiState.isOtpStep) {
-                        "+91 ${uiState.loginPhoneInput} पर भेजा गया 6-अंकों का ओटीपी दर्ज करें"
-                    } else {
-                        "केवल मोबाइल नंबर और ओटीपी द्वारा सुरक्षित प्रवेश"
-                    },
+                    text = "सुरक्षित लाइव डेटाबेस से जुड़ने के लिए अपने Google खाते से साइन-इन करें",
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // PRIMARY PRODUCTION SIGN-IN: GOOGLE CREDENTIAL MANAGER
+                GoogleSignInButton(
+                    onAuthSuccess = onGoogleSignInSuccess,
+                    onAuthError = onGoogleSignInError
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 if (uiState.loginStatusToastHindi != null) {
                     Surface(
@@ -299,7 +297,7 @@ fun LoginOtpScreen(
                             .fillMaxWidth()
                             .testTag("login_phone_input"),
                         label = { Text("मोबाइल नंबर (10-Digit Mobile Number)") },
-                        placeholder = { Text("9829011210") },
+                        placeholder = { Text("10-अंकों का मोबाइल नंबर") },
                         leadingIcon = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -561,39 +559,6 @@ fun LoginOtpScreen(
                             )
                         }
                     }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // GOOGLE SIGN-IN VIA CREDENTIAL MANAGER
-                GoogleSignInButton(
-                    onAuthSuccess = onGoogleSignInSuccess,
-                    onAuthError = onGoogleSignInError
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedButton(
-                    onClick = onSkipToDemoApp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("skip_demo_login_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.2.dp, RoyalMaroon)
-                ) {
-                    Text(
-                        text = "सीधे ऐप डैशबोर्ड पर जाएँ (Instant Preview)",
-                        color = RoyalMaroon,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = "Go to App",
-                        tint = RoyalMaroon,
-                        modifier = Modifier.size(18.dp)
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))

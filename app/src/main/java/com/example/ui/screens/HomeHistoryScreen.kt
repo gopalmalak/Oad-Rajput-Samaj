@@ -79,8 +79,9 @@ import com.example.model.RoyalKingRecord
 import com.example.model.SamajServiceModule
 import com.example.model.SuryavanshKingNode
 import com.example.model.YugaHistoryRecord
-import com.example.ui.components.AdmobBannerAd
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.SamajEmptyStateCard
+import com.example.ui.components.SamajLoadingIndicator
 import com.example.ui.components.NonGovtEntityDisclaimerBanner
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.theme.BrightGold
@@ -586,24 +587,41 @@ fun HomeHistoryScreen(
                         }
                     }
 
-                    items(visiblePosts, key = { it.id }) { post ->
-                        SocialTimelinePostCard(
-                            post = post,
-                            isFollowingAuthor = post.authorId in uiState.followedAuthorIds,
-                            onToggleFollow = { onToggleFollowAuthor(post.authorId) },
-                            onToggleLike = { onTogglePostLike(post.id) },
-                            onOpenComments = { activePostIdForComments = post.id },
-                            onSharePost = onOpenReferralSheet,
-                            onOpenReelsPlayer = { onSelectHomeFeedMode(1) },
-                            onReportPost = { reason ->
-                                onReportContent("POST", post.id, post.authorName, reason)
-                            },
-                            onBlockPostAuthor = {
-                                locallyBlockedAuthorIds = locallyBlockedAuthorIds + post.authorId
-                                locallyBlockedAuthorNames = locallyBlockedAuthorNames + post.authorName
-                                onBlockUser(post.authorId, post.authorName)
-                            }
-                        )
+                    if (uiState.isLoadingFeed) {
+                        item {
+                            SamajLoadingIndicator(
+                                messageHindi = "समाज फ़ीड लोड हो रहा है...",
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else if (visiblePosts.isEmpty()) {
+                        item {
+                            SamajEmptyStateCard(
+                                titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                                subtitleHindi = "समाज फ़ीड में नया समाचार, फोटो या संदेश साझा करने के लिए '+' बटन दबाएं।",
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        items(visiblePosts, key = { it.id }) { post ->
+                            SocialTimelinePostCard(
+                                post = post,
+                                isFollowingAuthor = post.authorId in uiState.followedAuthorIds,
+                                onToggleFollow = { onToggleFollowAuthor(post.authorId) },
+                                onToggleLike = { onTogglePostLike(post.id) },
+                                onOpenComments = { activePostIdForComments = post.id },
+                                onSharePost = onOpenReferralSheet,
+                                onOpenReelsPlayer = { onSelectHomeFeedMode(1) },
+                                onReportPost = { reason ->
+                                    onReportContent("POST", post.id, post.authorName, reason)
+                                },
+                                onBlockPostAuthor = {
+                                    locallyBlockedAuthorIds = locallyBlockedAuthorIds + post.authorId
+                                    locallyBlockedAuthorNames = locallyBlockedAuthorNames + post.authorName
+                                    onBlockUser(post.authorId, post.authorName)
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -874,13 +892,7 @@ fun HomeHistoryScreen(
             }
         }
 
-        // Google AdMob Banner Ad at the bottom of the Home feed
         item {
-            AdmobBannerAd(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp)
-            )
             Spacer(modifier = Modifier.height(16.dp))
         }
             }

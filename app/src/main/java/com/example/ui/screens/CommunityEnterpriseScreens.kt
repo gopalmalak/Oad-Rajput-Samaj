@@ -1013,11 +1013,20 @@ fun TransparentDonationAndReceiptSection(
         }
 
         // 2. ACTIVE CAUSES WITH PROGRESS BARS
-        items(uiState.donationCauses, key = { it.id }) { cause ->
-            _DonationCauseCard(
-                cause = cause,
-                onClickDonate = { selectedCauseForUpiSheet = cause }
-            )
+        if (uiState.donationCauses.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "सक्रिय समाज ट्रस्ट एवं विकास कोष यहाँ लाइव प्रदर्शित होंगे।"
+                )
+            }
+        } else {
+            items(uiState.donationCauses, key = { it.id }) { cause ->
+                _DonationCauseCard(
+                    cause = cause,
+                    onClickDonate = { selectedCauseForUpiSheet = cause }
+                )
+            }
         }
 
         // 3. ISSUED DIGITAL E-RECEIPTS HISTORY
@@ -1043,11 +1052,20 @@ fun TransparentDonationAndReceiptSection(
             }
         }
 
-        items(uiState.donationReceipts, key = { it.receiptNumber }) { receipt ->
-            _CompactReceiptRowCard(
-                receipt = receipt,
-                onViewFullReceipt = { inspectedReceipt = receipt }
-            )
+        if (uiState.donationReceipts.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "आपके द्वारा किए गए दान की डिजिटल ई-रसीदें यहाँ सुरक्षित रहेंगी।"
+                )
+            }
+        } else {
+            items(uiState.donationReceipts, key = { it.receiptNumber }) { receipt ->
+                _CompactReceiptRowCard(
+                    receipt = receipt,
+                    onViewFullReceipt = { inspectedReceipt = receipt }
+                )
+            }
         }
     }
 
@@ -1915,18 +1933,27 @@ fun DharmashalaAndHostelBookingSection(
         }
 
         // 3. DHARMASHALA & HOSTEL CARDS
-        items(uiState.filteredDharmashalaListings, key = { it.id }) { facility ->
-            _DharmashalaFacilityCard(
-                facility = facility,
-                onCallManager = {
-                    val dialIntent = Intent(
-                        Intent.ACTION_DIAL,
-                        Uri.parse("tel:${facility.contactPhone.filter { ch -> ch.isDigit() || ch == '+' }}")
-                    )
-                    runCatching { context.startActivity(dialIntent) }
-                },
-                onBookClick = { facilityForBookingModal = facility }
-            )
+        if (uiState.filteredDharmashalaListings.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "समाज धर्मशाला एवं छात्रावास सूची यहाँ लाइव अपडेट होगी।"
+                )
+            }
+        } else {
+            items(uiState.filteredDharmashalaListings, key = { it.id }) { facility ->
+                _DharmashalaFacilityCard(
+                    facility = facility,
+                    onCallManager = {
+                        val dialIntent = Intent(
+                            Intent.ACTION_DIAL,
+                            Uri.parse("tel:${facility.contactPhone.filter { ch -> ch.isDigit() || ch == '+' }}")
+                        )
+                        runCatching { context.startActivity(dialIntent) }
+                    },
+                    onBookClick = { facilityForBookingModal = facility }
+                )
+            }
         }
     }
 
@@ -2327,18 +2354,27 @@ fun LegalAndAdminAidCellSection(
         }
 
         // 2. ADVISOR CARDS
-        items(uiState.filteredLegalAdvisors, key = { it.id }) { advisor ->
-            _LegalAdvisorCard(
-                advisor = advisor,
-                onCallHelpline = {
-                    val dialIntent = Intent(
-                        Intent.ACTION_DIAL,
-                        Uri.parse("tel:${advisor.helplinePhone.filter { ch -> ch.isDigit() || ch == '+' }}")
-                    )
-                    runCatching { context.startActivity(dialIntent) }
-                },
-                onRequestConsultationClick = { advisorForConsultationModal = advisor }
-            )
+        if (uiState.filteredLegalAdvisors.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "सत्यापित विधिक एवं प्रशासनिक सलाहकार यहाँ प्रदर्शित होंगे।"
+                )
+            }
+        } else {
+            items(uiState.filteredLegalAdvisors, key = { it.id }) { advisor ->
+                _LegalAdvisorCard(
+                    advisor = advisor,
+                    onCallHelpline = {
+                        val dialIntent = Intent(
+                            Intent.ACTION_DIAL,
+                            Uri.parse("tel:${advisor.helplinePhone.filter { ch -> ch.isDigit() || ch == '+' }}")
+                        )
+                        runCatching { context.startActivity(dialIntent) }
+                    },
+                    onRequestConsultationClick = { advisorForConsultationModal = advisor }
+                )
+            }
         }
     }
 
@@ -2647,11 +2683,20 @@ fun CommunityPanchayatPollsSection(
         }
 
         // 2. INTERACTIVE POLL CARDS
-        items(uiState.panchayatPolls, key = { it.id }) { poll ->
-            _SamajPanchayatPollCard(
-                poll = poll,
-                onSelectOption = { optionId -> onCastVote(poll.id, optionId) }
-            )
+        if (uiState.panchayatPolls.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "नया समाज जनमत प्रस्ताव शुरू करने के लिए ऊपर '+ नया पोल' बटन दबाएं।"
+                )
+            }
+        } else {
+            items(uiState.panchayatPolls, key = { it.id }) { poll ->
+                _SamajPanchayatPollCard(
+                    poll = poll,
+                    onSelectOption = { optionId -> onCastVote(poll.id, optionId) }
+                )
+            }
         }
     }
 

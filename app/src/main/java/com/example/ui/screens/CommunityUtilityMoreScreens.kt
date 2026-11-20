@@ -585,24 +585,33 @@ fun EmergencyBloodDonorSosSection(
         }
 
         // 5. DONOR CARDS
-        items(uiState.filteredBloodDonors, key = { it.id }) { donor ->
-            _BloodDonorCard(
-                donor = donor,
-                onCallDonor = {
-                    val cleanPhone = donor.contactPhone.filter { ch -> ch.isDigit() || ch == '+' }
-                    val dialIntent = Intent(
-                        Intent.ACTION_DIAL,
-                        Uri.parse("tel:$cleanPhone")
-                    )
-                    runCatching { context.startActivity(dialIntent) }
-                },
-                onChatDonor = {
-                    onStartSecretChatWithDonor(donor)
-                },
-                onDispatchLiveLocation = {
-                    onDispatchLiveEmergencyToDonor(donor)
-                }
-            )
+        if (uiState.filteredBloodDonors.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "स्वयं को सक्रिय रक्तदाता के रूप में पंजीकृत करें या आपातकालीन SOS अनुरोध पोस्ट करें।"
+                )
+            }
+        } else {
+            items(uiState.filteredBloodDonors, key = { it.id }) { donor ->
+                _BloodDonorCard(
+                    donor = donor,
+                    onCallDonor = {
+                        val cleanPhone = donor.contactPhone.filter { ch -> ch.isDigit() || ch == '+' }
+                        val dialIntent = Intent(
+                            Intent.ACTION_DIAL,
+                            Uri.parse("tel:$cleanPhone")
+                        )
+                        runCatching { context.startActivity(dialIntent) }
+                    },
+                    onChatDonor = {
+                        onStartSecretChatWithDonor(donor)
+                    },
+                    onDispatchLiveLocation = {
+                        onDispatchLiveEmergencyToDonor(donor)
+                    }
+                )
+            }
         }
     }
 
@@ -1210,11 +1219,26 @@ fun EventsAndCondolenceBoardSection(
                     }
                 }
 
-                items(uiState.calendarEvents, key = { it.id }) { event ->
-                    _SamajCalendarEventCard(
-                        event = event,
-                        onToggleRsvp = { onToggleEventRsvp(event.id) }
-                    )
+                if (uiState.isLoadingEvents) {
+                    item {
+                        com.example.ui.components.SamajLoadingIndicator(
+                            messageHindi = "आगामी कार्यक्रम लोड हो रहे हैं..."
+                        )
+                    }
+                } else if (uiState.calendarEvents.isEmpty()) {
+                    item {
+                        com.example.ui.components.SamajEmptyStateCard(
+                            titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                            subtitleHindi = "आगामी समाज उत्सव एवं सम्मेलन की सूचना यहाँ लाइव प्रदर्शित होगी।"
+                        )
+                    }
+                } else {
+                    items(uiState.calendarEvents, key = { it.id }) { event ->
+                        _SamajCalendarEventCard(
+                            event = event,
+                            onToggleRsvp = { onToggleEventRsvp(event.id) }
+                        )
+                    }
                 }
             }
         } else {
@@ -1275,11 +1299,20 @@ fun EventsAndCondolenceBoardSection(
                     }
                 }
 
-                items(uiState.condolenceNotices, key = { it.id }) { notice ->
-                    _CondolenceNoticeCard(
-                        notice = notice,
-                        onOfferShraddhanjali = { onOfferShraddhanjali(notice.id) }
-                    )
+                if (uiState.condolenceNotices.isEmpty()) {
+                    item {
+                        com.example.ui.components.SamajEmptyStateCard(
+                            titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                            subtitleHindi = "शोक संदेश या उठावना सूचना जोड़ने के लिए ऊपर 'सूचना जोड़ें' बटन दबाएं।"
+                        )
+                    }
+                } else {
+                    items(uiState.condolenceNotices, key = { it.id }) { notice ->
+                        _CondolenceNoticeCard(
+                            notice = notice,
+                            onOfferShraddhanjali = { onOfferShraddhanjali(notice.id) }
+                        )
+                    }
                 }
             }
         }
@@ -1886,11 +1919,20 @@ fun EducationMentorshipSection(
         }
 
         // 2. MENTOR CARDS
-        items(filteredMentors, key = { it.id }) { mentor ->
-            _SamajMentorCard(
-                mentor = mentor,
-                onRequestGuidanceClick = { mentorForAdviceDialog = mentor }
-            )
+        if (filteredMentors.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "समाज मेंटर्स की सूची फायरबेस डेटाबेस से जुड़ने पर यहाँ दिखाई देगी।"
+                )
+            }
+        } else {
+            items(filteredMentors, key = { it.id }) { mentor ->
+                _SamajMentorCard(
+                    mentor = mentor,
+                    onRequestGuidanceClick = { mentorForAdviceDialog = mentor }
+                )
+            }
         }
 
         // 3. COMPETITIVE EXAM GUIDANCE RESOURCES & HOSTEL/SCHOLARSHIP SECTION
@@ -1904,8 +1946,17 @@ fun EducationMentorshipSection(
             )
         }
 
-        items(uiState.guidanceResources, key = { it.id }) { resource ->
-            _GuidanceResourceCard(resource = resource)
+        if (uiState.guidanceResources.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "परीक्षा गाइडेंस व छात्रवृत्ति अपडेट यहाँ प्रदर्शित होंगे।"
+                )
+            }
+        } else {
+            items(uiState.guidanceResources, key = { it.id }) { resource ->
+                _GuidanceResourceCard(resource = resource)
+            }
         }
     }
 

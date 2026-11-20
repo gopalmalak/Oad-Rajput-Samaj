@@ -1,0 +1,2102 @@
+package com.example.data
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.example.R
+import com.example.model.AdminAuditLogEntry
+import com.example.model.AdminRole
+import com.example.model.AppMaintenanceConfig
+import com.example.model.AppOpenPopupBannerConfig
+import com.example.model.AppVersionControlConfig
+import com.example.model.AreaType
+import com.example.model.BloodDonorRecord
+import com.example.model.BloodGroup
+import com.example.model.BloodSosRequest
+import com.example.model.BroadcastTargetScope
+import com.example.model.ChatMessage
+import com.example.model.ChatRoom
+import com.example.model.ChatRoomType
+import com.example.model.CommunityBroadcastRecord
+import com.example.model.CommunityExpenseRecord
+import com.example.model.CondolenceNotice
+import com.example.model.DharmashalaBookingRecord
+import com.example.model.DharmashalaStayListing
+import com.example.model.DigitalDonationReceipt
+import com.example.model.DonationCauseItem
+import com.example.model.GuidanceResourceItem
+import com.example.model.HomeDynamicNoticeBanner
+import com.example.model.JobCategory
+import com.example.model.KundaliMilanConfig
+import com.example.model.LegalAidAdvisorProfile
+import com.example.model.LegalAidCategory
+import com.example.model.ManglikStatus
+import com.example.model.MatrimonyGender
+import com.example.model.MatrimonyProfile
+import com.example.model.SamajBusinessListing
+import com.example.model.SamajCalendarEvent
+import com.example.model.SamajJobListing
+import com.example.model.SamajMember
+import com.example.model.SamajMentorProfile
+import com.example.model.SamajPanchayatPoll
+import com.example.model.SamajPollOption
+import com.example.model.SocialComment
+import com.example.model.SocialPost
+import com.example.model.SocialReel
+import com.example.model.SocialStory
+import com.example.model.StayFacilityCategory
+import com.example.model.SubAdminCoordinatorRecord
+import com.example.model.ToxicWordFilterConfig
+import com.example.model.TrustBankAccountConfig
+import com.example.model.UgcModerationQueueItem
+import com.example.model.WorkType
+import com.google.firebase.FirebaseApp
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.snapshots
+import com.google.firebase.storage.FirebaseStorage
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+/**
+ * Live Production Firebase Firestore & Firebase Storage Repository for Oad Rajput Samaj.
+ * Uses the provisioned named Firestore database ID from firebase_applet_config.xml exclusively,
+ * with safe FirebaseApp bootstrapping so startup never crashes in release builds.
+ */
+class FirebaseSamajRepository(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+    private val databaseId: String = runCatching {
+        appContext.getString(R.string.firestore_database_id).trim()
+    }.getOrDefault("(default)").ifBlank { "(default)" }
+
+    private fun ensureFirebaseInitialized(): Boolean = try {
+        if (FirebaseApp.getApps(appContext).isEmpty()) {
+            FirebaseApp.initializeApp(appContext) != null
+        } else {
+            true
+        }
+    } catch (t: Throwable) {
+        Log.w("FirebaseSamajRepo", "FirebaseApp init check failed: ${t.message}")
+        false
+    }
+
+    fun isFirebaseAvailable(): Boolean = ensureFirebaseInitialized()
+
+    private val db: FirebaseFirestore by lazy {
+        ensureFirebaseInitialized()
+        try {
+            FirebaseFirestore.getInstance(databaseId)
+        } catch (t: Throwable) {
+            Log.w("FirebaseSamajRepo", "Named Firestore ($databaseId) init failed, falling back to default: ${t.message}")
+            FirebaseFirestore.getInstance()
+        }
+    }
+
+    private fun formatTimestamp(ts: Timestamp?): String {
+        val date = ts?.toDate() ?: return "अभी"
+        return try {
+            SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(date)
+        } catch (_: Exception) {
+            "अभी"
+        }
+    }
+
+    private fun DocumentSnapshot.str(key: String, default: String = ""): String =
+        (get(key) as? String) ?: default
+
+    private fun DocumentSnapshot.intVal(key: String, default: Int = 0): Int =
+        (get(key) as? Number)?.toInt() ?: default
+
+    private fun DocumentSnapshot.longVal(key: String, default: Long = 0L): Long =
+        (get(key) as? Number)?.toLong() ?: default
+
+    private fun DocumentSnapshot.boolVal(key: String, default: Boolean = false): Boolean =
+        (get(key) as? Boolean) ?: default
+
+    @Suppress("UNCHECKED_CAST")
+    private fun DocumentSnapshot.strList(key: String): List<String> =
+        (get(key) as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun DocumentSnapshot.parseComments(): List<SocialComment> {
+        val raw = get("comments") as? List<*> ?: return emptyList()
+        return raw.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            SocialComment(
+                id = (m["id"] as? String) ?: UUID.randomUUID().toString(),
+                authorName = (m["authorName"] as? String) ?: "सदस्य",
+                authorLocation = (m["authorLocation"] as? String) ?: "",
+                avatarStyleId = (m["avatarStyleId"] as? Number)?.toInt() ?: 0,
+                text = (m["text"] as? String) ?: "",
+                timeAgo = (m["timeAgo"] as? String) ?: "अभी"
+            )
+        }
+    }
+
+    // =========================================================================
+    // FIREBASE STORAGE MEDIA UPLOAD
+    // =========================================================================
+    suspend fun uploadMediaToStorage(
+        localUri: Uri,
+        folder: String,
+        uid: String
+    ): Result<String> = try {
+        val safeUid = uid.ifBlank { "member" }
+        val storageRef = FirebaseStorage.getInstance().reference
+            .child("$folder/$safeUid/${UUID.randomUUID()}.jpg")
+        storageRef.putFile(localUri).await()
+        val downloadUrl = storageRef.downloadUrl.await().toString()
+        Result.success(downloadUrl)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "Storage upload warning: ${e.message}")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // ADMIN ROLE CHECK (Server-verified via Firestore Rules, zero hardcoded IDs)
+    // =========================================================================
+    suspend fun checkAdminPrivilege(uid: String): Pair<AdminRole, Pair<String, String>> {
+        if (uid.isBlank()) return AdminRole.NONE to ("" to "")
+        try {
+            val adminDoc = db.collection("admins").document(uid).get().await()
+            if (adminDoc.exists() && adminDoc.boolVal("isActive", true)) {
+                val role = runCatching { AdminRole.valueOf(adminDoc.str("role", "SUPER_ADMIN")) }
+                    .getOrDefault(AdminRole.SUPER_ADMIN)
+                return role to (adminDoc.str("state", "") to adminDoc.str("district", ""))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admins/$uid")
+        }
+
+        // Fallback: Check super_admin config doc (firestore.rules allows read ONLY if isAdmin() == true)
+        return try {
+            val superDoc = db.collection("admin_config").document("super_admin").get().await()
+            val roleStr = superDoc.str("role", "SUPER_ADMIN")
+            val role = runCatching { AdminRole.valueOf(roleStr) }.getOrDefault(AdminRole.SUPER_ADMIN)
+            role to (superDoc.str("state", "संपूर्ण भारत") to superDoc.str("district", "समस्त जिले"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Expected PERMISSION_DENIED for non-admin standard members
+            AdminRole.NONE to ("" to "")
+        }
+    }
+
+    // =========================================================================
+    // USER PROFILE (/users/{uid}) & DIRECTORY (/members/{uid})
+    // =========================================================================
+    fun observeUserProfile(uid: String): Flow<SamajMember?> =
+        db.collection("users").document(uid).snapshots()
+            .map { doc ->
+                if (!doc.exists()) null else doc.toSamajMember(fallbackUid = uid)
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "users/$uid")
+                emit(null)
+            }
+
+    suspend fun upsertUserProfileAndDirectory(
+        uid: String,
+        member: SamajMember,
+        email: String?,
+        bloodGroup: BloodGroup,
+        isActiveDonor: Boolean,
+        allowBloodCall: Boolean
+    ): Result<Unit> = try {
+        val userRef = db.collection("users").document(uid)
+        val existingUser = runCatching { userRef.get().await() }.getOrNull()
+        val createdAtVal: Any = existingUser?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+
+        val privateData = mutableMapOf<String, Any>(
+            "uid" to uid,
+            "fullName" to member.fullName.ifBlank { "सदस्य" },
+            "gotraOrLineage" to member.gotraOrLineage,
+            "age" to member.age,
+            "education" to member.education,
+            "areaType" to member.areaType.name,
+            "state" to member.state,
+            "district" to member.district,
+            "tehsilOrCity" to member.tehsilOrCity,
+            "villageOrWard" to member.villageOrWard,
+            "workType" to member.workType.name,
+            "designation" to member.designation,
+            "workLocation" to member.workLocation,
+            "allowDirectCall" to member.allowDirectCall,
+            "allowWhatsApp" to member.allowWhatsApp,
+            "phone" to member.publicPhoneIfAllowed,
+            "photoUrl" to (member.photoStatusLabel ?: ""),
+            "avatarStyleId" to member.avatarStyleId,
+            "bloodGroup" to bloodGroup.label,
+            "isActiveBloodDonor" to isActiveDonor,
+            "allowBloodCall" to allowBloodCall,
+            "referralCode" to member.referralCode.ifBlank { "OAD-${uid.take(6).uppercase()}" },
+            "createdAt" to createdAtVal,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (!email.isNullOrBlank()) {
+            privateData["email"] = email
+        }
+        userRef.set(privateData, SetOptions.merge()).await()
+
+        // Also sync public directory card (no email, phone only if consented)
+        val memberRef = db.collection("members").document(uid)
+        val existingMember = runCatching { memberRef.get().await() }.getOrNull()
+        val memberCreatedAt: Any = existingMember?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+        val publicData = mapOf(
+            "ownerUid" to uid,
+            "visibility" to "PUBLIC",
+            "fullName" to member.fullName.ifBlank { "सदस्य" },
+            "gotraOrLineage" to member.gotraOrLineage,
+            "age" to member.age,
+            "education" to member.education,
+            "areaType" to member.areaType.name,
+            "state" to member.state,
+            "district" to member.district,
+            "tehsilOrCity" to member.tehsilOrCity,
+            "villageOrWard" to member.villageOrWard,
+            "workType" to member.workType.name,
+            "designation" to member.designation,
+            "workLocation" to member.workLocation,
+            "allowDirectCall" to member.allowDirectCall,
+            "allowWhatsApp" to member.allowWhatsApp,
+            "publicPhoneIfAllowed" to if (member.allowDirectCall || member.allowWhatsApp) member.publicPhoneIfAllowed else "",
+            "photoUrl" to (member.photoStatusLabel ?: ""),
+            "avatarStyleId" to member.avatarStyleId,
+            "isVerifiedMember" to member.isVerifiedMember,
+            "referralCode" to member.referralCode.ifBlank { "OAD-${uid.take(6).uppercase()}" },
+            "createdAt" to memberCreatedAt,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        memberRef.set(publicData, SetOptions.merge()).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "users/$uid")
+        Result.failure(e)
+    }
+
+    suspend fun deleteUserAccountData(uid: String): Result<Unit> = try {
+        runCatching { db.collection("users").document(uid).delete().await() }
+        runCatching { db.collection("members").document(uid).delete().await() }
+        runCatching { db.collection("blood_donors").document(uid).delete().await() }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "users/$uid")
+        Result.failure(e)
+    }
+
+    fun observeDirectoryMembers(): Flow<List<SamajMember>> =
+        db.collection("members")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.map { it.toSamajMember(fallbackUid = it.id) }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "members")
+                emit(emptyList())
+            }
+
+    private fun DocumentSnapshot.toSamajMember(fallbackUid: String): SamajMember {
+        val phoneVal = str("publicPhoneIfAllowed").ifBlank { str("phone") }
+        val masked = if (phoneVal.length >= 4) "+91 ••••• ••${phoneVal.takeLast(3)}" else "सुरक्षित (Private)"
+        return SamajMember(
+            uid = str("uid").ifBlank { str("ownerUid").ifBlank { fallbackUid } },
+            fullName = str("fullName", "सदस्य"),
+            gotraOrLineage = str("gotraOrLineage"),
+            age = intVal("age", 0),
+            education = str("education"),
+            areaType = runCatching { AreaType.valueOf(str("areaType", "RURAL")) }.getOrDefault(AreaType.RURAL),
+            state = str("state"),
+            district = str("district"),
+            tehsilOrCity = str("tehsilOrCity"),
+            villageOrWard = str("villageOrWard"),
+            workType = runCatching { WorkType.valueOf(str("workType", "OTHER")) }.getOrDefault(WorkType.OTHER),
+            designation = str("designation"),
+            workLocation = str("workLocation"),
+            allowDirectCall = boolVal("allowDirectCall", false),
+            allowWhatsApp = boolVal("allowWhatsApp", false),
+            maskedPhoneHint = masked,
+            publicPhoneIfAllowed = phoneVal,
+            referralCode = str("referralCode", "OAD-${fallbackUid.take(6).uppercase()}"),
+            isVerifiedMember = boolVal("isVerifiedMember", true),
+            avatarStyleId = intVal("avatarStyleId", 0),
+            photoStatusLabel = str("photoUrl").takeIf { it.isNotBlank() }
+        )
+    }
+
+    // =========================================================================
+    // SOCIAL POSTS, GALLERY, REELS & STORIES
+    // =========================================================================
+    fun observePosts(currentUid: String): Flow<List<SocialPost>> =
+        db.collection("posts")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val likedBy = doc.strList("likedByUids")
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    SocialPost(
+                        id = doc.id,
+                        authorId = doc.str("ownerUid"),
+                        authorName = doc.str("authorName", "सदस्य"),
+                        authorLocation = doc.str("authorLocation"),
+                        authorDesignation = doc.str("authorDesignation"),
+                        avatarStyleId = doc.intVal("avatarStyleId", 0),
+                        timeAgo = formatTimestamp(ts),
+                        categoryTag = doc.str("categoryTag", "समाज पोस्ट"),
+                        bannerTitleHindi = doc.str("bannerTitleHindi"),
+                        bannerSubtitleHindi = doc.str("bannerSubtitleHindi"),
+                        captionHindi = doc.str("captionHindi"),
+                        likesCount = doc.intVal("likesCount", likedBy.size),
+                        isLiked = currentUid in likedBy,
+                        sharesCount = doc.intVal("sharesCount", 0),
+                        viewsCount = doc.intVal("viewsCount", 0),
+                        visualThemeId = doc.intVal("visualThemeId", 0),
+                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
+                        comments = doc.parseComments()
+                    )
+                }.sortedByDescending { it.id }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "posts")
+                emit(emptyList())
+            }
+
+    suspend fun createPost(uid: String, post: SocialPost, mediaUrl: String = ""): Result<Unit> = try {
+        val docId = post.id.ifBlank { "post_${System.currentTimeMillis()}" }
+        val data = mapOf(
+            "ownerUid" to uid,
+            "visibility" to "PUBLIC",
+            "authorName" to post.authorName.ifBlank { "सदस्य" },
+            "authorLocation" to post.authorLocation,
+            "authorDesignation" to post.authorDesignation,
+            "avatarStyleId" to post.avatarStyleId,
+            "categoryTag" to post.categoryTag,
+            "bannerTitleHindi" to post.bannerTitleHindi,
+            "bannerSubtitleHindi" to post.bannerSubtitleHindi,
+            "captionHindi" to post.captionHindi.ifBlank { post.bannerTitleHindi.ifBlank { "समाज अपडेट" } },
+            "mediaUrl" to mediaUrl,
+            "likesCount" to 0,
+            "sharesCount" to 0,
+            "viewsCount" to 1,
+            "visualThemeId" to post.visualThemeId,
+            "useMaaJasmaPhoto" to post.useMaaJasmaPhoto,
+            "likedByUids" to emptyList<String>(),
+            "comments" to emptyList<Map<String, Any>>(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("posts").document(docId).set(data).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "posts")
+        Result.failure(e)
+    }
+
+    suspend fun togglePostLike(postId: String, uid: String, currentlyLiked: Boolean, currentCount: Int): Result<Unit> = try {
+        val newCount = if (currentlyLiked) (currentCount - 1).coerceAtLeast(0) else currentCount + 1
+        val op = if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+        db.collection("posts").document(postId).update(
+            mapOf(
+                "likesCount" to newCount,
+                "likedByUids" to op,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "posts/$postId")
+        Result.failure(e)
+    }
+
+    suspend fun addPostComment(postId: String, comment: SocialComment): Result<Unit> = try {
+        val commentMap = mapOf(
+            "id" to comment.id,
+            "authorName" to comment.authorName,
+            "authorLocation" to comment.authorLocation,
+            "avatarStyleId" to comment.avatarStyleId,
+            "text" to comment.text,
+            "timeAgo" to comment.timeAgo
+        )
+        db.collection("posts").document(postId).update(
+            mapOf(
+                "comments" to FieldValue.arrayUnion(commentMap),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "posts/$postId")
+        Result.failure(e)
+    }
+
+    suspend fun deletePost(postId: String): Result<Unit> = try {
+        db.collection("posts").document(postId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "posts/$postId")
+        Result.failure(e)
+    }
+
+    fun observeReels(currentUid: String): Flow<List<SocialReel>> =
+        db.collection("reels")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val likedBy = doc.strList("likedByUids")
+                    val views = doc.intVal("viewsCount", 0)
+                    SocialReel(
+                        id = doc.id,
+                        authorId = doc.str("ownerUid"),
+                        authorName = doc.str("authorName", "सदस्य"),
+                        authorLocation = doc.str("authorLocation"),
+                        avatarStyleId = doc.intVal("avatarStyleId", 0),
+                        reelTitleHindi = doc.str("reelTitleHindi"),
+                        captionHindi = doc.str("captionHindi"),
+                        audioTrackName = doc.str("audioTrackName", "ओरिजिनल ऑडियो"),
+                        viewsCount = views,
+                        viewsLabel = "$views व्यूज",
+                        likesCount = doc.intVal("likesCount", likedBy.size),
+                        isLiked = currentUid in likedBy,
+                        sharesCount = doc.intVal("sharesCount", 0),
+                        visualThemeId = doc.intVal("visualThemeId", 0),
+                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
+                        comments = doc.parseComments()
+                    )
+                }.sortedByDescending { it.id }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "reels")
+                emit(emptyList())
+            }
+
+    suspend fun createReel(uid: String, reel: SocialReel, mediaUrl: String = ""): Result<Unit> = try {
+        val docId = reel.id.ifBlank { "reel_${System.currentTimeMillis()}" }
+        val data = mapOf(
+            "ownerUid" to uid,
+            "visibility" to "PUBLIC",
+            "authorName" to reel.authorName.ifBlank { "सदस्य" },
+            "authorLocation" to reel.authorLocation,
+            "avatarStyleId" to reel.avatarStyleId,
+            "reelTitleHindi" to reel.reelTitleHindi.ifBlank { "समाज रील" },
+            "captionHindi" to reel.captionHindi,
+            "audioTrackName" to reel.audioTrackName,
+            "mediaUrl" to mediaUrl,
+            "likesCount" to 0,
+            "viewsCount" to 1,
+            "sharesCount" to 0,
+            "visualThemeId" to reel.visualThemeId,
+            "useMaaJasmaPhoto" to reel.useMaaJasmaPhoto,
+            "likedByUids" to emptyList<String>(),
+            "comments" to emptyList<Map<String, Any>>(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("reels").document(docId).set(data).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "reels")
+        Result.failure(e)
+    }
+
+    suspend fun toggleReelLike(reelId: String, uid: String, currentlyLiked: Boolean, currentCount: Int): Result<Unit> = try {
+        val newCount = if (currentlyLiked) (currentCount - 1).coerceAtLeast(0) else currentCount + 1
+        val op = if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+        db.collection("reels").document(reelId).update(
+            mapOf(
+                "likesCount" to newCount,
+                "likedByUids" to op,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "reels/$reelId")
+        Result.failure(e)
+    }
+
+    suspend fun addReelComment(reelId: String, comment: SocialComment): Result<Unit> = try {
+        val commentMap = mapOf(
+            "id" to comment.id,
+            "authorName" to comment.authorName,
+            "authorLocation" to comment.authorLocation,
+            "avatarStyleId" to comment.avatarStyleId,
+            "text" to comment.text,
+            "timeAgo" to comment.timeAgo
+        )
+        db.collection("reels").document(reelId).update(
+            mapOf(
+                "comments" to FieldValue.arrayUnion(commentMap),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "reels/$reelId")
+        Result.failure(e)
+    }
+
+    suspend fun deleteReel(reelId: String): Result<Unit> = try {
+        db.collection("reels").document(reelId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "reels/$reelId")
+        Result.failure(e)
+    }
+
+    fun observeStories(currentUid: String): Flow<List<SocialStory>> =
+        db.collection("stories")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    SocialStory(
+                        id = doc.id,
+                        authorId = doc.str("ownerUid"),
+                        authorName = doc.str("authorName", "सदस्य"),
+                        authorLocation = doc.str("authorLocation"),
+                        avatarStyleId = doc.intVal("avatarStyleId", 0),
+                        titleHindi = doc.str("titleHindi"),
+                        subtitleHindi = doc.str("subtitleHindi"),
+                        badgeText = doc.str("badgeText", "लाइव स्टोरी"),
+                        timeAgo = formatTimestamp(ts),
+                        viewsCount = doc.intVal("viewsCount", 0),
+                        isOwnStory = doc.str("ownerUid") == currentUid,
+                        isViewed = false,
+                        visualThemeId = doc.intVal("visualThemeId", 0),
+                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false)
+                    )
+                }.sortedByDescending { it.id }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "stories")
+                emit(emptyList())
+            }
+
+    suspend fun createStory(uid: String, story: SocialStory, mediaUrl: String = ""): Result<Unit> = try {
+        val docId = story.id.ifBlank { "story_${System.currentTimeMillis()}" }
+        val data = mapOf(
+            "ownerUid" to uid,
+            "visibility" to "PUBLIC",
+            "authorName" to story.authorName.ifBlank { "सदस्य" },
+            "authorLocation" to story.authorLocation,
+            "avatarStyleId" to story.avatarStyleId,
+            "titleHindi" to story.titleHindi.ifBlank { "समाज स्टोरी" },
+            "subtitleHindi" to story.subtitleHindi,
+            "badgeText" to story.badgeText,
+            "mediaUrl" to mediaUrl,
+            "viewsCount" to 1,
+            "visualThemeId" to story.visualThemeId,
+            "useMaaJasmaPhoto" to story.useMaaJasmaPhoto,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("stories").document(docId).set(data).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "stories")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // NEWS / ANNOUNCEMENTS, EVENTS & CONDOLENCES
+    // =========================================================================
+    fun observeAnnouncements(): Flow<List<HomeDynamicNoticeBanner>> =
+        db.collection("announcements")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    HomeDynamicNoticeBanner(
+                        id = doc.id,
+                        badgeTypeHindi = doc.str("badgeTypeHindi", "समाज सूचना"),
+                        headlineHindi = doc.str("headlineHindi"),
+                        messageHindi = doc.str("messageHindi"),
+                        themeStyleId = doc.intVal("themeStyleId", 0),
+                        isActive = doc.boolVal("isActive", true),
+                        isPinnedTop = doc.boolVal("isPinnedTop", false),
+                        updatedAtHindi = formatTimestamp(ts)
+                    )
+                }.sortedByDescending { it.isPinnedTop }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "announcements")
+                emit(emptyList())
+            }
+
+    suspend fun saveAnnouncement(uid: String, banner: HomeDynamicNoticeBanner): Result<Unit> = try {
+        val docId = banner.id.ifBlank { "ann_${System.currentTimeMillis()}" }
+        val ref = db.collection("announcements").document(docId)
+        val existing = runCatching { ref.get().await() }.getOrNull()
+        val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+        ref.set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "badgeTypeHindi" to banner.badgeTypeHindi,
+                "headlineHindi" to banner.headlineHindi.ifBlank { "समाज सूचना" },
+                "messageHindi" to banner.messageHindi.ifBlank { "सूचना विवरण" },
+                "themeStyleId" to banner.themeStyleId,
+                "isActive" to banner.isActive,
+                "isPinnedTop" to banner.isPinnedTop,
+                "createdAt" to createdAtVal,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "announcements")
+        Result.failure(e)
+    }
+
+    suspend fun deleteAnnouncement(id: String): Result<Unit> = try {
+        db.collection("announcements").document(id).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "announcements/$id")
+        Result.failure(e)
+    }
+
+    fun observeEvents(currentUid: String): Flow<List<SamajCalendarEvent>> =
+        db.collection("events")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val rsvps = doc.strList("rsvpUids")
+                    SamajCalendarEvent(
+                        id = doc.id,
+                        titleHindi = doc.str("titleHindi"),
+                        categoryBadge = doc.str("categoryBadge", "समाज उत्सव"),
+                        dateHindi = doc.str("dateHindi"),
+                        timeLabel = doc.str("timeLabel"),
+                        venueLocation = doc.str("venueLocation"),
+                        organizerCommittee = doc.str("organizerCommittee"),
+                        descriptionHindi = doc.str("descriptionHindi"),
+                        rsvpCount = doc.intVal("rsvpCount", rsvps.size),
+                        isUserRsvped = currentUid in rsvps
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "events")
+                emit(emptyList())
+            }
+
+    suspend fun createEvent(uid: String, event: SamajCalendarEvent): Result<Unit> = try {
+        val docId = event.id.ifBlank { "evt_${System.currentTimeMillis()}" }
+        db.collection("events").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "titleHindi" to event.titleHindi.ifBlank { "समाज कार्यक्रम" },
+                "categoryBadge" to event.categoryBadge,
+                "dateHindi" to event.dateHindi.ifBlank { "शीघ्र घोषित" },
+                "timeLabel" to event.timeLabel,
+                "venueLocation" to event.venueLocation.ifBlank { "समाज भवन" },
+                "organizerCommittee" to event.organizerCommittee,
+                "descriptionHindi" to event.descriptionHindi,
+                "rsvpCount" to 0,
+                "rsvpUids" to emptyList<String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "events")
+        Result.failure(e)
+    }
+
+    suspend fun toggleEventRsvp(eventId: String, uid: String, currentlyRsvped: Boolean, currentCount: Int): Result<Unit> = try {
+        val newCount = if (currentlyRsvped) (currentCount - 1).coerceAtLeast(0) else currentCount + 1
+        val op = if (currentlyRsvped) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+        db.collection("events").document(eventId).update(
+            mapOf(
+                "rsvpCount" to newCount,
+                "rsvpUids" to op,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "events/$eventId")
+        Result.failure(e)
+    }
+
+    fun observeCondolences(currentUid: String): Flow<List<CondolenceNotice>> =
+        db.collection("condolences")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val offered = doc.strList("shraddhanjaliUids")
+                    CondolenceNotice(
+                        id = doc.id,
+                        deceasedFullName = doc.str("deceasedFullName"),
+                        ageYears = doc.intVal("ageYears", 0),
+                        gotra = doc.str("gotra"),
+                        villageOrWard = doc.str("villageOrWard"),
+                        district = doc.str("district"),
+                        state = doc.str("state"),
+                        demiseDateHindi = doc.str("demiseDateHindi"),
+                        uthavanaOrPagdiDateHindi = doc.str("uthavanaOrPagdiDateHindi"),
+                        prayerVenueHindi = doc.str("prayerVenueHindi"),
+                        bereavedFamilyText = doc.str("bereavedFamilyText"),
+                        contactPhone = doc.str("contactPhone"),
+                        shraddhanjaliCount = doc.intVal("shraddhanjaliCount", offered.size),
+                        hasOfferedShraddhanjali = currentUid in offered
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "condolences")
+                emit(emptyList())
+            }
+
+    suspend fun createCondolence(uid: String, notice: CondolenceNotice): Result<Unit> = try {
+        val docId = notice.id.ifBlank { "cond_${System.currentTimeMillis()}" }
+        db.collection("condolences").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "deceasedFullName" to notice.deceasedFullName.ifBlank { "दिवंगत सदस्य" },
+                "ageYears" to notice.ageYears,
+                "gotra" to notice.gotra,
+                "villageOrWard" to notice.villageOrWard,
+                "district" to notice.district.ifBlank { "अज्ञात" },
+                "state" to notice.state,
+                "demiseDateHindi" to notice.demiseDateHindi,
+                "uthavanaOrPagdiDateHindi" to notice.uthavanaOrPagdiDateHindi,
+                "prayerVenueHindi" to notice.prayerVenueHindi,
+                "bereavedFamilyText" to notice.bereavedFamilyText,
+                "contactPhone" to notice.contactPhone,
+                "shraddhanjaliCount" to 0,
+                "shraddhanjaliUids" to emptyList<String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "condolences")
+        Result.failure(e)
+    }
+
+    suspend fun offerShraddhanjali(noticeId: String, uid: String, currentCount: Int): Result<Unit> = try {
+        db.collection("condolences").document(noticeId).update(
+            mapOf(
+                "shraddhanjaliCount" to (currentCount + 1),
+                "shraddhanjaliUids" to FieldValue.arrayUnion(uid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "condolences/$noticeId")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // MATRIMONY, JOBS, BUSINESSES, BLOOD DONORS & SOS
+    // =========================================================================
+    fun observeMatrimony(): Flow<List<MatrimonyProfile>> =
+        db.collection("matrimony")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    MatrimonyProfile(
+                        id = doc.id,
+                        fullName = doc.str("fullName"),
+                        gender = runCatching { MatrimonyGender.valueOf(doc.str("gender", "GROOM")) }.getOrDefault(MatrimonyGender.GROOM),
+                        age = doc.intVal("age", 25),
+                        heightText = doc.str("heightText"),
+                        gotraSelf = doc.str("gotraSelf"),
+                        gotraNanihal = doc.str("gotraNanihal"),
+                        education = doc.str("education"),
+                        occupation = doc.str("occupation"),
+                        annualIncomeLabel = doc.str("annualIncomeLabel"),
+                        district = doc.str("district"),
+                        state = doc.str("state"),
+                        manglikStatus = runCatching { ManglikStatus.valueOf(doc.str("manglikStatus", "NON_MANGLIK")) }.getOrDefault(ManglikStatus.NON_MANGLIK),
+                        birthTimeAndPlace = doc.str("birthTimeAndPlace"),
+                        fatherNameAndOccupation = doc.str("fatherNameAndOccupation"),
+                        motherName = doc.str("motherName"),
+                        familyBackground = doc.str("familyBackground"),
+                        guardianRelation = doc.str("guardianRelation"),
+                        guardianPermissionForPhone = doc.boolVal("guardianPermissionForPhone", false),
+                        guardianPhoneText = doc.str("guardianPhoneText"),
+                        avatarStyleId = doc.intVal("avatarStyleId", 1),
+                        isShortlisted = false
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "matrimony")
+                emit(emptyList())
+            }
+
+    suspend fun createMatrimonyProfile(uid: String, profile: MatrimonyProfile): Result<Unit> = try {
+        val docId = profile.id.ifBlank { "mat_${System.currentTimeMillis()}" }
+        db.collection("matrimony").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "fullName" to profile.fullName,
+                "gender" to profile.gender.name,
+                "age" to profile.age,
+                "heightText" to profile.heightText,
+                "gotraSelf" to profile.gotraSelf,
+                "gotraNanihal" to profile.gotraNanihal,
+                "education" to profile.education,
+                "occupation" to profile.occupation,
+                "annualIncomeLabel" to profile.annualIncomeLabel,
+                "district" to profile.district,
+                "state" to profile.state,
+                "manglikStatus" to profile.manglikStatus.name,
+                "birthTimeAndPlace" to profile.birthTimeAndPlace,
+                "fatherNameAndOccupation" to profile.fatherNameAndOccupation,
+                "motherName" to profile.motherName,
+                "familyBackground" to profile.familyBackground,
+                "guardianRelation" to profile.guardianRelation,
+                "guardianPermissionForPhone" to profile.guardianPermissionForPhone,
+                "guardianPhoneText" to if (profile.guardianPermissionForPhone) profile.guardianPhoneText else "",
+                "avatarStyleId" to profile.avatarStyleId,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "matrimony")
+        Result.failure(e)
+    }
+
+    fun observeJobs(currentUid: String): Flow<List<SamajJobListing>> =
+        db.collection("jobs")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val applicants = doc.strList("applicantUids")
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    SamajJobListing(
+                        id = doc.id,
+                        titleHindi = doc.str("titleHindi"),
+                        companyOrProjectName = doc.str("companyOrProjectName"),
+                        location = doc.str("location"),
+                        category = runCatching { JobCategory.valueOf(doc.str("category", "CIVIL_ENGINEERING")) }.getOrDefault(JobCategory.CIVIL_ENGINEERING),
+                        salaryRange = doc.str("salaryRange"),
+                        experienceRequired = doc.str("experienceRequired"),
+                        descriptionHindi = doc.str("descriptionHindi"),
+                        postedByMemberName = doc.str("postedByMemberName"),
+                        postedByDesignation = doc.str("postedByDesignation"),
+                        contactPhone = doc.str("contactPhone"),
+                        timeAgo = formatTimestamp(ts),
+                        isApplied = currentUid in applicants
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "jobs")
+                emit(emptyList())
+            }
+
+    suspend fun createJob(uid: String, job: SamajJobListing): Result<Unit> = try {
+        val docId = job.id.ifBlank { "job_${System.currentTimeMillis()}" }
+        db.collection("jobs").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "titleHindi" to job.titleHindi,
+                "companyOrProjectName" to job.companyOrProjectName,
+                "location" to job.location,
+                "category" to job.category.name,
+                "salaryRange" to job.salaryRange,
+                "experienceRequired" to job.experienceRequired,
+                "descriptionHindi" to job.descriptionHindi,
+                "postedByMemberName" to job.postedByMemberName,
+                "postedByDesignation" to job.postedByDesignation,
+                "contactPhone" to job.contactPhone,
+                "applicantUids" to emptyList<String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "jobs")
+        Result.failure(e)
+    }
+
+    suspend fun applyForJob(jobId: String, uid: String): Result<Unit> = try {
+        db.collection("jobs").document(jobId).update(
+            mapOf(
+                "applicantUids" to FieldValue.arrayUnion(uid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "jobs/$jobId")
+        Result.failure(e)
+    }
+
+    fun observeBusinesses(): Flow<List<SamajBusinessListing>> =
+        db.collection("businesses")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    SamajBusinessListing(
+                        id = doc.id,
+                        businessNameHindi = doc.str("businessNameHindi"),
+                        categoryLabel = doc.str("categoryLabel"),
+                        ownerName = doc.str("ownerName"),
+                        gotra = doc.str("gotra"),
+                        city = doc.str("city"),
+                        state = doc.str("state"),
+                        servicesDescription = doc.str("servicesDescription"),
+                        contactPhone = doc.str("contactPhone"),
+                        whatsappAvailable = doc.boolVal("whatsappAvailable", true),
+                        isVerifiedSamajEnterprise = doc.boolVal("isVerifiedSamajEnterprise", true),
+                        establishedYear = doc.str("establishedYear", "2026")
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "businesses")
+                emit(emptyList())
+            }
+
+    suspend fun createBusiness(uid: String, biz: SamajBusinessListing): Result<Unit> = try {
+        val docId = biz.id.ifBlank { "biz_${System.currentTimeMillis()}" }
+        db.collection("businesses").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "businessNameHindi" to biz.businessNameHindi,
+                "categoryLabel" to biz.categoryLabel,
+                "ownerName" to biz.ownerName,
+                "gotra" to biz.gotra,
+                "city" to biz.city,
+                "state" to biz.state,
+                "servicesDescription" to biz.servicesDescription,
+                "contactPhone" to biz.contactPhone,
+                "whatsappAvailable" to biz.whatsappAvailable,
+                "isVerifiedSamajEnterprise" to biz.isVerifiedSamajEnterprise,
+                "establishedYear" to biz.establishedYear,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "businesses")
+        Result.failure(e)
+    }
+
+    fun observeBloodDonors(currentUid: String): Flow<List<BloodDonorRecord>> =
+        db.collection("blood_donors")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    BloodDonorRecord(
+                        id = doc.id,
+                        donorName = doc.str("donorName"),
+                        bloodGroup = BloodGroup.fromLabel(doc.str("bloodGroup", "O+")),
+                        age = doc.intVal("age", 25),
+                        state = doc.str("state"),
+                        district = doc.str("district"),
+                        cityOrVillage = doc.str("cityOrVillage"),
+                        isAvailableNow = doc.boolVal("isAvailableNow", true),
+                        lastDonatedLabel = doc.str("lastDonatedLabel"),
+                        emergencyPhone = doc.str("emergencyPhone"),
+                        totalDonationsCount = doc.intVal("totalDonationsCount", 0),
+                        isCurrentUser = doc.str("ownerUid") == currentUid,
+                        memberId = doc.str("ownerUid"),
+                        tehsil = doc.str("tehsil"),
+                        allowCall = doc.boolVal("allowCall", true)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "blood_donors")
+                emit(emptyList())
+            }
+
+    suspend fun upsertBloodDonor(uid: String, donor: BloodDonorRecord): Result<Unit> = try {
+        val ref = db.collection("blood_donors").document(uid)
+        val existing = runCatching { ref.get().await() }.getOrNull()
+        val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+        ref.set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "donorName" to donor.donorName,
+                "bloodGroup" to donor.bloodGroup.label,
+                "age" to donor.age,
+                "state" to donor.state,
+                "district" to donor.district,
+                "cityOrVillage" to donor.cityOrVillage,
+                "isAvailableNow" to donor.isAvailableNow,
+                "lastDonatedLabel" to donor.lastDonatedLabel,
+                "emergencyPhone" to if (donor.allowCall) donor.emergencyPhone else "",
+                "totalDonationsCount" to donor.totalDonationsCount,
+                "tehsil" to donor.tehsil,
+                "allowCall" to donor.allowCall,
+                "createdAt" to createdAtVal,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "blood_donors/$uid")
+        Result.failure(e)
+    }
+
+    fun observeBloodSos(): Flow<List<BloodSosRequest>> =
+        db.collection("blood_sos")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    BloodSosRequest(
+                        id = doc.id,
+                        patientName = doc.str("patientName"),
+                        hospitalName = doc.str("hospitalName"),
+                        district = doc.str("district"),
+                        state = doc.str("state"),
+                        requiredBloodGroup = BloodGroup.fromLabel(doc.str("requiredBloodGroup", "O+")),
+                        unitsNeeded = doc.intVal("unitsNeeded", 1),
+                        urgencyNote = doc.str("urgencyNote"),
+                        contactPersonName = doc.str("contactPersonName"),
+                        contactPhone = doc.str("contactPhone"),
+                        timeAgo = formatTimestamp(ts)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "blood_sos")
+                emit(emptyList())
+            }
+
+    suspend fun createBloodSos(uid: String, req: BloodSosRequest): Result<Unit> = try {
+        val docId = req.id.ifBlank { "sos_${System.currentTimeMillis()}" }
+        db.collection("blood_sos").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "patientName" to req.patientName,
+                "hospitalName" to req.hospitalName,
+                "district" to req.district,
+                "state" to req.state,
+                "requiredBloodGroup" to req.requiredBloodGroup.label,
+                "unitsNeeded" to req.unitsNeeded,
+                "urgencyNote" to req.urgencyNote,
+                "contactPersonName" to req.contactPersonName,
+                "contactPhone" to req.contactPhone,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "blood_sos")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // POLLS, DONATIONS, DHARMASHALAS, MENTORS, GUIDANCE & LEGAL ADVISORS
+    // =========================================================================
+    fun observePolls(currentUid: String): Flow<List<SamajPanchayatPoll>> =
+        db.collection("polls")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val rawOpts = doc.get("options") as? List<*> ?: emptyList<Any>()
+                    val options = rawOpts.mapNotNull { o ->
+                        val m = o as? Map<*, *> ?: return@mapNotNull null
+                        SamajPollOption(
+                            optionId = (m["optionId"] as? String) ?: "",
+                            optionTextHindi = (m["optionTextHindi"] as? String) ?: "",
+                            votesCount = (m["votesCount"] as? Number)?.toInt() ?: 0
+                        )
+                    }
+                    val voters = doc.strList("votedUserIds").toSet()
+                    SamajPanchayatPoll(
+                        id = doc.id,
+                        titleHindi = doc.str("titleHindi"),
+                        categoryBadgeHindi = doc.str("categoryBadgeHindi"),
+                        proposedByCommitteeHindi = doc.str("proposedByCommitteeHindi"),
+                        deadlineLabelHindi = doc.str("deadlineLabelHindi"),
+                        descriptionHindi = doc.str("descriptionHindi"),
+                        options = options,
+                        selectedOptionId = if (currentUid in voters) options.firstOrNull()?.optionId else null,
+                        elderConsensusSummaryHindi = doc.str("elderConsensusSummaryHindi"),
+                        votedUserIds = voters
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "polls")
+                emit(emptyList())
+            }
+
+    suspend fun createPoll(uid: String, poll: SamajPanchayatPoll): Result<Unit> = try {
+        val docId = poll.id.ifBlank { "poll_${System.currentTimeMillis()}" }
+        db.collection("polls").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "titleHindi" to poll.titleHindi,
+                "categoryBadgeHindi" to poll.categoryBadgeHindi,
+                "proposedByCommitteeHindi" to poll.proposedByCommitteeHindi,
+                "deadlineLabelHindi" to poll.deadlineLabelHindi,
+                "descriptionHindi" to poll.descriptionHindi,
+                "options" to poll.options.map {
+                    mapOf("optionId" to it.optionId, "optionTextHindi" to it.optionTextHindi, "votesCount" to it.votesCount)
+                },
+                "elderConsensusSummaryHindi" to poll.elderConsensusSummaryHindi,
+                "votedUserIds" to emptyList<String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "polls")
+        Result.failure(e)
+    }
+
+    suspend fun updatePollVote(pollId: String, updatedOptions: List<SamajPollOption>, voterUid: String): Result<Unit> = try {
+        db.collection("polls").document(pollId).update(
+            mapOf(
+                "options" to updatedOptions.map {
+                    mapOf("optionId" to it.optionId, "optionTextHindi" to it.optionTextHindi, "votesCount" to it.votesCount)
+                },
+                "votedUserIds" to FieldValue.arrayUnion(voterUid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "polls/$pollId")
+        Result.failure(e)
+    }
+
+    fun observeDonationCauses(): Flow<List<DonationCauseItem>> =
+        db.collection("donations")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    DonationCauseItem(
+                        id = doc.id,
+                        titleHindi = doc.str("titleHindi"),
+                        categoryBadgeHindi = doc.str("categoryBadgeHindi"),
+                        trustOrTempleNameHindi = doc.str("trustOrTempleNameHindi"),
+                        locationHindi = doc.str("locationHindi"),
+                        descriptionHindi = doc.str("descriptionHindi"),
+                        targetAmountInr = doc.longVal("targetAmountInr", 0L),
+                        raisedAmountInr = doc.longVal("raisedAmountInr", 0L),
+                        donorsCount = doc.intVal("donorsCount", 0),
+                        officialUpiId = doc.str("officialUpiId"),
+                        taxExemptionBadge = doc.str("taxExemptionBadge", "80G कर-मुक्त एवं ऑडिटेड कोष")
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "donations")
+                emit(emptyList())
+            }
+
+    fun observeUserDonationReceipts(uid: String): Flow<List<DigitalDonationReceipt>> =
+        db.collection("donation_receipts")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    DigitalDonationReceipt(
+                        receiptNumber = doc.str("refId", doc.id),
+                        causeId = doc.str("causeId"),
+                        causeTitleHindi = doc.str("causeTitleHindi"),
+                        trustNameHindi = doc.str("trustNameHindi"),
+                        donorNameHindi = doc.str("donorNameHindi"),
+                        donorGotraHindi = doc.str("donorGotraHindi"),
+                        donorLocationHindi = doc.str("donorLocationHindi"),
+                        amountInr = doc.intVal("amountInr", 0),
+                        paymentMethodLabel = doc.str("paymentMethodLabel"),
+                        transactionRefId = doc.str("transactionRefId"),
+                        dateTimeHindi = doc.str("dateTimeHindi"),
+                        sankalpNoteHindi = doc.str("sankalpNoteHindi")
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "donation_receipts")
+                emit(emptyList())
+            }
+
+    suspend fun recordDonation(uid: String, causeId: String, amountInr: Int, receipt: DigitalDonationReceipt): Result<Unit> = try {
+        val docId = receipt.receiptNumber.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        db.collection("donation_receipts").document(docId).set(
+            mapOf(
+                "userId" to uid,
+                "refId" to receipt.receiptNumber,
+                "causeId" to causeId,
+                "causeTitleHindi" to receipt.causeTitleHindi,
+                "trustNameHindi" to receipt.trustNameHindi,
+                "donorNameHindi" to receipt.donorNameHindi,
+                "donorGotraHindi" to receipt.donorGotraHindi,
+                "donorLocationHindi" to receipt.donorLocationHindi,
+                "amountInr" to amountInr,
+                "paymentMethodLabel" to receipt.paymentMethodLabel,
+                "transactionRefId" to receipt.transactionRefId,
+                "dateTimeHindi" to receipt.dateTimeHindi,
+                "sankalpNoteHindi" to receipt.sankalpNoteHindi,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        // Increment cause total if cause doc exists
+        val causeRef = db.collection("donations").document(causeId)
+        val snap = runCatching { causeRef.get().await() }.getOrNull()
+        if (snap != null && snap.exists()) {
+            causeRef.update(
+                mapOf(
+                    "raisedAmountInr" to (snap.longVal("raisedAmountInr", 0L) + amountInr.toLong()),
+                    "donorsCount" to (snap.intVal("donorsCount", 0) + 1),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "donation_receipts")
+        Result.failure(e)
+    }
+
+    fun observeDharmashalas(): Flow<List<DharmashalaStayListing>> =
+        db.collection("dharmashalas")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    DharmashalaStayListing(
+                        id = doc.id,
+                        nameHindi = doc.str("nameHindi"),
+                        category = runCatching { StayFacilityCategory.valueOf(doc.str("category", "DHARMASHALA")) }.getOrDefault(StayFacilityCategory.DHARMASHALA),
+                        cityHindi = doc.str("cityHindi"),
+                        stateHindi = doc.str("stateHindi"),
+                        landmarkAddressHindi = doc.str("landmarkAddressHindi"),
+                        amenitiesHindi = doc.strList("amenitiesHindi"),
+                        nominalTariffHindi = doc.str("nominalTariffHindi"),
+                        tariffPerUnitInr = doc.intVal("tariffPerUnitInr", 0),
+                        availableRoomsOrBeds = doc.intVal("availableRoomsOrBeds", 0),
+                        wardenOrManagerHindi = doc.str("wardenOrManagerHindi"),
+                        contactPhone = doc.str("contactPhone"),
+                        specialRuleHindi = doc.str("specialRuleHindi"),
+                        isVerifiedSamajTrust = doc.boolVal("isVerifiedSamajTrust", true)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "dharmashalas")
+                emit(emptyList())
+            }
+
+    fun observeUserDharmashalaBookings(uid: String): Flow<List<DharmashalaBookingRecord>> =
+        db.collection("dharmashala_bookings")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    DharmashalaBookingRecord(
+                        bookingRefId = doc.str("refId", doc.id),
+                        facilityId = doc.str("facilityId"),
+                        facilityNameHindi = doc.str("facilityNameHindi"),
+                        cityStateHindi = doc.str("cityStateHindi"),
+                        guestNameHindi = doc.str("guestNameHindi"),
+                        checkInDateHindi = doc.str("checkInDateHindi"),
+                        checkOutDateHindi = doc.str("checkOutDateHindi"),
+                        guestsOrBedsCount = doc.intVal("guestsOrBedsCount", 1),
+                        purposeHindi = doc.str("purposeHindi"),
+                        totalEstimatedFeeLabel = doc.str("totalEstimatedFeeLabel"),
+                        statusBadgeHindi = doc.str("statusBadgeHindi", "बुकिंग कन्फर्म ✓"),
+                        roomType = doc.str("roomType")
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "dharmashala_bookings")
+                emit(emptyList())
+            }
+
+    suspend fun createDharmashalaBooking(uid: String, booking: DharmashalaBookingRecord): Result<Unit> = try {
+        val docId = booking.bookingRefId.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        db.collection("dharmashala_bookings").document(docId).set(
+            mapOf(
+                "userId" to uid,
+                "refId" to booking.bookingRefId,
+                "facilityId" to booking.facilityId,
+                "facilityNameHindi" to booking.facilityNameHindi,
+                "cityStateHindi" to booking.cityStateHindi,
+                "guestNameHindi" to booking.guestNameHindi,
+                "checkInDateHindi" to booking.checkInDateHindi,
+                "checkOutDateHindi" to booking.checkOutDateHindi,
+                "guestsOrBedsCount" to booking.guestsOrBedsCount,
+                "purposeHindi" to booking.purposeHindi,
+                "totalEstimatedFeeLabel" to booking.totalEstimatedFeeLabel,
+                "statusBadgeHindi" to booking.statusBadgeHindi,
+                "roomType" to booking.roomType,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "dharmashala_bookings")
+        Result.failure(e)
+    }
+
+    fun observeMentors(): Flow<List<SamajMentorProfile>> =
+        db.collection("mentors")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    SamajMentorProfile(
+                        id = doc.id,
+                        fullName = doc.str("fullName"),
+                        serviceCadreBadge = doc.str("serviceCadreBadge"),
+                        currentDesignation = doc.str("currentDesignation"),
+                        postingLocation = doc.str("postingLocation"),
+                        hometownDistrict = doc.str("hometownDistrict"),
+                        educationBackground = doc.str("educationBackground"),
+                        guidanceSpecialties = doc.strList("guidanceSpecialties"),
+                        bioMessageHindi = doc.str("bioMessageHindi"),
+                        studentsGuidedCount = doc.intVal("studentsGuidedCount", 0),
+                        avatarStyleId = doc.intVal("avatarStyleId", 3)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "mentors")
+                emit(emptyList())
+            }
+
+    fun observeGuidanceResources(): Flow<List<GuidanceResourceItem>> =
+        db.collection("guidance")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    GuidanceResourceItem(
+                        id = doc.id,
+                        titleHindi = doc.str("titleHindi"),
+                        categoryBadge = doc.str("categoryBadge"),
+                        authorMentorName = doc.str("authorMentorName"),
+                        summaryPointsHindi = doc.str("summaryPointsHindi"),
+                        targetExamLabel = doc.str("targetExamLabel")
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "guidance")
+                emit(emptyList())
+            }
+
+    fun observeLegalAdvisors(): Flow<List<LegalAidAdvisorProfile>> =
+        db.collection("legal_advisors")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    LegalAidAdvisorProfile(
+                        id = doc.id,
+                        fullNameHindi = doc.str("fullNameHindi"),
+                        designationBadgeHindi = doc.str("designationBadgeHindi"),
+                        category = runCatching { LegalAidCategory.valueOf(doc.str("category", "PROPERTY_LAND")) }.getOrDefault(LegalAidCategory.PROPERTY_LAND),
+                        courtOrDepartmentHindi = doc.str("courtOrDepartmentHindi"),
+                        cityStateHindi = doc.str("cityStateHindi"),
+                        experienceYears = doc.intVal("experienceYears", 0),
+                        expertiseTopicsHindi = doc.strList("expertiseTopicsHindi"),
+                        freeConsultationWindowHindi = doc.str("freeConsultationWindowHindi"),
+                        helplinePhone = doc.str("helplinePhone"),
+                        familiesHelpedCount = doc.intVal("familiesHelpedCount", 0),
+                        avatarStyleId = doc.intVal("avatarStyleId", 1)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "legal_advisors")
+                emit(emptyList())
+            }
+
+    // =========================================================================
+    // SECURE CHAT ROOMS & MESSAGES
+    // =========================================================================
+    fun observeChatRooms(uid: String): Flow<List<ChatRoom>> {
+        val groupRoomsFlow = db.collection("chat_rooms")
+            .whereEqualTo("isGroup", true)
+            .snapshots()
+            .map { snap -> snap.documents.map { it.toChatRoom() } }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "chat_rooms")
+                emit(emptyList())
+            }
+
+        val dmRoomsFlow = db.collection("chat_rooms")
+            .whereArrayContains("participantUids", uid)
+            .snapshots()
+            .map { snap -> snap.documents.map { it.toChatRoom() } }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "chat_rooms")
+                emit(emptyList())
+            }
+
+        return combine(groupRoomsFlow, dmRoomsFlow) { groups, dms ->
+            (dms + groups).distinctBy { it.chatId }
+        }
+    }
+
+    private fun DocumentSnapshot.toChatRoom(): ChatRoom {
+        val isGrp = boolVal("isGroup", false)
+        return ChatRoom(
+            chatId = str("chatId", id),
+            type = if (isGrp) ChatRoomType.REGIONAL_GROUP else ChatRoomType.DIRECT_MESSAGE,
+            title = str("title", "चैट"),
+            subtitle = str("subtitle"),
+            regionBadge = str("regionBadge"),
+            peerMember = null,
+            memberCount = intVal("memberCount", 2),
+            isJoined = true,
+            messages = emptyList()
+        )
+    }
+
+    fun observeChatMessages(roomId: String): Flow<List<ChatMessage>> =
+        db.collection("chat_rooms").document(roomId).collection("messages")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ChatMessage(
+                        id = doc.id,
+                        senderId = doc.str("senderId"),
+                        senderName = doc.str("senderName", "सदस्य"),
+                        text = doc.str("text"),
+                        timeLabel = formatTimestamp(ts),
+                        isRead = true
+                    )
+                }.sortedBy { it.id }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "chat_rooms/$roomId/messages")
+                emit(emptyList())
+            }
+
+    suspend fun ensureDirectChatRoom(currentUid: String, peer: SamajMember): Result<String> = try {
+        val sortedIds = listOf(currentUid, peer.uid).sorted()
+        val roomId = "dm_${sortedIds[0]}_${sortedIds[1]}".replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        val roomRef = db.collection("chat_rooms").document(roomId)
+        val snap = runCatching { roomRef.get().await() }.getOrNull()
+        if (snap == null || !snap.exists()) {
+            roomRef.set(
+                mapOf(
+                    "chatId" to roomId,
+                    "type" to ChatRoomType.DIRECT_MESSAGE.name,
+                    "title" to peer.fullName,
+                    "subtitle" to "${peer.designation} • ${peer.district}".trim(' ', '•'),
+                    "regionBadge" to peer.district.ifBlank { peer.state },
+                    "isGroup" to false,
+                    "memberCount" to 2,
+                    "participantUids" to sortedIds,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        Result.success(roomId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "chat_rooms")
+        Result.failure(e)
+    }
+
+    suspend fun sendChatMessage(roomId: String, senderUid: String, senderName: String, text: String): Result<Unit> = try {
+        val msgId = "msg_${System.currentTimeMillis()}"
+        db.collection("chat_rooms").document(roomId).collection("messages").document(msgId).set(
+            mapOf(
+                "senderId" to senderUid,
+                "senderName" to senderName.ifBlank { "सदस्य" },
+                "text" to text,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "chat_rooms/$roomId/messages")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // ADMIN CONFIG & ENTERPRISE COLLECTIONS
+    // =========================================================================
+    fun observeMaintenanceConfig(): Flow<AppMaintenanceConfig> =
+        db.collection("admin_config").document("maintenance").snapshots()
+            .map { doc ->
+                if (!doc.exists()) AppMaintenanceConfig()
+                else AppMaintenanceConfig(
+                    isMaintenanceModeEnabled = doc.boolVal("isMaintenanceModeEnabled", false),
+                    maintenanceNoticeHindi = doc.str("maintenanceNoticeHindi", AppMaintenanceConfig().maintenanceNoticeHindi),
+                    scheduledResumeTime = doc.str("scheduledResumeTime", ""),
+                    emergencyContactPhone = doc.str("emergencyContactPhone", ""),
+                    lastToggledByAdmin = doc.str("lastToggledByAdmin", "मुख्य प्रशासक")
+                )
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/maintenance")
+                emit(AppMaintenanceConfig())
+            }
+
+    suspend fun saveMaintenanceConfig(config: AppMaintenanceConfig): Result<Unit> = try {
+        db.collection("admin_config").document("maintenance").set(
+            mapOf(
+                "isMaintenanceModeEnabled" to config.isMaintenanceModeEnabled,
+                "maintenanceNoticeHindi" to config.maintenanceNoticeHindi,
+                "scheduledResumeTime" to config.scheduledResumeTime,
+                "emergencyContactPhone" to config.emergencyContactPhone,
+                "lastToggledByAdmin" to config.lastToggledByAdmin,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "admin_config/maintenance")
+        Result.failure(e)
+    }
+
+    fun observePopupBannerConfig(): Flow<AppOpenPopupBannerConfig> =
+        db.collection("admin_config").document("popup_banner").snapshots()
+            .map { doc ->
+                if (!doc.exists()) AppOpenPopupBannerConfig(isEnabled = false, imageUrl = "", titleHindi = "", descriptionHindi = "", actionButtonTextHindi = "", destinationUrl = "", actionUrlOrTarget = "")
+                else AppOpenPopupBannerConfig(
+                    isEnabled = doc.boolVal("isEnabled", false),
+                    imageUrl = doc.str("imageUrl"),
+                    titleHindi = doc.str("titleHindi"),
+                    descriptionHindi = doc.str("descriptionHindi"),
+                    actionButtonTextHindi = doc.str("actionButtonTextHindi"),
+                    destinationUrl = doc.str("destinationUrl"),
+                    actionUrlOrTarget = doc.str("actionUrlOrTarget"),
+                    lastUpdatedByAdmin = doc.str("lastUpdatedByAdmin", "मुख्य प्रशासक")
+                )
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/popup_banner")
+                emit(AppOpenPopupBannerConfig(isEnabled = false, imageUrl = "", titleHindi = "", descriptionHindi = "", actionButtonTextHindi = "", destinationUrl = "", actionUrlOrTarget = ""))
+            }
+
+    suspend fun savePopupBannerConfig(config: AppOpenPopupBannerConfig): Result<Unit> = try {
+        db.collection("admin_config").document("popup_banner").set(
+            mapOf(
+                "isEnabled" to config.isEnabled,
+                "imageUrl" to config.imageUrl,
+                "titleHindi" to config.titleHindi,
+                "descriptionHindi" to config.descriptionHindi,
+                "actionButtonTextHindi" to config.actionButtonTextHindi,
+                "destinationUrl" to config.destinationUrl,
+                "actionUrlOrTarget" to config.actionUrlOrTarget,
+                "lastUpdatedByAdmin" to config.lastUpdatedByAdmin,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "admin_config/popup_banner")
+        Result.failure(e)
+    }
+
+    fun observeTrustBankConfig(): Flow<TrustBankAccountConfig> =
+        db.collection("admin_config").document("trust_bank").snapshots()
+            .map { doc ->
+                if (!doc.exists()) TrustBankAccountConfig(
+                    trustNameHindi = "",
+                    bankName = "",
+                    accountHolderName = "",
+                    accountNumber = "",
+                    ifscCode = "",
+                    officialUpiId = "",
+                    qrCodeTitleLabel = ""
+                )
+                else TrustBankAccountConfig(
+                    trustNameHindi = doc.str("trustNameHindi"),
+                    bankName = doc.str("bankName"),
+                    accountHolderName = doc.str("accountHolderName"),
+                    accountNumber = doc.str("accountNumber"),
+                    ifscCode = doc.str("ifscCode"),
+                    officialUpiId = doc.str("officialUpiId"),
+                    qrCodeTitleLabel = doc.str("qrCodeTitleLabel"),
+                    qrCodeThemeStyle = doc.intVal("qrCodeThemeStyle", 0),
+                    customQrImageUri = doc.str("customQrImageUri").takeIf { it.isNotBlank() },
+                    lastUpdatedByAdmin = doc.str("lastUpdatedByAdmin", "मुख्य प्रशासक")
+                )
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/trust_bank")
+                emit(TrustBankAccountConfig(trustNameHindi = "", bankName = "", accountHolderName = "", accountNumber = "", ifscCode = "", officialUpiId = "", qrCodeTitleLabel = ""))
+            }
+
+    suspend fun saveTrustBankConfig(config: TrustBankAccountConfig): Result<Unit> = try {
+        db.collection("admin_config").document("trust_bank").set(
+            mapOf(
+                "trustNameHindi" to config.trustNameHindi,
+                "bankName" to config.bankName,
+                "accountHolderName" to config.accountHolderName,
+                "accountNumber" to config.accountNumber,
+                "ifscCode" to config.ifscCode,
+                "officialUpiId" to config.officialUpiId,
+                "qrCodeTitleLabel" to config.qrCodeTitleLabel,
+                "qrCodeThemeStyle" to config.qrCodeThemeStyle,
+                "customQrImageUri" to (config.customQrImageUri ?: ""),
+                "lastUpdatedByAdmin" to config.lastUpdatedByAdmin,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "admin_config/trust_bank")
+        Result.failure(e)
+    }
+
+    fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
+        db.collection("admin_config").document("version_control").snapshots()
+            .map { doc ->
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 3, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.2", isForceUpdateActive = false)
+                else AppVersionControlConfig(
+                    currentClientVersionCode = 3,
+                    minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.2"),
+                    releaseNotesHindi = doc.str("releaseNotesHindi"),
+                    isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
+                    playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
+                )
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
+                emit(AppVersionControlConfig(currentClientVersionCode = 3, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.2", isForceUpdateActive = false))
+            }
+
+    suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {
+        db.collection("admin_config").document("version_control").set(
+            mapOf(
+                "minimumSupportedVersionCode" to config.minimumSupportedVersionCode,
+                "latestPlayStoreVersionName" to config.latestPlayStoreVersionName,
+                "releaseNotesHindi" to config.releaseNotesHindi,
+                "isForceUpdateActive" to config.isForceUpdateActive,
+                "playStoreUrl" to config.playStoreUrl,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "admin_config/version_control")
+        Result.failure(e)
+    }
+
+    fun observeExpenses(): Flow<List<CommunityExpenseRecord>> =
+        db.collection("expenses")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    CommunityExpenseRecord(
+                        id = doc.id,
+                        causeTitleHindi = doc.str("causeTitleHindi"),
+                        categoryHindi = doc.str("categoryHindi"),
+                        vendorOrBeneficiaryHindi = doc.str("vendorOrBeneficiaryHindi"),
+                        amountInr = doc.longVal("amountInr", 0L),
+                        expenseDateHindi = doc.str("expenseDateHindi"),
+                        voucherNumber = doc.str("voucherNumber"),
+                        receiptNoteHindi = doc.str("receiptNoteHindi"),
+                        approvedByAdminPhone = doc.str("approvedByAdminPhone", "मुख्य प्रशासक")
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "expenses")
+                emit(emptyList())
+            }
+
+    suspend fun saveExpense(uid: String, record: CommunityExpenseRecord): Result<Unit> = try {
+        val docId = record.id.ifBlank { "exp_${System.currentTimeMillis()}" }
+        db.collection("expenses").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "causeTitleHindi" to record.causeTitleHindi,
+                "categoryHindi" to record.categoryHindi,
+                "vendorOrBeneficiaryHindi" to record.vendorOrBeneficiaryHindi,
+                "amountInr" to record.amountInr,
+                "expenseDateHindi" to record.expenseDateHindi,
+                "voucherNumber" to record.voucherNumber,
+                "receiptNoteHindi" to record.receiptNoteHindi,
+                "approvedByAdminPhone" to record.approvedByAdminPhone,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "expenses")
+        Result.failure(e)
+    }
+
+    fun observeBroadcasts(): Flow<List<CommunityBroadcastRecord>> =
+        db.collection("broadcasts")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    CommunityBroadcastRecord(
+                        id = doc.id,
+                        headlineHindi = doc.str("headlineHindi"),
+                        messageHindi = doc.str("messageHindi"),
+                        targetScope = runCatching { BroadcastTargetScope.valueOf(doc.str("targetScope", "ALL_INDIA")) }.getOrDefault(BroadcastTargetScope.ALL_INDIA),
+                        targetStateHindi = doc.str("targetStateHindi"),
+                        targetDistrictHindi = doc.str("targetDistrictHindi"),
+                        priorityLabelHindi = doc.str("priorityLabelHindi"),
+                        estimatedRecipientsCount = doc.intVal("estimatedRecipientsCount", 0),
+                        sentTimestampHindi = formatTimestamp(ts)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "broadcasts")
+                emit(emptyList())
+            }
+
+    suspend fun saveBroadcast(uid: String, record: CommunityBroadcastRecord): Result<Unit> = try {
+        val docId = record.id.ifBlank { "bcast_${System.currentTimeMillis()}" }
+        db.collection("broadcasts").document(docId).set(
+            mapOf(
+                "ownerUid" to uid,
+                "visibility" to "PUBLIC",
+                "headlineHindi" to record.headlineHindi,
+                "messageHindi" to record.messageHindi,
+                "targetScope" to record.targetScope.name,
+                "targetStateHindi" to record.targetStateHindi,
+                "targetDistrictHindi" to record.targetDistrictHindi,
+                "priorityLabelHindi" to record.priorityLabelHindi,
+                "estimatedRecipientsCount" to record.estimatedRecipientsCount,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "broadcasts")
+        Result.failure(e)
+    }
+
+    fun observeSubAdmins(): Flow<List<SubAdminCoordinatorRecord>> =
+        db.collection("sub_admins")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    SubAdminCoordinatorRecord(
+                        id = doc.id,
+                        memberUid = doc.str("memberUid"),
+                        leaderNameHindi = doc.str("leaderNameHindi"),
+                        mobileNumber = doc.str("mobileNumber"),
+                        stateHindi = doc.str("stateHindi"),
+                        districtHindi = doc.str("districtHindi"),
+                        roleTitleHindi = doc.str("roleTitleHindi"),
+                        adminRole = runCatching { AdminRole.valueOf(doc.str("adminRole", "DISTRICT_ADMIN")) }.getOrDefault(AdminRole.DISTRICT_ADMIN),
+                        canVerifyMemberKyc = doc.boolVal("canVerifyMemberKyc", true),
+                        canModerateUgcPosts = doc.boolVal("canModerateUgcPosts", true),
+                        canApproveBloodSos = doc.boolVal("canApproveBloodSos", true),
+                        canSendDistrictAlerts = doc.boolVal("canSendDistrictAlerts", false),
+                        assignedDateHindi = doc.str("assignedDateHindi"),
+                        isActive = doc.boolVal("isActive", true)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "sub_admins")
+                emit(emptyList())
+            }
+
+    suspend fun saveSubAdmin(record: SubAdminCoordinatorRecord): Result<Unit> = try {
+        val docId = record.id.ifBlank { "subadm_${System.currentTimeMillis()}" }
+        db.collection("sub_admins").document(docId).set(
+            mapOf(
+                "memberUid" to record.memberUid,
+                "leaderNameHindi" to record.leaderNameHindi,
+                "mobileNumber" to record.mobileNumber,
+                "stateHindi" to record.stateHindi,
+                "districtHindi" to record.districtHindi,
+                "roleTitleHindi" to record.roleTitleHindi,
+                "adminRole" to record.adminRole.name,
+                "canVerifyMemberKyc" to record.canVerifyMemberKyc,
+                "canModerateUgcPosts" to record.canModerateUgcPosts,
+                "canApproveBloodSos" to record.canApproveBloodSos,
+                "canSendDistrictAlerts" to record.canSendDistrictAlerts,
+                "assignedDateHindi" to record.assignedDateHindi,
+                "isActive" to record.isActive,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "sub_admins")
+        Result.failure(e)
+    }
+
+    suspend fun deleteSubAdmin(id: String): Result<Unit> = try {
+        db.collection("sub_admins").document(id).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "sub_admins/$id")
+        Result.failure(e)
+    }
+
+    fun observeModerationQueue(): Flow<List<UgcModerationQueueItem>> =
+        db.collection("moderation_queue")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    UgcModerationQueueItem(
+                        reportId = doc.id,
+                        targetType = doc.str("targetType", "POST"),
+                        targetId = doc.str("targetId"),
+                        authorId = doc.str("authorId"),
+                        authorName = doc.str("authorName"),
+                        authorLocation = doc.str("authorLocation"),
+                        contentPreviewHindi = doc.str("contentPreviewHindi"),
+                        reasonHindi = doc.str("reasonHindi"),
+                        reportedByHindi = doc.str("reportedByHindi"),
+                        reportedTimeHindi = formatTimestamp(ts),
+                        statusLabelHindi = doc.str("statusLabelHindi", "लंबित (Pending Review)")
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "moderation_queue")
+                emit(emptyList())
+            }
+
+    suspend fun submitAbuseReport(reporterUid: String, item: UgcModerationQueueItem): Result<Unit> = try {
+        val docId = item.reportId.ifBlank { "rep_${System.currentTimeMillis()}" }
+        db.collection("moderation_queue").document(docId).set(
+            mapOf(
+                "reporterUid" to reporterUid,
+                "targetType" to item.targetType,
+                "targetId" to item.targetId,
+                "authorId" to item.authorId,
+                "authorName" to item.authorName,
+                "authorLocation" to item.authorLocation,
+                "contentPreviewHindi" to item.contentPreviewHindi,
+                "reasonHindi" to item.reasonHindi,
+                "reportedByHindi" to item.reportedByHindi,
+                "statusLabelHindi" to item.statusLabelHindi,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "moderation_queue")
+        Result.failure(e)
+    }
+
+    suspend fun resolveModerationItem(reportId: String): Result<Unit> = try {
+        db.collection("moderation_queue").document(reportId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "moderation_queue/$reportId")
+        Result.failure(e)
+    }
+
+    fun observeAuditLogs(): Flow<List<AdminAuditLogEntry>> =
+        db.collection("audit_logs")
+            .snapshots()
+            .map { snap ->
+                snap.documents.map { doc ->
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    AdminAuditLogEntry(
+                        id = doc.id,
+                        actorNameHindi = doc.str("actorNameHindi"),
+                        actorRoleHindi = doc.str("actorRoleHindi"),
+                        actionSummaryHindi = doc.str("actionSummaryHindi"),
+                        targetDetailsHindi = doc.str("targetDetailsHindi"),
+                        timestampHindi = formatTimestamp(ts),
+                        isHighAlert = doc.boolVal("isHighAlert", false),
+                        iconCategory = doc.str("iconCategory", "SECURITY")
+                    )
+                }.sortedByDescending { it.id }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "audit_logs")
+                emit(emptyList())
+            }
+
+    suspend fun appendAuditLog(entry: AdminAuditLogEntry): Result<Unit> = try {
+        val docId = entry.id.ifBlank { "aud_${System.currentTimeMillis()}" }
+        db.collection("audit_logs").document(docId).set(
+            mapOf(
+                "actorNameHindi" to entry.actorNameHindi,
+                "actorRoleHindi" to entry.actorRoleHindi,
+                "actionSummaryHindi" to entry.actionSummaryHindi,
+                "targetDetailsHindi" to entry.targetDetailsHindi,
+                "isHighAlert" to entry.isHighAlert,
+                "iconCategory" to entry.iconCategory,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "audit_logs")
+        Result.failure(e)
+    }
+}

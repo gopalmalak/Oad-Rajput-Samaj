@@ -15,12 +15,12 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun `verify AdMob test config constants and test mode`() {
-    assertEquals("ca-app-pub-3940256099942544~3347511713", com.example.ui.components.AdMobConfig.TEST_APP_ID)
-    assertEquals("ca-app-pub-3940256099942544/6300978111", com.example.ui.components.AdMobConfig.TEST_BANNER_AD_UNIT_ID)
-    assertEquals("ca-app-pub-3940256099942544/6300978111", com.example.ui.components.AdMobConfig.PRODUCTION_BANNER_AD_UNIT_ID)
-    assertTrue(com.example.ui.components.AdMobConfig.IS_TEST_MODE)
-    assertEquals(com.example.ui.components.AdMobConfig.TEST_BANNER_AD_UNIT_ID, com.example.ui.components.AdMobConfig.activeBannerAdUnitId)
+  fun `verify AdMob production config constants`() {
+    assertEquals("ca-app-pub-4698236314295289~8792021865", com.example.ui.components.AdMobConfig.APP_ID)
+    assertEquals("ca-app-pub-4698236314295289/3477657995", com.example.ui.components.AdMobConfig.BANNER_AD_UNIT_ID)
+    assertEquals("ca-app-pub-4698236314295289/3477657995", com.example.ui.components.AdMobConfig.PRODUCTION_BANNER_AD_UNIT_ID)
+    assertFalse(com.example.ui.components.AdMobConfig.IS_TEST_MODE)
+    assertEquals(com.example.ui.components.AdMobConfig.BANNER_AD_UNIT_ID, com.example.ui.components.AdMobConfig.activeBannerAdUnitId)
   }
 
   @Test

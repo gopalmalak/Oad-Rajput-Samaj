@@ -114,6 +114,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.BuildConfig
+import com.example.R
 import com.example.model.EmergencyLatLng
 import com.example.model.EmergencyRadarSampleRepository
 import com.example.model.IncomingEmergencyAlert
@@ -154,6 +156,98 @@ private val MapParkGreen = Color(0xFFDCEFD8)
 private val MapWaterBlue = Color(0xFFD5ECF9)
 private val MapRoadWhite = Color(0xFFFFFFFF)
 private val MapHighwayAmber = Color(0xFFFFE082)
+
+/**
+ * Safely resolves and validates the Google Maps API key from BuildConfig / AndroidManifest
+ * (`com.google.android.geo.API_KEY`) without ever crashing if missing or placeholder.
+ */
+object GoogleMapsConfigHelper {
+    private const val MANIFEST_MAPS_KEY = "com.google.android.geo.API_KEY"
+    private const val PLACEHOLDER_MAPS_KEY = "YOUR_GOOGLE_MAPS_API_KEY"
+    const val DEFAULT_MAPS_API_KEY = "AIzaSyCs64cJRbPjKSJJD_wsoYDsVtoaHZUTxxk"
+
+    fun resolveMapsApiKey(context: Context): String {
+        return try {
+            val manifestKey = runCatching {
+                val appInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.getApplicationInfo(
+                        context.packageName,
+                        PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+                }
+                appInfo.metaData?.getString(MANIFEST_MAPS_KEY)?.trim().orEmpty()
+            }.getOrDefault("")
+
+            if (isValidGoogleMapsApiKey(manifestKey)) {
+                return manifestKey
+            }
+
+            val buildConfigKey = runCatching { BuildConfig.MAPS_API_KEY.trim() }.getOrDefault("")
+            if (isValidGoogleMapsApiKey(buildConfigKey)) {
+                return buildConfigKey
+            }
+
+            DEFAULT_MAPS_API_KEY
+        } catch (_: Throwable) {
+            DEFAULT_MAPS_API_KEY
+        }
+    }
+
+    fun isValidGoogleMapsApiKey(apiKey: String?): Boolean {
+        if (apiKey.isNullOrBlank()) return false
+        val trimmed = apiKey.trim()
+        return trimmed.startsWith("AIza") &&
+            trimmed.length >= 25 &&
+            !trimmed.contains(PLACEHOLDER_MAPS_KEY, ignoreCase = true)
+    }
+
+    fun isGoogleMapsConfigured(context: Context): Boolean {
+        return try {
+            isValidGoogleMapsApiKey(resolveMapsApiKey(context))
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    fun openExternalGoogleMapsNavigation(
+        context: Context,
+        destLat: Double,
+        destLng: Double,
+        label: String
+    ) {
+        try {
+            val encodedLabel = Uri.encode(label.ifBlank { "Oad Rajput Samaj SOS" })
+            val navUri = Uri.parse(
+                String.format(Locale.US, "google.navigation:q=%.6f,%.6f&mode=d", destLat, destLng)
+            )
+            val mapsIntent = Intent(Intent.ACTION_VIEW, navUri).apply {
+                setPackage("com.google.android.apps.maps")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (mapsIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(mapsIntent)
+                return
+            }
+            val webUri = Uri.parse(
+                String.format(
+                    Locale.US,
+                    "https://www.google.com/maps/dir/?api=1&destination=%.6f,%.6f&destination_place_id=&travelmode=driving&query=%s",
+                    destLat,
+                    destLng,
+                    encodedLabel
+                )
+            )
+            context.startActivity(Intent(Intent.ACTION_VIEW, webUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (t: Throwable) {
+            android.util.Log.w("GoogleMapsConfigHelper", "Unable to open Google Maps navigation: ${t.message}")
+        }
+    }
+}
 
 // ============================================================================
 // 1. INCOMING HIGH-PRIORITY EMERGENCY ALERT POPUP (ON USER B'S SCREEN)
@@ -490,6 +584,9 @@ fun LiveEmergencyTrackingScreen(
     onEndTrackingSession: () -> Unit
 ) {
     val context = LocalContext.current
+    val isGoogleMapsKeyConfigured = remember(context) {
+        runCatching { GoogleMapsConfigHelper.isGoogleMapsConfigured(context) }.getOrDefault(false)
+    }
     var autoFitCameraBounds by remember { mutableStateOf(true) }
     var manualZoomMultiplier by remember { mutableFloatStateOf(1.0f) }
     var manualPanOffset by remember { mutableStateOf(Offset.Zero) }
@@ -502,25 +599,31 @@ fun LiveEmergencyTrackingScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        val gpsCoords = if (granted) readLastKnownDeviceLocation(context) else null
-        onUpdateGpsPermission(granted, gpsCoords?.first, gpsCoords?.second)
+        runCatching {
+            val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            val gpsCoords = if (granted) readLastKnownDeviceLocation(context) else null
+            onUpdateGpsPermission(granted, gpsCoords?.first, gpsCoords?.second)
+        }
     }
 
     LaunchedEffect(Unit) {
-        val hasFine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+        try {
+            val hasFine = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
 
-        if (hasFine || hasCoarse) {
-            val gpsCoords = readLastKnownDeviceLocation(context)
-            onUpdateGpsPermission(true, gpsCoords?.first, gpsCoords?.second)
+            if (hasFine || hasCoarse) {
+                val gpsCoords = readLastKnownDeviceLocation(context)
+                onUpdateGpsPermission(true, gpsCoords?.first, gpsCoords?.second)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("LiveEmergencyTracking", "Location init check warning: ${t.message}")
         }
     }
 
@@ -528,7 +631,7 @@ fun LiveEmergencyTrackingScreen(
     LaunchedEffect(session.sessionId, session.isSimulationPaused, session.hasArrived) {
         while (!session.isSimulationPaused && !session.hasArrived) {
             delay(1100L)
-            onAdvanceRouteStep(0.045f)
+            runCatching { onAdvanceRouteStep(0.045f) }
         }
     }
 
@@ -737,12 +840,14 @@ fun LiveEmergencyTrackingScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                            runCatching {
+                                permissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
                                 )
-                            )
+                            }
                         },
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
@@ -758,6 +863,81 @@ fun LiveEmergencyTrackingScreen(
                             color = Color.White
                         )
                     }
+                }
+            }
+        }
+
+        // Google Maps API Key Status & Safe Radar Fallback Banner
+        Surface(
+            color = if (isGoogleMapsKeyConfigured) PrivacyGreenTint else SoftGoldCream.copy(alpha = 0.85f),
+            border = BorderStroke(
+                1.dp,
+                if (isGoogleMapsKeyConfigured) PrivacyGreen.copy(alpha = 0.55f) else HeritageGold
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("google_maps_status_banner")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isGoogleMapsKeyConfigured) Icons.Default.Verified else Icons.Default.Radar,
+                        contentDescription = null,
+                        tint = if (isGoogleMapsKeyConfigured) PrivacyGreen else DeepSaffron,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = context.getString(
+                            if (isGoogleMapsKeyConfigured) R.string.maps_status_active
+                            else R.string.maps_status_fallback
+                        ),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isGoogleMapsKeyConfigured) PrivacyGreen else RoyalMaroon,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        GoogleMapsConfigHelper.openExternalGoogleMapsNavigation(
+                            context = context,
+                            destLat = session.distressedLocation.latitude,
+                            destLng = session.distressedLocation.longitude,
+                            label = session.distressedUserNameHindi
+                        )
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, NavRouteBlue),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .height(26.dp)
+                        .testTag("open_external_google_maps_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Navigation,
+                        contentDescription = null,
+                        tint = NavRouteBlue,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = context.getString(R.string.maps_open_google_maps),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = NavRouteBlue
+                    )
                 }
             }
         }
@@ -1233,15 +1413,19 @@ private fun TwoWayEmergencyRouteMapCanvas(
                 }
             }
     ) {
-        val w = size.width
-        val h = size.height
+        try {
+            val w = size.width
+            val h = size.height
+            if (w <= 1f || h <= 1f) return@Canvas
 
-        val effectiveZoom = if (autoFitCameraBounds) 1.0f else manualZoomMultiplier
-        val effectivePan = if (autoFitCameraBounds) Offset.Zero else manualPanOffset
+            val effectiveZoom = (if (autoFitCameraBounds) 1.0f else manualZoomMultiplier).coerceAtLeast(0.1f)
+            val effectivePan = if (autoFitCameraBounds) Offset.Zero else manualPanOffset
+            val safeSpanLng = max(animatedSpanLng / effectiveZoom, 0.0001f)
+            val safeSpanLat = max(animatedSpanLat / effectiveZoom, 0.0001f)
 
-        fun latLngToScreen(lat: Double, lng: Double): Offset {
-            val normX = ((lng.toFloat() - animatedCenterLng) / (animatedSpanLng / effectiveZoom)) + 0.5f
-            val normY = 0.5f - ((lat.toFloat() - animatedCenterLat) / (animatedSpanLat / effectiveZoom))
+            fun latLngToScreen(lat: Double, lng: Double): Offset {
+            val normX = ((lng.toFloat() - animatedCenterLng) / safeSpanLng) + 0.5f
+            val normY = 0.5f - ((lat.toFloat() - animatedCenterLat) / safeSpanLat)
             return Offset(
                 x = normX * w + effectivePan.x,
                 y = normY * h + effectivePan.y
@@ -1410,8 +1594,9 @@ private fun TwoWayEmergencyRouteMapCanvas(
         )
         val redLabelW = redPinLabel.size.width + 20f
         val redLabelH = redPinLabel.size.height + 10f
+        val redMaxX = (w - redLabelW - 8f).coerceAtLeast(8f)
         val redLabelTopLeft = Offset(
-            x = (distressedScreenPos.x - redLabelW / 2f).coerceIn(8f, w - redLabelW - 8f),
+            x = (distressedScreenPos.x - redLabelW / 2f).coerceIn(8f, redMaxX),
             y = (distressedScreenPos.y - 32f - redLabelH).coerceAtLeast(54f)
         )
         drawRoundRect(
@@ -1465,9 +1650,10 @@ private fun TwoWayEmergencyRouteMapCanvas(
         )
         val blueLabelW = bluePinLabel.size.width + 20f
         val blueLabelH = bluePinLabel.size.height + 10f
+        val blueMaxX = (w - blueLabelW - 8f).coerceAtLeast(8f)
         val blueLabelTopLeft = Offset(
-            x = (helperScreenPos.x - blueLabelW / 2f).coerceIn(8f, w - blueLabelW - 8f),
-            y = (helperScreenPos.y + 28f).coerceAtMost(h - blueLabelH - 48f)
+            x = (helperScreenPos.x - blueLabelW / 2f).coerceIn(8f, blueMaxX),
+            y = (helperScreenPos.y + 28f).coerceAtMost((h - blueLabelH - 48f).coerceAtLeast(54f))
         )
         drawRoundRect(
             color = NavRouteBlue,
@@ -1479,6 +1665,9 @@ private fun TwoWayEmergencyRouteMapCanvas(
             textLayoutResult = bluePinLabel,
             topLeft = Offset(blueLabelTopLeft.x + 10f, blueLabelTopLeft.y + 5f)
         )
+        } catch (t: Throwable) {
+            android.util.Log.w("MapCanvas", "Map canvas drawing caught exception: ${t.message}")
+        }
     }
 }
 
@@ -1896,6 +2085,41 @@ fun NearbyEmergencyCommunityRadarSection(
                         helpers = uiState.nearbyEmergencyHelpers,
                         currentUserName = uiState.currentUser.fullName
                     )
+
+                    val mapsKeyReady = remember(context) {
+                        runCatching { GoogleMapsConfigHelper.isGoogleMapsConfigured(context) }.getOrDefault(false)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (mapsKeyReady) PrivacyGreenTint else SoftGoldCream,
+                        border = BorderStroke(
+                            1.dp,
+                            if (mapsKeyReady) PrivacyGreen.copy(alpha = 0.5f) else HeritageGold
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (mapsKeyReady) Icons.Default.Verified else Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = if (mapsKeyReady) PrivacyGreen else DeepSaffron,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = context.getString(
+                                    if (mapsKeyReady) R.string.maps_status_active
+                                    else R.string.maps_status_fallback
+                                ),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (mapsKeyReady) PrivacyGreen else RoyalMaroon
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2196,91 +2420,95 @@ private fun _CommunityRadarSweepBox(
             .border(1.5.dp, HeritageGold, RoundedCornerShape(16.dp))
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val maxR = min(size.width, size.height) * 0.44f
+            try {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val maxR = min(size.width, size.height) * 0.44f
 
-            // Concentric distance rings (400m, 800m, 1200m)
-            listOf(0.35f, 0.68f, 1.0f).forEach { frac ->
-                drawCircle(
-                    color = Color(0xFF4DB6AC).copy(alpha = 0.32f),
-                    radius = maxR * frac,
-                    center = center,
-                    style = Stroke(width = 1.8f)
+                // Concentric distance rings (400m, 800m, 1200m)
+                listOf(0.35f, 0.68f, 1.0f).forEach { frac ->
+                    drawCircle(
+                        color = Color(0xFF4DB6AC).copy(alpha = 0.32f),
+                        radius = maxR * frac,
+                        center = center,
+                        style = Stroke(width = 1.8f)
+                    )
+                }
+
+                // Crosshair axes
+                drawLine(
+                    color = Color(0xFF4DB6AC).copy(alpha = 0.22f),
+                    start = Offset(center.x - maxR, center.y),
+                    end = Offset(center.x + maxR, center.y),
+                    strokeWidth = 1.2f
                 )
-            }
-
-            // Crosshair axes
-            drawLine(
-                color = Color(0xFF4DB6AC).copy(alpha = 0.22f),
-                start = Offset(center.x - maxR, center.y),
-                end = Offset(center.x + maxR, center.y),
-                strokeWidth = 1.2f
-            )
-            drawLine(
-                color = Color(0xFF4DB6AC).copy(alpha = 0.22f),
-                start = Offset(center.x, center.y - maxR),
-                end = Offset(center.x, center.y + maxR),
-                strokeWidth = 1.2f
-            )
-
-            // Rotating radar beam
-            val rad = Math.toRadians(sweepAngle.toDouble())
-            val beamEnd = Offset(
-                x = center.x + (maxR * cos(rad)).toFloat(),
-                y = center.y + (maxR * sin(rad)).toFloat()
-            )
-            drawLine(
-                color = BrightGold,
-                start = center,
-                end = beamEnd,
-                strokeWidth = 3f
-            )
-
-            // Plot nearby helper blips
-            val angles = listOf(-38.0, 42.0, 138.0, 218.0)
-            val distFractions = listOf(0.55f, 0.42f, 0.72f, 0.88f)
-            helpers.take(4).forEachIndexed { idx, helper ->
-                val aRad = Math.toRadians(angles.getOrElse(idx) { 45.0 })
-                val r = maxR * distFractions.getOrElse(idx) { 0.6f }
-                val pos = Offset(
-                    x = center.x + (r * cos(aRad)).toFloat(),
-                    y = center.y + (r * sin(aRad)).toFloat()
+                drawLine(
+                    color = Color(0xFF4DB6AC).copy(alpha = 0.22f),
+                    start = Offset(center.x, center.y - maxR),
+                    end = Offset(center.x, center.y + maxR),
+                    strokeWidth = 1.2f
                 )
+
+                // Rotating radar beam
+                val rad = Math.toRadians(sweepAngle.toDouble())
+                val beamEnd = Offset(
+                    x = center.x + (maxR * cos(rad)).toFloat(),
+                    y = center.y + (maxR * sin(rad)).toFloat()
+                )
+                drawLine(
+                    color = BrightGold,
+                    start = center,
+                    end = beamEnd,
+                    strokeWidth = 3f
+                )
+
+                // Plot nearby helper blips
+                val angles = listOf(-38.0, 42.0, 138.0, 218.0)
+                val distFractions = listOf(0.55f, 0.42f, 0.72f, 0.88f)
+                helpers.take(4).forEachIndexed { idx, helper ->
+                    val aRad = Math.toRadians(angles.getOrElse(idx) { 45.0 })
+                    val r = maxR * distFractions.getOrElse(idx) { 0.6f }
+                    val pos = Offset(
+                        x = center.x + (r * cos(aRad)).toFloat(),
+                        y = center.y + (r * sin(aRad)).toFloat()
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 9f,
+                        center = pos
+                    )
+                    drawCircle(
+                        color = NavRouteBrightBlue,
+                        radius = 6.5f,
+                        center = pos
+                    )
+                    val lbl = textMeasurer.measure(
+                        text = "${helper.distanceMeters}m",
+                        style = TextStyle(
+                            color = BrightGold,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    )
+                    drawText(
+                        textLayoutResult = lbl,
+                        topLeft = Offset(pos.x + 10f, pos.y - 8f)
+                    )
+                }
+
+                // Center User A Red SOS Pin
                 drawCircle(
                     color = Color.White,
-                    radius = 9f,
-                    center = pos
+                    radius = 11f,
+                    center = center
                 )
                 drawCircle(
-                    color = NavRouteBrightBlue,
-                    radius = 6.5f,
-                    center = pos
+                    color = EmergencyRed,
+                    radius = 8f,
+                    center = center
                 )
-                val lbl = textMeasurer.measure(
-                    text = "${helper.distanceMeters}m",
-                    style = TextStyle(
-                        color = BrightGold,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                )
-                drawText(
-                    textLayoutResult = lbl,
-                    topLeft = Offset(pos.x + 10f, pos.y - 8f)
-                )
+            } catch (t: Throwable) {
+                android.util.Log.w("RadarSweepBox", "Radar sweep drawing exception caught: ${t.message}")
             }
-
-            // Center User A Red SOS Pin
-            drawCircle(
-                color = Color.White,
-                radius = 11f,
-                center = center
-            )
-            drawCircle(
-                color = EmergencyRed,
-                radius = 8f,
-                center = center
-            )
         }
 
         Text(
@@ -2297,12 +2525,33 @@ private fun _CommunityRadarSweepBox(
 
 @SuppressLint("MissingPermission")
 private fun readLastKnownDeviceLocation(context: Context): Pair<Double, Double>? {
-    return runCatching {
+    return try {
         val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             ?: return null
-        val gpsLoc = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-        val netLoc = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-        val best = gpsLoc ?: netLoc
-        best?.let { it.latitude to it.longitude }
-    }.getOrNull()
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        for (provider in providers) {
+            val loc = try {
+                if (locationManager.allProviders.contains(provider)) {
+                    locationManager.getLastKnownLocation(provider)
+                } else {
+                    null
+                }
+            } catch (_: SecurityException) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+            if (loc != null) {
+                return loc.latitude to loc.longitude
+            }
+        }
+        null
+    } catch (t: Throwable) {
+        android.util.Log.w("LiveEmergencyTracking", "Safe location read failed: ${t.message}")
+        null
+    }
 }

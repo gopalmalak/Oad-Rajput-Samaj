@@ -1078,20 +1078,29 @@ fun MatrimonyHubSection(
         }
 
         // 2. MATRIMONY BIO-DATA CARDS
-        items(profiles, key = { it.id }) { profile ->
-            _MatrimonyBioDataCard(
-                profile = profile,
-                onToggleShortlist = { onToggleShortlist(profile.id) },
-                onContactGuardianChat = { onContactGuardianWithProfile(profile) },
-                onCallGuardian = {
-                    if (profile.guardianPermissionForPhone) {
-                        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${profile.guardianPhoneText.filter { it.isDigit() || it == '+' }}"))
-                        runCatching { context.startActivity(dialIntent) }
-                    }
-                },
-                onReportProfile = onReportProfile,
-                onBlockProfile = onBlockProfile
-            )
+        if (profiles.isEmpty()) {
+            item {
+                com.example.ui.components.SamajEmptyStateCard(
+                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                    subtitleHindi = "नया वैवाहिक बायो-डाटा जोड़ने के लिए ऊपर '+ पंजीकरण' बटन दबाएं।"
+                )
+            }
+        } else {
+            items(profiles, key = { it.id }) { profile ->
+                _MatrimonyBioDataCard(
+                    profile = profile,
+                    onToggleShortlist = { onToggleShortlist(profile.id) },
+                    onContactGuardianChat = { onContactGuardianWithProfile(profile) },
+                    onCallGuardian = {
+                        if (profile.guardianPermissionForPhone) {
+                            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${profile.guardianPhoneText.filter { it.isDigit() || it == '+' }}"))
+                            runCatching { context.startActivity(dialIntent) }
+                        }
+                    },
+                    onReportProfile = onReportProfile,
+                    onBlockProfile = onBlockProfile
+                )
+            }
         }
     }
 
@@ -1696,33 +1705,51 @@ fun JobAndBusinessExchangeSection(
         }
 
         if (uiState.jobsOrBusinessSubTab == 0) {
-            items(filteredJobs, key = { it.id }) { job ->
-                _JobListingCard(
-                    job = job,
-                    onApply = { onApplyJob(job.id) },
-                    onCallEmployer = {
-                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${job.contactPhone}")))
-                    }
-                )
+            if (filteredJobs.isEmpty()) {
+                item {
+                    com.example.ui.components.SamajEmptyStateCard(
+                        titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                        subtitleHindi = "नया रोजगार अवसर पोस्ट करने के लिए ऊपर '+ विज्ञापन जोड़ें' बटन दबाएं।"
+                    )
+                }
+            } else {
+                items(filteredJobs, key = { it.id }) { job ->
+                    _JobListingCard(
+                        job = job,
+                        onApply = { onApplyJob(job.id) },
+                        onCallEmployer = {
+                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${job.contactPhone}")))
+                        }
+                    )
+                }
             }
         } else {
-            items(filteredBusinesses, key = { it.id }) { biz ->
-                _BusinessDirectoryCard(
-                    biz = biz,
-                    onCallOwner = {
-                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${biz.contactPhone}")))
-                    },
-                    onWhatsAppEnquiry = {
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(
-                                Intent.EXTRA_TEXT,
-                                "जय माता जसमा जी की ${biz.ownerName} जी! ओड राजपूत समाज व्यापार निर्देशिका से आपके प्रतिष्ठान '${biz.businessNameHindi}' के संबंध में संपर्क कर रहा हूँ।"
-                            )
+            if (filteredBusinesses.isEmpty()) {
+                item {
+                    com.example.ui.components.SamajEmptyStateCard(
+                        titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                        subtitleHindi = "अपना व्यापार प्रतिष्ठान जोड़ने के लिए ऊपर '+ प्रतिष्ठान जोड़ें' बटन दबाएं।"
+                    )
+                }
+            } else {
+                items(filteredBusinesses, key = { it.id }) { biz ->
+                    _BusinessDirectoryCard(
+                        biz = biz,
+                        onCallOwner = {
+                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${biz.contactPhone}")))
+                        },
+                        onWhatsAppEnquiry = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "जय माता जसमा जी की ${biz.ownerName} जी! ओड राजपूत समाज व्यापार निर्देशिका से आपके प्रतिष्ठान '${biz.businessNameHindi}' के संबंध में संपर्क कर रहा हूँ।"
+                                )
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "व्हाट्सएप / पूछताछ भेजें"))
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "व्हाट्सएप / पूछताछ भेजें"))
-                    }
-                )
+                    )
+                }
             }
         }
     }

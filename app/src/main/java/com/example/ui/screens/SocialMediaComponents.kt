@@ -1553,14 +1553,13 @@ fun VerticalReelsPlayerSection(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(Color(0xFF140508)),
+                .background(Color(0xFF140508))
+                .padding(20.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "कोई रील उपलब्ध नहीं है। '+' बटन दबाकर नई रील अपलोड करें।",
-                color = SoftGoldCream,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+            com.example.ui.components.SamajEmptyStateCard(
+                titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                subtitleHindi = "समाज रील्स में पहला वीडियो साझा करने के लिए ऊपर '+' बटन दबाएं।"
             )
         }
         return

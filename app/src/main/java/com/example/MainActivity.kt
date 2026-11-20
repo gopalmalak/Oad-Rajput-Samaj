@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -64,8 +64,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,7 +93,9 @@ import coil.request.ImageRequest
 import com.example.model.AppMaintenanceConfig
 import com.example.model.AppOpenPopupBannerConfig
 import com.example.model.SamajServiceModule
+import com.example.ui.components.AdMobConfig
 import com.example.ui.components.AdminEmailPasswordLoginDialog
+import com.example.ui.components.BannerAdView
 import com.example.ui.components.KeystoreFingerprintExtractor
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CreateContentBottomSheet
@@ -128,29 +132,32 @@ import com.example.viewmodel.MainTab
 import com.example.viewmodel.SamajUiState
 import com.example.viewmodel.SamajViewModel
 
-import com.google.android.gms.ads.MobileAds
-import kotlinx.coroutines.CoroutineScope
+import androidx.lifecycle.lifecycleScope
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
 
-        // Initialize Google Mobile Ads SDK safely in a background coroutine
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val requestConfiguration = com.google.android.gms.ads.RequestConfiguration.Builder()
-                    .setTestDeviceIds(listOf(com.google.android.gms.ads.AdRequest.DEVICE_ID_EMULATOR))
-                    .build()
-                MobileAds.setRequestConfiguration(requestConfiguration)
-                MobileAds.initialize(this@MainActivity) { status ->
-                    android.util.Log.d("MainActivity", "MobileAds initialized: $status")
-                }
-            } catch (e: Exception) {
-                android.util.Log.w("MainActivity", "MobileAds init warning: ${e.message}")
+        // Safely ensure FirebaseApp is initialized without crashing release builds
+        try {
+            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
+                FirebaseApp.initializeApp(applicationContext)
             }
+        } catch (t: Throwable) {
+            android.util.Log.w("MainActivity", "FirebaseApp init warning: ${t.message}")
+        }
+
+        // Prepare WebView cache directories and initialize MobileAds safely once on IO thread
+        lifecycleScope.launch(Dispatchers.IO) {
+            AdMobConfig.initializeSdkSafely(applicationContext)
         }
 
         setContent {
@@ -184,21 +191,48 @@ fun OadRajputSamajAppRoot(
     var liveStreamUseMaaJasmaBg by remember { mutableStateOf(true) }
     var liveViewerCount by remember { mutableIntStateOf(156) }
 
-    LaunchedEffect(Unit) {
-        KeystoreFingerprintExtractor.logFingerprintsInternally(context)
-        samajViewModel.syncWithRepository(context)
+    // Observe Firebase Auth state so unauthenticated users are gated cleanly behind Google Sign-In
+    var firebaseUser by remember {
+        mutableStateOf<FirebaseUser?>(runCatching { Firebase.auth.currentUser }.getOrNull())
     }
 
-    if (uiState.isShowingAdminDashboard) {
-        BackHandler { samajViewModel.setShowAdminDashboard(false) }
-        AdminDashboardScreen(
-            uiState = uiState,
-            samajViewModel = samajViewModel,
-            onExitToUserApp = { samajViewModel.setShowAdminDashboard(false) },
-            onLogoutAdmin = samajViewModel::logoutSuperAdmin
-        )
-    } else if (uiState.isShowingLoginScreen) {
-        BackHandler { samajViewModel.toggleLoginScreen(false) }
+    DisposableEffect(Unit) {
+        val authInstance = runCatching { Firebase.auth }.getOrNull()
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            val user = auth.currentUser
+            firebaseUser = user
+            if (user == null) {
+                samajViewModel.stopLiveFirestoreSync()
+            }
+        }
+        try {
+            authInstance?.addAuthStateListener(listener)
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "AuthStateListener attach failed: ${e.message}")
+        }
+        onDispose {
+            try {
+                authInstance?.removeAuthStateListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            KeystoreFingerprintExtractor.logFingerprintsInternally(context)
+        } catch (t: Throwable) {
+            android.util.Log.w("MainActivity", "Keystore fingerprint check skipped: ${t.message}")
+        }
+        try {
+            samajViewModel.syncWithRepository(context)
+        } catch (t: Throwable) {
+            android.util.Log.w("MainActivity", "Repository sync startup warning: ${t.message}")
+        }
+    }
+
+    val signedInUser = firebaseUser
+    if (signedInUser == null) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
@@ -211,7 +245,7 @@ fun OadRajputSamajAppRoot(
                     onRequestOtp = samajViewModel::requestOtp,
                     onVerifyOtp = samajViewModel::verifyOtpAndLogin,
                     onResetPhoneStep = samajViewModel::resetOtpStep,
-                    onSkipToDemoApp = { samajViewModel.toggleLoginScreen(false) },
+                    onSkipToDemoApp = { },
                     onActivateSuperAdminMode = samajViewModel::activateSuperAdminLoginOnOtpScreen,
                     onAuthenticateSuperAdminRoot = samajViewModel::authenticateSuperAdminRoot,
                     onSendFirebaseOtp = { phone, activity ->
@@ -223,12 +257,49 @@ fun OadRajputSamajAppRoot(
                     onVerifyFirebaseOtp = { code ->
                         samajViewModel.verifyOtp(code = code)
                     },
-                    onGoogleSignInSuccess = samajViewModel::onGoogleSignInAuthenticated,
+                    onGoogleSignInSuccess = { uid, displayName, email ->
+                        samajViewModel.onGoogleSignInAuthenticated(uid, displayName, email)
+                        firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    },
                     onGoogleSignInError = samajViewModel::onGoogleSignInError,
                     onOpenAdminEmailLoginDialog = { samajViewModel.setShowAdminEmailLoginDialog(true) }
                 )
             }
         }
+        if (uiState.showAdminEmailLoginDialog) {
+            AdminEmailPasswordLoginDialog(
+                uiState = uiState,
+                samajViewModel = samajViewModel,
+                onDismiss = { samajViewModel.setShowAdminEmailLoginDialog(false) },
+                onSwitchToOtpLogin = { samajViewModel.setShowAdminEmailLoginDialog(false) }
+            )
+        }
+        return
+    }
+
+    key(signedInUser.uid) {
+        LaunchedEffect(signedInUser.uid) {
+            try {
+                samajViewModel.startLiveFirestoreSync(
+                    context = context,
+                    uid = signedInUser.uid,
+                    displayName = signedInUser.displayName,
+                    email = signedInUser.email
+                )
+            } catch (t: Throwable) {
+                android.util.Log.w("MainActivity", "Live Firestore sync warning: ${t.message}")
+            }
+        }
+    }
+
+    if (uiState.isShowingAdminDashboard) {
+        BackHandler { samajViewModel.setShowAdminDashboard(false) }
+        AdminDashboardScreen(
+            uiState = uiState,
+            samajViewModel = samajViewModel,
+            onExitToUserApp = { samajViewModel.setShowAdminDashboard(false) },
+            onLogoutAdmin = samajViewModel::logoutSuperAdmin
+        )
     } else if (uiState.maintenanceConfig.isMaintenanceModeEnabled && !uiState.isAdminLoggedIn) {
         RoyalMaintenanceModeScreen(
             config = uiState.maintenanceConfig,
@@ -243,22 +314,23 @@ fun OadRajputSamajAppRoot(
                 onDismiss = { samajViewModel.setShowAdminEmailLoginDialog(false) },
                 onSwitchToOtpLogin = {
                     samajViewModel.setShowAdminEmailLoginDialog(false)
-                    samajViewModel.toggleLoginScreen(true)
-                    samajViewModel.activateSuperAdminLoginOnOtpScreen()
                 }
             )
         }
     } else if (uiState.activeEmergencyTrackingSession != null && uiState.isShowingLiveTrackingFullScreen) {
-        BackHandler { samajViewModel.setShowLiveTrackingFullScreen(false) }
-        LiveEmergencyTrackingScreen(
-            session = uiState.activeEmergencyTrackingSession!!,
-            onAdvanceRouteStep = samajViewModel::advanceLiveEmergencyRouteStep,
-            onTogglePauseSimulation = samajViewModel::togglePauseLiveTrackingSimulation,
-            onResetSimulation = samajViewModel::resetLiveTrackingSimulationToStart,
-            onUpdateGpsPermission = samajViewModel::updateLiveTrackingGpsPermissionStatus,
-            onMinimizeToRadar = { samajViewModel.setShowLiveTrackingFullScreen(false) },
-            onEndTrackingSession = samajViewModel::endEmergencyTrackingSession
-        )
+        val activeSession = uiState.activeEmergencyTrackingSession
+        if (activeSession != null) {
+            BackHandler { samajViewModel.setShowLiveTrackingFullScreen(false) }
+            LiveEmergencyTrackingScreen(
+                session = activeSession,
+                onAdvanceRouteStep = samajViewModel::advanceLiveEmergencyRouteStep,
+                onTogglePauseSimulation = samajViewModel::togglePauseLiveTrackingSimulation,
+                onResetSimulation = samajViewModel::resetLiveTrackingSimulationToStart,
+                onUpdateGpsPermission = samajViewModel::updateLiveTrackingGpsPermissionStatus,
+                onMinimizeToRadar = { samajViewModel.setShowLiveTrackingFullScreen(false) },
+                onEndTrackingSession = samajViewModel::endEmergencyTrackingSession
+            )
+        }
     } else {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -268,12 +340,15 @@ fun OadRajputSamajAppRoot(
                     isAdminLoggedIn = uiState.isAdminLoggedIn,
                     onOpenAdminDashboard = { samajViewModel.setShowAdminDashboard(true) },
                     onOpenCreateContent = { showCreateContentSheet = true },
-                    onOpenLoginPreview = { samajViewModel.toggleLoginScreen(true) },
+                    onSignOutClick = { samajViewModel.signOutUser() },
                     onOpenReferral = { samajViewModel.toggleReferralSheet(true) }
                 )
             },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (uiState.currentTab != MainTab.REELS) {
+                        BannerAdView(modifier = Modifier.fillMaxWidth())
+                    }
                     _RoyalBottomNavigationBar(
                         currentTab = uiState.currentTab,
                         onSelectTab = { tab ->
@@ -658,7 +733,9 @@ fun OadRajputSamajAppRoot(
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, shareText)
                 }
-                context.startActivity(Intent.createChooser(shareIntent, "समाज बंधुओं को आमंत्रित करें"))
+                runCatching {
+                    context.startActivity(Intent.createChooser(shareIntent, "समाज बंधुओं को आमंत्रित करें"))
+                }
                 samajViewModel.toggleReferralSheet(false)
             },
             onOpenPlayStore = {
@@ -669,9 +746,12 @@ fun OadRajputSamajAppRoot(
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     })
                 } catch (_: ActivityNotFoundException) {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, webFallbackUri).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    })
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, webFallbackUri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    }
+                } catch (_: Throwable) {
                 }
             }
         )
@@ -684,7 +764,7 @@ private fun _RoyalTopAppBar(
     isAdminLoggedIn: Boolean,
     onOpenAdminDashboard: () -> Unit,
     onOpenCreateContent: () -> Unit,
-    onOpenLoginPreview: () -> Unit,
+    onSignOutClick: () -> Unit,
     onOpenReferral: () -> Unit
 ) {
     Column(
@@ -764,29 +844,19 @@ private fun _RoyalTopAppBar(
                     )
                 }
 
-                // Quick toggle to test Mobile + OTP Login Screen with Maa Jasma Photo
-                OutlinedButton(
-                    onClick = onOpenLoginPreview,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, BrightGold),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SoftGoldCream),
+                // Sign Out button to cleanly switch or sign out of the authenticated Google account
+                IconButton(
+                    onClick = onSignOutClick,
                     modifier = Modifier
-                        .height(36.dp)
-                        .testTag("top_login_preview_button")
+                        .size(36.dp)
+                        .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                        .testTag("top_sign_out_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PhoneAndroid,
-                        contentDescription = "OTP Login Screen",
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = "लॉगआउट (Sign Out)",
                         tint = BrightGold,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                        text = "OTP",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SoftGoldCream
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 

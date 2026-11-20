@@ -174,11 +174,24 @@ private fun _ChatInboxListView(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(displayedRooms, key = { it.chatId }) { room ->
-                _ChatRoomItemCard(
-                    room = room,
-                    onClick = { onOpenChatRoom(room.chatId) }
-                )
+            if (displayedRooms.isEmpty()) {
+                item {
+                    com.example.ui.components.SamajEmptyStateCard(
+                        titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
+                        subtitleHindi = if (uiState.selectedChatSubTab == 0) {
+                            "डायरेक्टरी से किसी भी समाज बंधु को चुनकर सुरक्षित चैट प्रारंभ करें।"
+                        } else {
+                            "अभी कोई सक्रिय क्षेत्रीय समाज ग्रुप उपलब्ध नहीं है।"
+                        }
+                    )
+                }
+            } else {
+                items(displayedRooms, key = { it.chatId }) { room ->
+                    _ChatRoomItemCard(
+                        room = room,
+                        onClick = { onOpenChatRoom(room.chatId) }
+                    )
+                }
             }
         }
     }

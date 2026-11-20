@@ -1,0 +1,355 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account and preferences record isolated to the signed-in owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "gotraOrLineage": { "type": "string" },
+        "age": { "type": "integer" },
+        "education": { "type": "string" },
+        "areaType": { "type": "string" },
+        "state": { "type": "string" },
+        "district": { "type": "string" },
+        "tehsilOrCity": { "type": "string" },
+        "villageOrWard": { "type": "string" },
+        "workType": { "type": "string" },
+        "designation": { "type": "string" },
+        "workLocation": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "bloodGroup": { "type": "string" },
+        "isActiveBloodDonor": { "type": "boolean" },
+        "allowBloodCall": { "type": "boolean" },
+        "allowDirectCall": { "type": "boolean" },
+        "allowWhatsApp": { "type": "boolean" },
+        "referralCode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "createdAt", "updatedAt"]
+    },
+    "MemberDirectoryEntry": {
+      "title": "MemberDirectoryEntry",
+      "description": "Public community directory card without private email or unconsented phone numbers.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "fullName": { "type": "string" },
+        "gotraOrLineage": { "type": "string" },
+        "age": { "type": "integer" },
+        "education": { "type": "string" },
+        "areaType": { "type": "string" },
+        "state": { "type": "string" },
+        "district": { "type": "string" },
+        "tehsilOrCity": { "type": "string" },
+        "villageOrWard": { "type": "string" },
+        "workType": { "type": "string" },
+        "designation": { "type": "string" },
+        "workLocation": { "type": "string" },
+        "allowDirectCall": { "type": "boolean" },
+        "allowWhatsApp": { "type": "boolean" },
+        "publicPhoneIfAllowed": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "isVerifiedMember": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "fullName", "createdAt", "updatedAt"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Community feed and gallery post with optional Firebase Storage media URL.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorLocation": { "type": "string" },
+        "authorDesignation": { "type": "string" },
+        "categoryTag": { "type": "string" },
+        "bannerTitleHindi": { "type": "string" },
+        "bannerSubtitleHindi": { "type": "string" },
+        "captionHindi": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "viewsCount": { "type": "integer" },
+        "likedByUids": { "type": "array" },
+        "comments": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "authorName", "captionHindi", "createdAt", "updatedAt"]
+    },
+    "SocialReel": {
+      "title": "SocialReel",
+      "description": "Short community video or visual reel entry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorLocation": { "type": "string" },
+        "reelTitleHindi": { "type": "string" },
+        "captionHindi": { "type": "string" },
+        "audioTrackName": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "viewsCount": { "type": "integer" },
+        "likedByUids": { "type": "array" },
+        "comments": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "authorName", "reelTitleHindi", "createdAt", "updatedAt"]
+    },
+    "SocialStory": {
+      "title": "SocialStory",
+      "description": "24-hour community story update.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorLocation": { "type": "string" },
+        "titleHindi": { "type": "string" },
+        "subtitleHindi": { "type": "string" },
+        "badgeText": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "viewsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "authorName", "titleHindi", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Admin-managed live news and dynamic notice banners.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "badgeTypeHindi": { "type": "string" },
+        "headlineHindi": { "type": "string" },
+        "messageHindi": { "type": "string" },
+        "themeStyleId": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "isPinnedTop": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "headlineHindi", "messageHindi", "createdAt", "updatedAt"]
+    },
+    "CommunityEvent": {
+      "title": "CommunityEvent",
+      "description": "Community calendar event with RSVP tracking.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "titleHindi": { "type": "string" },
+        "categoryBadge": { "type": "string" },
+        "dateHindi": { "type": "string" },
+        "timeLabel": { "type": "string" },
+        "venueLocation": { "type": "string" },
+        "organizerCommittee": { "type": "string" },
+        "descriptionHindi": { "type": "string" },
+        "rsvpCount": { "type": "integer" },
+        "rsvpUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "titleHindi", "dateHindi", "venueLocation", "createdAt", "updatedAt"]
+    },
+    "CondolenceNotice": {
+      "title": "CondolenceNotice",
+      "description": "Community condolence and pagdi/uthavana notice.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "deceasedFullName": { "type": "string" },
+        "ageYears": { "type": "integer" },
+        "gotra": { "type": "string" },
+        "villageOrWard": { "type": "string" },
+        "district": { "type": "string" },
+        "state": { "type": "string" },
+        "demiseDateHindi": { "type": "string" },
+        "uthavanaOrPagdiDateHindi": { "type": "string" },
+        "prayerVenueHindi": { "type": "string" },
+        "bereavedFamilyText": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "shraddhanjaliCount": { "type": "integer" },
+        "shraddhanjaliUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "deceasedFullName", "district", "createdAt", "updatedAt"]
+    },
+    "CommunityRecord": {
+      "title": "CommunityRecord",
+      "description": "Structured community utility entity (matrimony, job, business, blood donor, blood SOS, poll, donation cause, dharmashala, mentor, guidance, legal advisor).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "visibility": { "type": "string" },
+        "title": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "visibility", "createdAt", "updatedAt"]
+    },
+    "UserScopedTransaction": {
+      "title": "UserScopedTransaction",
+      "description": "User-owned donation receipt or dharmashala booking isolated to the user and admins.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "refId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "refId", "createdAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "1-on-1 direct message or community regional chat room.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "isGroup": { "type": "boolean" },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "type", "title", "isGroup", "participantUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile and preferences for each authenticated member."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberDirectoryEntry" },
+      "description": "Public directory profiles searchable by region and profession."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/SocialPost" },
+      "description": "Live community social feed and photo gallery posts."
+    },
+    "/reels/{reelId}": {
+      "schema": { "$ref": "#/entities/SocialReel" },
+      "description": "Live vertical short video/visual reels."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/SocialStory" },
+      "description": "Live 24-hour community stories."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Live community news and dynamic notice banners."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CommunityEvent" },
+      "description": "Live community calendar events."
+    },
+    "/condolences/{noticeId}": {
+      "schema": { "$ref": "#/entities/CondolenceNotice" },
+      "description": "Live condolence and pagdi/uthavana notices."
+    },
+    "/matrimony/{profileId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live matrimony profiles."
+    },
+    "/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live community job postings."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live community business directory listings."
+    },
+    "/blood_donors/{donorId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live registered blood donors."
+    },
+    "/blood_sos/{sosId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live urgent blood SOS requests."
+    },
+    "/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live community panchayat polls."
+    },
+    "/donations/{causeId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live trust donation causes."
+    },
+    "/donation_receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/UserScopedTransaction" },
+      "description": "User-scoped donation e-receipts."
+    },
+    "/dharmashalas/{facilityId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live dharmashala and student hostel listings."
+    },
+    "/dharmashala_bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/UserScopedTransaction" },
+      "description": "User-scoped dharmashala and hostel bookings."
+    },
+    "/mentors/{mentorId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live education and career mentors."
+    },
+    "/guidance/{resourceId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live exam and career guidance notes."
+    },
+    "/legal_advisors/{advisorId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Live legal and administrative advisors."
+    },
+    "/chat_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "Live 1-on-1 and regional group chat rooms."
+    },
+    "/chat_rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "Messages inside each chat room."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Authoritative admin role records."
+    },
+    "/admin_config/{configId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Admin-managed app configuration (maintenance, popup banner, trust bank, version control, filters)."
+    },
+    "/sub_admins/{coordId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "State and district coordinator delegations."
+    },
+    "/moderation_queue/{itemId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "UGC abuse reports and moderation queue."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Trust expense ledger records."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Immutable admin security audit trail."
+    },
+    "/broadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Admin community broadcast history."
+    }
+  }
+}

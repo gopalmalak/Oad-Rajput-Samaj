@@ -1,0 +1,568 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // DEFAULT DENY CATCH-ALL (Zero-Trust Baseline)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // CORE SECURITY HELPER FUNCTIONS
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.-]+$');
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        ('email' in request.auth.token && request.auth.token.email == 'GopalMalak71@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isPublicVisibility(data) {
+      return data.visibility == 'PUBLIC';
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION HELPERS
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isNonEmptyString(data.fullName, 120)
+        && isOptionalString(data, 'email', 160)
+        && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'gotraOrLineage', 100)
+        && isOptionalString(data, 'education', 160)
+        && isOptionalString(data, 'state', 100)
+        && isOptionalString(data, 'district', 100)
+        && isOptionalString(data, 'tehsilOrCity', 100)
+        && isOptionalString(data, 'villageOrWard', 120)
+        && isOptionalString(data, 'designation', 160)
+        && isOptionalString(data, 'workLocation', 160)
+        && isOptionalString(data, 'photoUrl', 1000)
+        && isOptionalString(data, 'bloodGroup', 16)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt)
+        && !('adminRole' in data)
+        && !('isAdmin' in data);
+    }
+
+    function isValidMemberEntry(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'fullName', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isNonEmptyString(data.fullName, 120)
+        && isOptionalString(data, 'gotraOrLineage', 100)
+        && isOptionalString(data, 'education', 160)
+        && isOptionalString(data, 'state', 100)
+        && isOptionalString(data, 'district', 100)
+        && isOptionalString(data, 'tehsilOrCity', 100)
+        && isOptionalString(data, 'villageOrWard', 120)
+        && isOptionalString(data, 'designation', 160)
+        && isOptionalString(data, 'workLocation', 160)
+        && isOptionalString(data, 'publicPhoneIfAllowed', 32)
+        && isOptionalString(data, 'photoUrl', 1000)
+        && !('email' in data)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'authorName', 'captionHindi', 'likesCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isNonEmptyString(data.authorName, 120)
+        && isNonEmptyString(data.captionHindi, 3000)
+        && isOptionalString(data, 'bannerTitleHindi', 200)
+        && isOptionalString(data, 'bannerSubtitleHindi', 300)
+        && isOptionalString(data, 'mediaUrl', 1000)
+        && data.likesCount is int && data.likesCount >= 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidReel(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'authorName', 'reelTitleHindi', 'likesCount', 'viewsCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isNonEmptyString(data.authorName, 120)
+        && isNonEmptyString(data.reelTitleHindi, 200)
+        && isOptionalString(data, 'captionHindi', 2000)
+        && isOptionalString(data, 'mediaUrl', 1000)
+        && data.likesCount is int && data.likesCount >= 0
+        && data.viewsCount is int && data.viewsCount >= 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStory(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'authorName', 'titleHindi', 'viewsCount', 'createdAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isNonEmptyString(data.authorName, 120)
+        && isNonEmptyString(data.titleHindi, 200)
+        && isOptionalString(data, 'subtitleHindi', 500)
+        && isOptionalString(data, 'mediaUrl', 1000)
+        && data.viewsCount is int && data.viewsCount >= 0
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'headlineHindi', 'messageHindi', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isNonEmptyString(data.headlineHindi, 240)
+        && isNonEmptyString(data.messageHindi, 2500)
+        && data.isActive is bool
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'titleHindi', 'dateHindi', 'venueLocation', 'rsvpCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isNonEmptyString(data.titleHindi, 240)
+        && isNonEmptyString(data.dateHindi, 120)
+        && isNonEmptyString(data.venueLocation, 300)
+        && data.rsvpCount is int && data.rsvpCount >= 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCondolence(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'deceasedFullName', 'district', 'shraddhanjaliCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isNonEmptyString(data.deceasedFullName, 160)
+        && isNonEmptyString(data.district, 120)
+        && data.shraddhanjaliCount is int && data.shraddhanjaliCount >= 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCommunityListing(data) {
+      return data.keys().hasAll(['ownerUid', 'visibility', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isPublicVisibility(data)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserScopedTransaction(data) {
+      return data.keys().hasAll(['userId', 'refId', 'createdAt'])
+        && isValidId(data.userId)
+        && isNonEmptyString(data.refId, 120)
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidChatRoom(data) {
+      return data.keys().hasAll(['chatId', 'type', 'title', 'isGroup', 'participantUids', 'createdAt', 'updatedAt'])
+        && isValidId(data.chatId)
+        && isNonEmptyString(data.title, 180)
+        && data.isGroup is bool
+        && data.participantUids is list
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'createdAt'])
+        && isValidId(data.senderId)
+        && isNonEmptyString(data.senderName, 120)
+        && isNonEmptyString(data.text, 2000)
+        && isValidTimestamp(data.createdAt);
+    }
+
+    // =========================================================================
+    // 1. PRIVATE USER PROFILES (/users/{userId}) - Strict PII Isolation
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // =========================================================================
+    // 2. PUBLIC MEMBER DIRECTORY (/members/{memberId})
+    // =========================================================================
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(memberId)
+        && isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && memberId == request.auth.uid
+        && isValidMemberEntry(incoming());
+      allow update: if isValidId(memberId)
+        && isSignedIn()
+        && (isOwner(existing().ownerUid) || isAdmin())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && isValidMemberEntry(incoming());
+      allow delete: if isValidId(memberId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    // =========================================================================
+    // 3. SOCIAL FEED, GALLERY, REELS & STORIES
+    // =========================================================================
+    match /posts/{postId} {
+      allow get: if isValidId(postId) && isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(postId)
+        && isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && isValidPost(incoming());
+      allow update: if isValidId(postId) && isSignedIn() && (
+        (
+          (isOwner(existing().ownerUid) || isAdmin())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && isValidPost(incoming())
+        ) || (
+          isPublicVisibility(existing())
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'likedByUids', 'comments', 'sharesCount', 'viewsCount', 'updatedAt'])
+          && incoming().likesCount is int && incoming().likesCount >= 0
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
+      allow delete: if isValidId(postId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /reels/{reelId} {
+      allow get: if isValidId(reelId) && isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(reelId)
+        && isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && isValidReel(incoming());
+      allow update: if isValidId(reelId) && isSignedIn() && (
+        (
+          (isOwner(existing().ownerUid) || isAdmin())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && isValidReel(incoming())
+        ) || (
+          isPublicVisibility(existing())
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'likedByUids', 'comments', 'viewsCount', 'updatedAt'])
+          && incoming().likesCount is int && incoming().likesCount >= 0
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
+      allow delete: if isValidId(reelId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /stories/{storyId} {
+      allow get: if isValidId(storyId) && isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(storyId)
+        && isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && isValidStory(incoming());
+      allow update: if isValidId(storyId) && isSignedIn() && (
+        isOwner(existing().ownerUid) || isAdmin() || (
+          isPublicVisibility(existing())
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount'])
+          && incoming().viewsCount is int && incoming().viewsCount >= existing().viewsCount
+        )
+      );
+      allow delete: if isValidId(storyId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    // =========================================================================
+    // 4. NEWS / ANNOUNCEMENTS, EVENTS & CONDOLENCES
+    // =========================================================================
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create: if isValidId(announcementId) && isAdmin() && incoming().ownerUid == request.auth.uid && isValidAnnouncement(incoming());
+      allow update: if isValidId(announcementId) && isAdmin() && incoming().createdAt == existing().createdAt && isValidAnnouncement(incoming());
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(eventId)
+        && isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && isValidEvent(incoming());
+      allow update: if isValidId(eventId) && isSignedIn() && (
+        (
+          (isOwner(existing().ownerUid) || isAdmin())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && isValidEvent(incoming())
+        ) || (
+          isPublicVisibility(existing())
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rsvpCount', 'rsvpUids', 'updatedAt'])
+          && incoming().rsvpCount is int && incoming().rsvpCount >= 0
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
+      allow delete: if isValidId(eventId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /condolences/{noticeId} {
+      allow get: if isValidId(noticeId) && isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(noticeId)
+        && isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && isValidCondolence(incoming());
+      allow update: if isValidId(noticeId) && isSignedIn() && (
+        (
+          (isOwner(existing().ownerUid) || isAdmin())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && isValidCondolence(incoming())
+        ) || (
+          isPublicVisibility(existing())
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shraddhanjaliCount', 'shraddhanjaliUids', 'updatedAt'])
+          && incoming().shraddhanjaliCount is int && incoming().shraddhanjaliCount >= 0
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
+      allow delete: if isValidId(noticeId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    // =========================================================================
+    // 5. COMMUNITY UTILITY & ENTERPRISE COLLECTIONS
+    // =========================================================================
+    match /matrimony/{profileId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(profileId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(profileId) && isSignedIn() && (isOwner(existing().ownerUid) || isAdmin())
+        && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming());
+      allow delete: if isValidId(profileId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /jobs/{jobId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(jobId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(jobId) && isSignedIn() && (
+        ((isOwner(existing().ownerUid) || isAdmin()) && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming())) ||
+        (isPublicVisibility(existing()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['applicantUids', 'updatedAt']) && isValidTimestamp(incoming().updatedAt))
+      );
+      allow delete: if isValidId(jobId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /businesses/{businessId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(businessId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(businessId) && isSignedIn() && (isOwner(existing().ownerUid) || isAdmin())
+        && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming());
+      allow delete: if isValidId(businessId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /blood_donors/{donorId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(donorId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(donorId) && isSignedIn() && (isOwner(existing().ownerUid) || isAdmin())
+        && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming());
+      allow delete: if isValidId(donorId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /blood_sos/{sosId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isOwner(existing().ownerUid) || isAdmin());
+      allow create: if isValidId(sosId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(sosId) && isSignedIn() && (isOwner(existing().ownerUid) || isAdmin())
+        && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming());
+      allow delete: if isValidId(sosId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /polls/{pollId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create: if isValidId(pollId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(pollId) && isSignedIn() && (
+        ((isOwner(existing().ownerUid) || isAdmin()) && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming())) ||
+        (isPublicVisibility(existing()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['options', 'votedUserIds', 'updatedAt']) && isValidTimestamp(incoming().updatedAt))
+      );
+      allow delete: if isValidId(pollId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /donations/{causeId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create: if isValidId(causeId) && isAdmin() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(causeId) && isSignedIn() && (
+        (isAdmin() && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming())) ||
+        (isPublicVisibility(existing()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['raisedAmountInr', 'donorsCount', 'updatedAt']) && incoming().raisedAmountInr >= existing().raisedAmountInr && incoming().donorsCount >= existing().donorsCount && isValidTimestamp(incoming().updatedAt))
+      );
+      allow delete: if isValidId(causeId) && isAdmin();
+    }
+
+    match /donation_receipts/{receiptId} {
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(receiptId) && isSignedIn() && incoming().userId == request.auth.uid && isValidUserScopedTransaction(incoming());
+      allow update: if isValidId(receiptId) && isAdmin();
+      allow delete: if isValidId(receiptId) && isAdmin();
+    }
+
+    match /dharmashalas/{facilityId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create: if isValidId(facilityId) && isAdmin() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(facilityId) && isSignedIn() && (
+        (isAdmin() && incoming().createdAt == existing().createdAt && isValidCommunityListing(incoming())) ||
+        (isPublicVisibility(existing()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['availableRoomsOrBeds', 'updatedAt']) && incoming().availableRoomsOrBeds is int && incoming().availableRoomsOrBeds >= 0 && isValidTimestamp(incoming().updatedAt))
+      );
+      allow delete: if isValidId(facilityId) && isAdmin();
+    }
+
+    match /dharmashala_bookings/{bookingId} {
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(bookingId) && isSignedIn() && incoming().userId == request.auth.uid && isValidUserScopedTransaction(incoming());
+      allow update: if isValidId(bookingId) && (existing().userId == request.auth.uid || isAdmin()) && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(bookingId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /mentors/{mentorId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create: if isValidId(mentorId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(mentorId) && (isOwner(existing().ownerUid) || isAdmin()) && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(mentorId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /guidance/{resourceId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create: if isValidId(resourceId) && isSignedIn() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(resourceId) && (isOwner(existing().ownerUid) || isAdmin()) && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(resourceId) && (isOwner(existing().ownerUid) || isAdmin());
+    }
+
+    match /legal_advisors/{advisorId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create: if isValidId(advisorId) && isAdmin() && incoming().ownerUid == request.auth.uid && isValidCommunityListing(incoming());
+      allow update: if isValidId(advisorId) && isAdmin() && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(advisorId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 6. SECURE CHAT ROOMS & MESSAGES
+    // =========================================================================
+    match /chat_rooms/{roomId} {
+      allow get, list: if isSignedIn() && (
+        existing().isGroup == true ||
+        request.auth.uid in existing().participantUids ||
+        isAdmin()
+      );
+      allow create: if isValidId(roomId)
+        && isSignedIn()
+        && request.auth.uid in incoming().participantUids
+        && isValidChatRoom(incoming());
+      allow update: if isValidId(roomId)
+        && isSignedIn()
+        && (existing().isGroup == true || request.auth.uid in existing().participantUids || isAdmin())
+        && incoming().chatId == existing().chatId
+        && incoming().createdAt == existing().createdAt
+        && isValidChatRoom(incoming());
+      allow delete: if isValidId(roomId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && (
+          get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.isGroup == true ||
+          request.auth.uid in get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.participantUids ||
+          isAdmin()
+        );
+        allow create: if isValidId(messageId)
+          && isSignedIn()
+          && incoming().senderId == request.auth.uid
+          && (
+            get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.isGroup == true ||
+            request.auth.uid in get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.participantUids ||
+            isAdmin()
+          )
+          && isValidChatMessage(incoming());
+        allow update, delete: if isValidId(messageId) && (isOwner(existing().senderId) || isAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 7. ADMIN CONFIGURATION & ENTERPRISE COLLECTIONS
+    // =========================================================================
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    match /admin_config/{configId} {
+      allow get: if isValidId(configId) && isSignedIn() && (
+        configId in ['maintenance', 'version_control', 'popup_banner', 'trust_bank', 'toxic_filter', 'kundali_config'] ||
+        isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /sub_admins/{coordId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(coordId) && isAdmin();
+    }
+
+    match /moderation_queue/{itemId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(itemId)
+        && isSignedIn()
+        && incoming().reporterUid == request.auth.uid
+        && isValidTimestamp(incoming().createdAt);
+      allow update, delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /expenses/{expenseId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create, update, delete: if isValidId(expenseId) && isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+
+    match /broadcasts/{broadcastId} {
+      allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
+      allow create, update, delete: if isValidId(broadcastId) && isAdmin();
+    }
+  }
+}

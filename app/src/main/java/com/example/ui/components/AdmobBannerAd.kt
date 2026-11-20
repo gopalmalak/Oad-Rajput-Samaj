@@ -1,16 +1,13 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
+import android.content.Context
+import android.util.Log
+import android.view.ViewGroup
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -19,54 +16,229 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.example.ui.theme.HeritageGold
-import com.example.ui.theme.SoftGoldCream
-import com.example.ui.theme.TextDarkBrown
-import com.example.ui.theme.TextMutedBrown
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.theme.CardPureWhite
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
+import com.google.android.gms.ads.MobileAds
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Google AdMob Centralized Configuration.
- * Conforms to Google Play Ads Policy:
- * - Test mode enabled by default to prevent policy strikes during QA/review.
- * - Centralized production Ad Unit ID constant.
+ * Production Google AdMob Configuration & Crash-Safe Initialization Controller
+ * for Oad Rajput Samaj.
  */
 object AdMobConfig {
-    // Flag to ensure test ads are served safely during development & pre-release testing
-    const val IS_TEST_MODE: Boolean = true
-
-    // Official Google Test IDs (Safe for testing and Google review teams)
-    const val TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713"
-    const val TEST_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
-
-    // Set production AdMob Banner Unit ID when publishing to production
-    const val PRODUCTION_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
-
-    var customProductionBannerAdUnitId: String? = null
+    const val IS_TEST_MODE: Boolean = false
+    const val APP_ID: String = "ca-app-pub-4698236314295289~8792021865"
+    const val BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/3477657995"
+    const val PRODUCTION_BANNER_AD_UNIT_ID: String = BANNER_AD_UNIT_ID
 
     val activeBannerAdUnitId: String
-        get() = if (IS_TEST_MODE) {
-            TEST_BANNER_AD_UNIT_ID
-        } else {
-            customProductionBannerAdUnitId ?: PRODUCTION_BANNER_AD_UNIT_ID
+        get() = BANNER_AD_UNIT_ID
+
+    private val initStarted = AtomicBoolean(false)
+    private val _isSdkInitialized = MutableStateFlow(false)
+    val isSdkInitialized: StateFlow<Boolean> = _isSdkInitialized.asStateFlow()
+
+    /**
+     * Pre-creates Chromium WebView HTTP/Code Cache directories with explicit owner
+     * read/write/execute permissions before MobileAds boots WebView, preventing
+     * `Simple Cache Backend: cache directory inaccessible right after creation` errors.
+     */
+    fun prepareWebViewCacheDirectories(context: Context) {
+        try {
+            val cacheRoot = context.applicationContext.cacheDir ?: return
+            val requiredRelativePaths = listOf(
+                "WebView",
+                "WebView/Default",
+                "WebView/Default/HTTP Cache",
+                "WebView/Default/HTTP Cache/Cache_Data",
+                "WebView/Default/HTTP Cache/Code Cache",
+                "WebView/Default/HTTP Cache/Code Cache/js",
+                "WebView/Default/HTTP Cache/Code Cache/wasm"
+            )
+            ensureDirectoryAccessible(cacheRoot)
+            for (relPath in requiredRelativePaths) {
+                ensureDirectoryAccessible(File(cacheRoot, relPath))
+            }
+        } catch (t: Throwable) {
+            Log.w("AdMobConfig", "WebView cache directory prep warning: ${t.message}")
         }
+    }
+
+    private fun ensureDirectoryAccessible(dir: File) {
+        try {
+            if (!dir.exists()) {
+                dir.mkdirs()
+            }
+            if (dir.exists() && dir.isDirectory) {
+                dir.setReadable(true, true)
+                dir.setWritable(true, true)
+                dir.setExecutable(true, true)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Serialized, one-time MobileAds initialization that prepares WebView cache dirs first
+     * and notifies [isSdkInitialized] once ready so [BannerAdView] never races with SDK init.
+     */
+    fun initializeSdkSafely(context: Context) {
+        if (!initStarted.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        prepareWebViewCacheDirectories(appContext)
+        try {
+            MobileAds.initialize(appContext) { status ->
+                Log.d("AdMobConfig", "MobileAds initialized: $status")
+                _isSdkInitialized.value = true
+            }
+        } catch (t: Throwable) {
+            Log.w("AdMobConfig", "MobileAds init warning: ${t.message}")
+            initStarted.set(false)
+        }
+    }
 }
 
 /**
- * Reusable Jetpack Compose Google AdMob Banner Ad component.
- * Integrates [AndroidView] with [AdView] and applies standard Material 3
- * Rajput aesthetic borders with official Play Store ad compliance labeling.
- * Features safe margins (12.dp top/bottom) to prevent accidental clicks.
+ * Clean, crash-safe Google AdMob Banner composable using [AndroidView] and [AdView] ([AdSize.BANNER]).
+ * Waits for [AdMobConfig.isSdkInitialized] to prevent concurrent WebView cache race conditions,
+ * handles lifecycle pause/resume/destroy safely, and collapses cleanly without crashing when ad
+ * load fails, returns no-fill, or runs in preview/inspection mode.
+ */
+@Composable
+fun BannerAdView(
+    modifier: Modifier = Modifier,
+    adUnitId: String = AdMobConfig.BANNER_AD_UNIT_ID,
+    adSize: AdSize = AdSize.BANNER
+) {
+    if (LocalInspectionMode.current || adUnitId.isBlank()) {
+        return
+    }
+
+    val isSdkReady by AdMobConfig.isSdkInitialized.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        try {
+            AdMobConfig.initializeSdkSafely(context)
+        } catch (t: Throwable) {
+            Log.w("BannerAdView", "Failed to trigger AdMob init: ${t.message}")
+        }
+    }
+
+    if (!isSdkReady) {
+        return
+    }
+
+    var hasFailedToLoad by remember(adUnitId) { mutableStateOf(false) }
+    var isAdLoaded by remember(adUnitId) { mutableStateOf(false) }
+    var adViewRef by remember { mutableStateOf<AdView?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, adUnitId) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> runCatching { adViewRef?.resume() }
+                Lifecycle.Event.ON_PAUSE -> runCatching { adViewRef?.pause() }
+                Lifecycle.Event.ON_DESTROY -> runCatching {
+                    adViewRef?.adListener = object : AdListener() {}
+                    adViewRef?.destroy()
+                    adViewRef = null
+                }
+                else -> Unit
+            }
+        }
+        runCatching { lifecycleOwner.lifecycle.addObserver(observer) }
+        onDispose {
+            runCatching { lifecycleOwner.lifecycle.removeObserver(observer) }
+            runCatching {
+                adViewRef?.adListener = object : AdListener() {}
+                adViewRef?.destroy()
+                adViewRef = null
+            }
+        }
+    }
+
+    if (hasFailedToLoad && !isAdLoaded) {
+        return
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (isAdLoaded) Modifier.wrapContentHeight() else Modifier.height(50.dp)
+            )
+            .background(CardPureWhite)
+            .testTag("admob_banner_container"),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admob_ad_view"),
+            factory = { ctx ->
+                try {
+                    AdMobConfig.prepareWebViewCacheDirectories(ctx)
+                    AdView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                        setAdSize(adSize)
+                        this.adUnitId = adUnitId
+                        this.adListener = object : AdListener() {
+                            override fun onAdLoaded() {
+                                super.onAdLoaded()
+                                isAdLoaded = true
+                                hasFailedToLoad = false
+                            }
+
+                            override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                                super.onAdFailedToLoad(loadAdError)
+                                isAdLoaded = false
+                                hasFailedToLoad = true
+                                Log.w(
+                                    "BannerAdView",
+                                    "AdMob banner failed to load (code=${loadAdError.code}): ${loadAdError.message}"
+                                )
+                            }
+                        }
+                        try {
+                            loadAd(AdRequest.Builder().build())
+                        } catch (t: Throwable) {
+                            hasFailedToLoad = true
+                            Log.w("BannerAdView", "AdMob loadAd exception: ${t.message}")
+                        }
+                        adViewRef = this
+                    }
+                } catch (t: Throwable) {
+                    hasFailedToLoad = true
+                    Log.w("BannerAdView", "AdView creation failed: ${t.message}")
+                    android.view.View(ctx)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Compatibility wrapper delegating directly to [BannerAdView].
  */
 @Composable
 fun AdmobBannerAd(
@@ -74,125 +246,15 @@ fun AdmobBannerAd(
     adUnitId: String = AdMobConfig.activeBannerAdUnitId,
     adSize: AdSize = AdSize.BANNER
 ) {
-    val context = LocalContext.current
-    var isAdLoaded by remember { mutableStateOf(false) }
-    var adLoadError by remember { mutableStateOf<String?>(null) }
-    var currentAdView by remember { mutableStateOf<AdView?>(null) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            try {
-                currentAdView?.destroy()
-            } catch (e: Exception) {
-                // Ignore disposal errors
-            }
-        }
-    }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .testTag("admob_banner_container"),
-        shape = RoundedCornerShape(12.dp),
-        color = SoftGoldCream.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            // Google Play policy compliant ad indicator (clear label to avoid accidental clicks)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "विज्ञापन (Advertisement) • प्रायोजित",
-                    color = TextMutedBrown,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp
-                )
-                Text(
-                    text = if (isAdLoaded) "Ad" else "ओड समाज प्रायोजक",
-                    color = TextMutedBrown,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                AndroidView(
-                    modifier = Modifier.testTag("admob_ad_view"),
-                    factory = { ctx ->
-                        AdView(ctx).apply {
-                            setAdSize(adSize)
-                            this.adUnitId = adUnitId
-                            this.adListener = object : AdListener() {
-                                override fun onAdLoaded() {
-                                    super.onAdLoaded()
-                                    isAdLoaded = true
-                                    adLoadError = null
-                                }
-
-                                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
-                                    super.onAdFailedToLoad(loadAdError)
-                                    isAdLoaded = false
-                                    adLoadError = loadAdError.message
-                                    android.util.Log.w("AdmobBannerAd", "Ad load warning: ${loadAdError.message} (Code: ${loadAdError.code})")
-                                }
-                            }
-                            try {
-                                val adRequest = AdRequest.Builder().build()
-                                loadAd(adRequest)
-                            } catch (e: Exception) {
-                                android.util.Log.w("AdmobBannerAd", "Ad request error: ${e.message}")
-                            }
-                            currentAdView = this
-                        }
-                    }
-                )
-
-                // Fallback banner for offline/emulator environments when ad cannot be served
-                if (adLoadError != null && !isAdLoaded) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "🚩 ओड क्षत्रिय समाज व्यापार एवं सेवा मंडल 🚩",
-                            color = TextDarkBrown,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "समाज बंधुओं के व्यापार व प्रतिष्ठान को बढ़ावा दें",
-                            color = TextMutedBrown,
-                            fontSize = 10.sp
-                        )
-                    }
-                }
-            }
-        }
-    }
+    BannerAdView(
+        modifier = modifier,
+        adUnitId = adUnitId,
+        adSize = adSize
+    )
 }
 
 /**
- * Convenience alias for [AdmobBannerAd].
+ * Compatibility alias delegating directly to [BannerAdView].
  */
 @Composable
 fun AdMobBannerView(
@@ -200,7 +262,7 @@ fun AdMobBannerView(
     adUnitId: String = AdMobConfig.activeBannerAdUnitId,
     adSize: AdSize = AdSize.BANNER
 ) {
-    AdmobBannerAd(
+    BannerAdView(
         modifier = modifier,
         adUnitId = adUnitId,
         adSize = adSize

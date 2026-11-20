@@ -76,6 +76,7 @@ import com.example.model.TrustBankAccountConfig
 import com.example.model.UgcModerationQueueItem
 import com.example.model.WorkType
 import com.example.model.YugaHistoryRecord
+import com.example.data.FirebaseSamajRepository
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseTooManyRequestsException
@@ -84,12 +85,17 @@ import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.firestore
 import java.util.concurrent.TimeUnit
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class MainTab(val hindiTitle: String, val englishSub: String) {
     HOME_HISTORY("गृह • सोशल फ़ीड व सेवा केंद्र", "Social Feed, Services & History"),
@@ -101,7 +107,7 @@ enum class MainTab(val hindiTitle: String, val englishSub: String) {
 
 data class SamajUiState(
     val isShowingLoginScreen: Boolean = false,
-    val loginPhoneInput: String = "9829011210",
+    val loginPhoneInput: String = "",
     val loginOtpInput: String = "",
     val isOtpStep: Boolean = false,
     val loginError: String? = null,
@@ -119,48 +125,101 @@ data class SamajUiState(
     val isAuthenticatingAdminEmail: Boolean = false,
     val adminEmailAuthError: String? = null,
 
+    // Live Firestore Loading & Error States
+    val isLoadingFeed: Boolean = true,
+    val isLoadingDirectory: Boolean = true,
+    val isLoadingEvents: Boolean = true,
+    val isLoadingProfile: Boolean = true,
+    val isLoadingAdmin: Boolean = false,
+    val firestoreErrorMessage: String? = null,
+
     // ========================================================================
     // SUPER ADMIN PANEL & CONTENT MANAGEMENT CONSOLE STATE
     // ========================================================================
     val isAdminLoggedIn: Boolean = false,
     val isShowingAdminDashboard: Boolean = false,
     val adminRole: AdminRole = AdminRole.NONE,
-    val adminState: String = "राजस्थान (Rajasthan)",
-    val adminDistrict: String = "जयपुर (Jaipur)",
-    val selectedAdminTab: Int = 0, // 0: 6 एंटरप्राइज कंट्रोल सिस्टम्स, 1: दान व ट्रस्ट खाता, 2: वैवाहिक व कुंडली मिलान, 3: ऑल-कंटेंट मॉडरेटर, 4: इन-ऐप प्रॉम्प्ट कंसोल व प्रिव्यू
-    val selectedEnterpriseSectionFilter: Int = 0, // 0: सभी 6 सिस्टम्स, 1..6: Individual System
-    val subAdminCoordinators: List<SubAdminCoordinatorRecord> = AdminEnterpriseSampleRepository.initialSubAdminCoordinators,
-    val ugcModerationQueue: List<UgcModerationQueueItem> = AdminEnterpriseSampleRepository.initialUgcModerationQueue,
-    val broadcastHistory: List<CommunityBroadcastRecord> = AdminEnterpriseSampleRepository.initialBroadcastHistory,
+    val adminState: String = "",
+    val adminDistrict: String = "",
+    val selectedAdminTab: Int = 0,
+    val selectedEnterpriseSectionFilter: Int = 0,
+    val subAdminCoordinators: List<SubAdminCoordinatorRecord> = emptyList(),
+    val ugcModerationQueue: List<UgcModerationQueueItem> = emptyList(),
+    val broadcastHistory: List<CommunityBroadcastRecord> = emptyList(),
     val exportedReportsLog: List<AdminDataExportReport> = emptyList(),
     val activeExportPreviewReport: AdminDataExportReport? = null,
-    val homeDynamicBanners: List<HomeDynamicNoticeBanner> = AdminEnterpriseSampleRepository.initialHomeDynamicBanners,
-    val trustBankConfig: TrustBankAccountConfig = TrustBankAccountConfig(),
+    val homeDynamicBanners: List<HomeDynamicNoticeBanner> = emptyList(),
+    val trustBankConfig: TrustBankAccountConfig = TrustBankAccountConfig(
+        trustNameHindi = "",
+        bankName = "",
+        accountHolderName = "",
+        accountNumber = "",
+        ifscCode = "",
+        officialUpiId = "",
+        qrCodeTitleLabel = ""
+    ),
     val invalidatedReceiptNumbers: Set<String> = emptySet(),
-    val kundaliMilanConfig: KundaliMilanConfig = KundaliMilanConfig(),
+    val kundaliMilanConfig: KundaliMilanConfig = KundaliMilanConfig(approvedProfileIds = emptySet()),
     val blockedMemberIds: Set<String> = emptySet(),
     val blockedAuthorNames: Set<String> = emptySet(),
     val ugcAbuseReports: List<String> = emptyList(),
-    val adminPromptPreview: AdminPromptPreviewConfig = AdminPromptPreviewConfig(),
+    val adminPromptPreview: AdminPromptPreviewConfig = AdminPromptPreviewConfig(
+        showDynamicAnnouncementOnHome = false,
+        appliedHistoryLogs = emptyList()
+    ),
     val customHistoryChapters: List<HistoryChapter> = SamajSampleRepository.maaJasmaChapters,
     val customLineageKings: List<SuryavanshKingNode> = SuryavanshLineageRepository.all103Generations,
 
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
-    val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(),
-    val simulatedClientVersionCode: Int = 101,
-    val communityExpenses: List<CommunityExpenseRecord> = AdminEnterpriseSampleRepository.initialCommunityExpenses,
-    val auditLogs: List<AdminAuditLogEntry> = AdminEnterpriseSampleRepository.initialAuditLogs,
-    val toxicWordFilterConfig: ToxicWordFilterConfig = ToxicWordFilterConfig(),
-    val stateDemographics: List<StateDemographicMetric> = AdminEnterpriseSampleRepository.initialStateDemographics,
+    val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
+        currentClientVersionCode = 3,
+        minimumSupportedVersionCode = 1,
+        latestPlayStoreVersionName = "1.0.2",
+        isForceUpdateActive = false
+    ),
+    val simulatedClientVersionCode: Int = 3,
+    val communityExpenses: List<CommunityExpenseRecord> = emptyList(),
+    val auditLogs: List<AdminAuditLogEntry> = emptyList(),
+    val toxicWordFilterConfig: ToxicWordFilterConfig = ToxicWordFilterConfig(totalFilteredAttempts = 0),
+    val stateDemographics: List<StateDemographicMetric> = emptyList(),
 
-    // App-Open Announcement Popup Banner State
-    val popupBannerConfig: AppOpenPopupBannerConfig = AppOpenPopupBannerConfig(),
+    // App-Open Announcement Popup Banner State (Disabled until live admin config enables it)
+    val popupBannerConfig: AppOpenPopupBannerConfig = AppOpenPopupBannerConfig(
+        isEnabled = false,
+        imageUrl = "",
+        titleHindi = "",
+        descriptionHindi = "",
+        actionButtonTextHindi = "",
+        destinationUrl = "",
+        actionUrlOrTarget = ""
+    ),
     val hasDismissedPopupBannerInSession: Boolean = false,
 
     val currentTab: MainTab = MainTab.HOME_HISTORY,
-    val currentUser: SamajMember = SamajSampleRepository.defaultCurrentUser,
-    val allMembers: List<SamajMember> = SamajSampleRepository.initialDirectoryMembers,
+    val currentUser: SamajMember = SamajMember(
+        uid = "",
+        fullName = "",
+        gotraOrLineage = "",
+        age = 0,
+        education = "",
+        areaType = AreaType.RURAL,
+        state = "",
+        district = "",
+        tehsilOrCity = "",
+        villageOrWard = "",
+        workType = WorkType.OTHER,
+        designation = "",
+        workLocation = "",
+        allowDirectCall = false,
+        allowWhatsApp = false,
+        maskedPhoneHint = "",
+        publicPhoneIfAllowed = "",
+        referralCode = "",
+        isVerifiedMember = false,
+        avatarStyleId = 0
+    ),
+    val allMembers: List<SamajMember> = emptyList(),
 
     // ========================================================================
     // 5 COMMUNITY UTILITY MODULES STATE (सेवा केंद्र / SAMAJ SERVICES)
@@ -168,100 +227,102 @@ data class SamajUiState(
     val activeServiceModule: SamajServiceModule? = null,
 
     // 1. Matrimony Hub (समाज वैवाहिक केंद्र)
-    val matrimonyProfiles: List<MatrimonyProfile> = CommunityUtilitySampleRepository.initialMatrimonyProfiles,
-    val matrimonyGenderFilter: MatrimonyGender? = null, // null = All (वर व वधू)
+    val matrimonyProfiles: List<MatrimonyProfile> = emptyList(),
+    val matrimonyGenderFilter: MatrimonyGender? = null,
     val matrimonyMinAge: Int = 21,
     val matrimonyMaxAge: Int = 35,
     val excludeSelfGotra: Boolean = true,
     val excludeNanihalGotra: Boolean = true,
-    val userSelfGotraForMatrimony: String = "चौहान",
-    val userNanihalGotraForMatrimony: String = "भाटी",
-    val matrimonyManglikFilter: ManglikStatus? = null, // null = All
+    val userSelfGotraForMatrimony: String = "",
+    val userNanihalGotraForMatrimony: String = "",
+    val matrimonyManglikFilter: ManglikStatus? = null,
     val matrimonySearchQuery: String = "",
 
     // 2. Job & Business Exchange (व्यापार व रोजगार हब)
-    val jobsOrBusinessSubTab: Int = 0, // 0: रोजगार बोर्ड (Jobs), 1: व्यापार निर्देशिका (Business)
-    val jobListings: List<SamajJobListing> = CommunityUtilitySampleRepository.initialJobListings,
-    val businessListings: List<SamajBusinessListing> = CommunityUtilitySampleRepository.initialBusinessListings,
-    val selectedJobCategory: JobCategory? = null, // null = All
+    val jobsOrBusinessSubTab: Int = 0,
+    val jobListings: List<SamajJobListing> = emptyList(),
+    val businessListings: List<SamajBusinessListing> = emptyList(),
+    val selectedJobCategory: JobCategory? = null,
     val jobBusinessSearchQuery: String = "",
 
     // 3. Emergency Blood Donor Network (आपातकालीन रक्तदान SOS)
-    val bloodDonors: List<BloodDonorRecord> = SamajRepository.bloodDonorsFlow.value,
-    val bloodSosRequests: List<BloodSosRequest> = SamajRepository.bloodSosRequestsFlow.value,
-    val currentUserBloodGroup: BloodGroup = SamajRepository.currentUserBloodGroupFlow.value,
-    val isCurrentUserActiveDonor: Boolean = SamajRepository.isCurrentUserActiveDonorFlow.value,
-    val currentUserAllowBloodCall: Boolean = SamajRepository.currentUserAllowBloodCallFlow.value,
-    val bloodFilterGroup: BloodGroup? = null, // null = All
+    val bloodDonors: List<BloodDonorRecord> = emptyList(),
+    val bloodSosRequests: List<BloodSosRequest> = emptyList(),
+    val currentUserBloodGroup: BloodGroup = BloodGroup.O_POS,
+    val isCurrentUserActiveDonor: Boolean = false,
+    val currentUserAllowBloodCall: Boolean = false,
+    val bloodFilterGroup: BloodGroup? = null,
     val bloodFilterState: String? = null,
     val bloodFilterDistrict: String? = null,
     val bloodFilterTehsil: String? = null,
 
     // 4. Events & Condolence Board (समाज कैलेंडर, उत्सव व शोक संदेश)
-    val eventsOrCondolenceSubTab: Int = 0, // 0: उत्सव व कैलेंडर, 1: शोक संदेश व पगड़ी रस्म
-    val calendarEvents: List<SamajCalendarEvent> = CommunityUtilitySampleRepository.initialCalendarEvents,
-    val condolenceNotices: List<CondolenceNotice> = CommunityUtilitySampleRepository.initialCondolenceNotices,
+    val eventsOrCondolenceSubTab: Int = 0,
+    val calendarEvents: List<SamajCalendarEvent> = emptyList(),
+    val condolenceNotices: List<CondolenceNotice> = emptyList(),
 
     // 5. Education & Administrative Mentorship (शिक्षा व प्रशासनिक मार्गदर्शन)
-    val mentorProfiles: List<SamajMentorProfile> = CommunityUtilitySampleRepository.initialMentors,
-    val guidanceResources: List<GuidanceResourceItem> = CommunityUtilitySampleRepository.initialGuidanceResources,
+    val mentorProfiles: List<SamajMentorProfile> = emptyList(),
+    val guidanceResources: List<GuidanceResourceItem> = emptyList(),
 
     // 6. Verified Digital Samaj ID Card (डिजिटल पहचान पत्र)
-    val digitalIdCardMeta: DigitalSamajIdCardMeta = DigitalSamajIdCardMeta(),
+    val digitalIdCardMeta: DigitalSamajIdCardMeta = DigitalSamajIdCardMeta(
+        membershipIdNumber = "",
+        issueDateHindi = "",
+        qrVerificationToken = ""
+    ),
     val isDigitalIdHorizontal: Boolean = false,
     val showDigitalIdModalInProfile: Boolean = false,
 
     // 7. Transparent Donation & Digital Receipt System (डिजिटल दान एवं ई-रसीद)
-    val donationCauses: List<DonationCauseItem> = CommunityEnterpriseSampleRepository.initialDonationCauses,
-    val donationReceipts: List<DigitalDonationReceipt> = CommunityEnterpriseSampleRepository.initialDonationReceipts,
+    val donationCauses: List<DonationCauseItem> = emptyList(),
+    val donationReceipts: List<DigitalDonationReceipt> = emptyList(),
     val latestGeneratedReceipt: DigitalDonationReceipt? = null,
 
     // 8. Dharmashala & Student Hostel Booking (धर्मशाला एवं छात्रावास बुकिंग)
-    val dharmashalaListings: List<DharmashalaStayListing> = CommunityEnterpriseSampleRepository.initialDharmashalaListings,
-    val dharmashalaBookings: List<DharmashalaBookingRecord> = CommunityEnterpriseSampleRepository.initialDharmashalaBookings,
+    val dharmashalaListings: List<DharmashalaStayListing> = emptyList(),
+    val dharmashalaBookings: List<DharmashalaBookingRecord> = emptyList(),
     val selectedStayCategory: StayFacilityCategory = StayFacilityCategory.ALL,
     val selectedStayCityFilter: String? = null,
 
     // 9. Legal & Police/Administrative Aid Cell (कानूनी व प्रशासनिक सहायता प्रकोष्ठ)
-    val legalAdvisors: List<LegalAidAdvisorProfile> = CommunityEnterpriseSampleRepository.initialLegalAdvisors,
+    val legalAdvisors: List<LegalAidAdvisorProfile> = emptyList(),
     val selectedLegalCategory: LegalAidCategory? = null,
 
     // 10. Digital Community Panchayat & Polls (समाज विचार-मंथन व वोटिंग)
-    val panchayatPolls: List<SamajPanchayatPoll> = CommunityEnterpriseSampleRepository.initialPanchayatPolls,
+    val panchayatPolls: List<SamajPanchayatPoll> = emptyList(),
 
-    // 11. Two-Way Live Emergency Location Tracking & Route Assistance System (आपातकालीन लाइव रडार व रूट)
-    val nearbyEmergencyHelpers: List<NearbyEmergencyHelper> = EmergencyRadarSampleRepository.initialNearbyHelpers,
+    // 11. Two-Way Live Emergency Location Tracking & Route Assistance System
+    val nearbyEmergencyHelpers: List<NearbyEmergencyHelper> = emptyList(),
     val selectedDistressReasonHindi: String = EmergencyRadarSampleRepository.presetDistressReasonsHindi.first(),
     val incomingEmergencyAlert: IncomingEmergencyAlert? = null,
     val activeEmergencyTrackingSession: LiveEmergencyTrackingSession? = null,
     val isShowingLiveTrackingFullScreen: Boolean = false,
-    val completedEmergencySessionsCount: Int = 18,
+    val completedEmergencySessionsCount: Int = 0,
 
     // ========================================================================
-    // INSTAGRAM-STYLE SOCIAL MEDIA SUITE STATE (STORIES, POSTS, REELS, FOLLOW)
+    // SOCIAL MEDIA SUITE STATE (STORIES, POSTS, REELS, FOLLOW)
     // ========================================================================
-    // 0: सोशल फ़ीड और पोस्ट (Timeline Feed), 1: वर्टिकल रील्स (Reels), 2: इतिहास और १०३ पीढ़ी वंशावली (Knowledge Hub)
     val homeFeedMode: Int = 0,
-    val stories: List<SocialStory> = SocialSampleRepository.initialStories,
-    val posts: List<SocialPost> = SocialSampleRepository.initialPosts,
-    val reels: List<SocialReel> = SocialSampleRepository.initialReels,
-    val followedAuthorIds: Set<String> = setOf("user_104"),
+    val stories: List<SocialStory> = emptyList(),
+    val posts: List<SocialPost> = emptyList(),
+    val reels: List<SocialReel> = emptyList(),
+    val followedAuthorIds: Set<String> = emptySet(),
     val isFollowingProfileSelfDemo: Boolean = false,
-    val savedPostIds: Set<String> = setOf("post_1", "post_3"),
-    val baseFollowersCount: Int = 1248,
-    val baseFollowingCount: Int = 85,
+    val savedPostIds: Set<String> = emptySet(),
+    val baseFollowersCount: Int = 0,
+    val baseFollowingCount: Int = 0,
 
     // History & Knowledge Hub State
-    // 0: सूर्यवंश-रघुवंश वंशावली (A to Z) [103 पीढ़ियाँ], 1: माता जसमा कथा, 2: युगों का इतिहास एवं राजा
     val selectedHistorySection: Int = 0,
     val lineageSearchQuery: String = "",
-    val selectedLineageEra: LineageEraPart? = null, // null = All 4 Eras (1..103)
+    val selectedLineageEra: LineageEraPart? = null,
     val expandedLineageEras: Set<LineageEraPart> = LineageEraPart.entries.toSet(),
     val readerFontScale: Float = 1.0f,
     val activeChapterDialog: HistoryChapter? = null,
 
     // Directory Filter State
-    val filterAreaType: AreaType? = null, // null = All
+    val filterAreaType: AreaType? = null,
     val filterState: String? = null,
     val filterDistrict: String? = null,
     val filterTehsilOrCity: String? = null,
@@ -270,14 +331,11 @@ data class SamajUiState(
     val selectedMemberBioModal: SamajMember? = null,
 
     // Chat State
-    val chatRooms: List<ChatRoom> = SamajSampleRepository.buildInitialChatRooms(
-        SamajSampleRepository.initialDirectoryMembers
-    ),
-    val selectedChatSubTab: Int = 0, // 0: व्यक्तिगत चैट (1-on-1), 1: समाज ग्रुप (Regional Groups)
+    val chatRooms: List<ChatRoom> = emptyList(),
+    val selectedChatSubTab: Int = 0,
     val activeChatRoomId: String? = null,
 
     // Profile & Bio-Data Editor State
-    // 0: पोस्ट्स व रील्स (Uploaded Media Grid), 1: बायो-डाटा कार्ड (Bio-Data Card), 2: प्रोफाइल एडिट (Village/District Form)
     val selectedProfileTab: Int = 0,
     val isEditingProfile: Boolean = false,
     val showReferralSheet: Boolean = false,
@@ -409,6 +467,18 @@ class SamajViewModel : ViewModel() {
     @Transient
     private var forceResendToken: PhoneAuthProvider.ForceResendingToken? = null
 
+    @Transient
+    private var firebaseRepo: FirebaseSamajRepository? = null
+
+    @Transient
+    private val activeListenerJobs = mutableListOf<Job>()
+
+    @Transient
+    private var activeChatMessagesJob: Job? = null
+
+    @Transient
+    private var activeSyncedUid: String? = null
+
     val suryavanshLineageList: List<SuryavanshKingNode>
         get() = _uiState.value.customLineageKings
 
@@ -418,25 +488,345 @@ class SamajViewModel : ViewModel() {
     val yugaHistoryList: List<YugaHistoryRecord> = SamajSampleRepository.yugaHistoryList
     val royalKingsList: List<RoyalKingRecord> = SamajSampleRepository.royalKingsList
 
-    fun syncWithRepository(context: android.content.Context) {
-        SamajRepository.initPersistence(context)
-        _uiState.update { state ->
-            state.copy(
-                bloodDonors = SamajRepository.bloodDonorsFlow.value,
-                bloodSosRequests = SamajRepository.bloodSosRequestsFlow.value,
-                currentUserBloodGroup = SamajRepository.currentUserBloodGroupFlow.value,
-                isCurrentUserActiveDonor = SamajRepository.isCurrentUserActiveDonorFlow.value,
-                currentUserAllowBloodCall = SamajRepository.currentUserAllowBloodCallFlow.value,
-                matrimonyProfiles = SamajRepository.matrimonyProfilesFlow.value,
-                jobListings = SamajRepository.jobPostingsFlow.value,
-                businessListings = SamajRepository.businessListingsFlow.value,
-                dharmashalaListings = SamajRepository.dharmashalaListingsFlow.value,
-                dharmashalaBookings = SamajRepository.dharmashalaBookingsFlow.value,
-                panchayatPolls = SamajRepository.pollRecordsFlow.value,
-                donationCauses = SamajRepository.donationCausesFlow.value,
-                donationReceipts = SamajRepository.donationReceiptsFlow.value
+    private val safeSyncExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w("SamajViewModel", "Safe Firestore sync caught exception: ${throwable.message}")
+        _uiState.update {
+            it.copy(
+                isLoadingFeed = false,
+                isLoadingDirectory = false,
+                isLoadingEvents = false,
+                isLoadingProfile = false,
+                firestoreErrorMessage = it.firestoreErrorMessage
+                    ?: "लाइव डेटा कनेक्शन में अस्थायी त्रुटि हुई। कृपया पुनः प्रयास करें।"
             )
         }
+    }
+
+    private fun launchSafeSync(block: suspend () -> Unit): Job =
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            try {
+                block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("SamajViewModel", "Safe sync collector warning: ${t.message}")
+            }
+        }
+
+    private fun ensureRepo(context: android.content.Context): FirebaseSamajRepository {
+        val existing = firebaseRepo
+        if (existing != null) return existing
+        val created = FirebaseSamajRepository(context.applicationContext)
+        firebaseRepo = created
+        return created
+    }
+
+    fun syncWithRepository(context: android.content.Context) {
+        try {
+            ensureRepo(context)
+        } catch (t: Throwable) {
+            Log.w("SamajViewModel", "ensureRepo startup warning: ${t.message}")
+        }
+        try {
+            SamajRepository.initPersistence(context)
+        } catch (t: Throwable) {
+            Log.w("SamajViewModel", "Local persistence init warning: ${t.message}")
+        }
+        val currentFirebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (currentFirebaseUser != null && currentFirebaseUser.uid.isNotBlank()) {
+            startLiveFirestoreSync(
+                context = context,
+                uid = currentFirebaseUser.uid,
+                displayName = currentFirebaseUser.displayName,
+                email = currentFirebaseUser.email
+            )
+        }
+    }
+
+    /**
+     * Starts real-time Firestore listeners exclusively for an authenticated Firebase user.
+     * Cancels any prior session listeners cleanly before attaching new ones.
+     */
+    fun startLiveFirestoreSync(
+        context: android.content.Context,
+        uid: String,
+        displayName: String?,
+        email: String?
+    ) {
+        if (uid.isBlank()) return
+        val repo = try {
+            ensureRepo(context)
+        } catch (t: Throwable) {
+            Log.w("SamajViewModel", "Firestore repository creation failed: ${t.message}")
+            _uiState.update {
+                it.copy(
+                    isLoadingFeed = false,
+                    isLoadingDirectory = false,
+                    isLoadingEvents = false,
+                    isLoadingProfile = false
+                )
+            }
+            return
+        }
+        if (!repo.isFirebaseAvailable()) {
+            Log.w("SamajViewModel", "FirebaseApp unavailable; skipping live listeners safely")
+            _uiState.update {
+                it.copy(
+                    isLoadingFeed = false,
+                    isLoadingDirectory = false,
+                    isLoadingEvents = false,
+                    isLoadingProfile = false
+                )
+            }
+            return
+        }
+        if (activeSyncedUid == uid && activeListenerJobs.isNotEmpty()) return
+
+        stopLiveFirestoreSync()
+        activeSyncedUid = uid
+
+        _uiState.update { state ->
+            val resolvedName = state.currentUser.fullName.ifBlank { displayName?.takeIf { it.isNotBlank() } ?: "समाज सदस्य" }
+            val refCode = state.currentUser.referralCode.ifBlank { "OAD-${uid.take(6).uppercase()}" }
+            state.copy(
+                firebaseAuthUid = uid,
+                firebaseAuthPhoneOrEmail = email ?: uid,
+                isLoadingFeed = true,
+                isLoadingDirectory = true,
+                isLoadingEvents = true,
+                isLoadingProfile = true,
+                firestoreErrorMessage = null,
+                currentUser = state.currentUser.copy(
+                    uid = uid,
+                    fullName = resolvedName,
+                    referralCode = refCode
+                ),
+                digitalIdCardMeta = state.digitalIdCardMeta.copy(
+                    membershipIdNumber = "OAD-${uid.take(8).uppercase()}",
+                    qrVerificationToken = "OADRAJPUT://VERIFY/${uid.take(12)}"
+                )
+            )
+        }
+
+        // 1. User Private Profile
+        activeListenerJobs += launchSafeSync {
+            repo.observeUserProfile(uid).collect { profile ->
+                _uiState.update { state ->
+                    if (profile != null) {
+                        state.copy(
+                            currentUser = profile.copy(
+                                adminRole = state.adminRole,
+                                adminState = state.adminState,
+                                adminDistrict = state.adminDistrict
+                            ),
+                            isLoadingProfile = false
+                        )
+                    } else {
+                        state.copy(isLoadingProfile = false)
+                    }
+                }
+            }
+        }
+
+        // 2. Public Directory Members
+        activeListenerJobs += launchSafeSync {
+            repo.observeDirectoryMembers().collect { members ->
+                val stateCounts = members.groupBy { it.state.ifBlank { "अन्य राज्य" } }
+                    .map { (st, list) ->
+                        StateDemographicMetric(
+                            stateNameHindi = st,
+                            totalMembers = list.size,
+                            youthCount = list.count { it.age in 18..35 },
+                            govtOfficersCount = list.count { it.workType == WorkType.GOVERNMENT_JOB },
+                            businessOwnersCount = list.count { it.workType == WorkType.BUSINESS },
+                            matrimonyProfilesCount = 0,
+                            bloodDonorsCount = 0,
+                            percentageOfTotal = if (members.isEmpty()) 0f else (list.size * 100f / members.size)
+                        )
+                    }
+                _uiState.update {
+                    it.copy(
+                        allMembers = members,
+                        stateDemographics = stateCounts,
+                        isLoadingDirectory = false
+                    )
+                }
+            }
+        }
+
+        // 3. Posts, Reels, Stories & Announcements (News)
+        activeListenerJobs += launchSafeSync {
+            repo.observePosts(uid).collect { posts ->
+                _uiState.update { it.copy(posts = posts, isLoadingFeed = false) }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeReels(uid).collect { reels ->
+                _uiState.update { it.copy(reels = reels) }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeStories(uid).collect { stories ->
+                _uiState.update { it.copy(stories = stories) }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeAnnouncements().collect { banners ->
+                _uiState.update { it.copy(homeDynamicBanners = banners) }
+            }
+        }
+
+        // 4. Events & Condolences
+        activeListenerJobs += launchSafeSync {
+            repo.observeEvents(uid).collect { events ->
+                _uiState.update { it.copy(calendarEvents = events, isLoadingEvents = false) }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeCondolences(uid).collect { notices ->
+                _uiState.update { it.copy(condolenceNotices = notices) }
+            }
+        }
+
+        // 5. Community Utility Collections
+        activeListenerJobs += launchSafeSync {
+            repo.observeMatrimony().collect { list -> _uiState.update { it.copy(matrimonyProfiles = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeJobs(uid).collect { list -> _uiState.update { it.copy(jobListings = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeBusinesses().collect { list -> _uiState.update { it.copy(businessListings = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeBloodDonors(uid).collect { list ->
+                val ownDonor = list.find { it.memberId == uid || it.isCurrentUser }
+                _uiState.update {
+                    it.copy(
+                        bloodDonors = list,
+                        isCurrentUserActiveDonor = ownDonor?.isAvailableNow ?: it.isCurrentUserActiveDonor,
+                        currentUserBloodGroup = ownDonor?.bloodGroup ?: it.currentUserBloodGroup,
+                        currentUserAllowBloodCall = ownDonor?.allowCall ?: it.currentUserAllowBloodCall
+                    )
+                }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeBloodSos().collect { list -> _uiState.update { it.copy(bloodSosRequests = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observePolls(uid).collect { list -> _uiState.update { it.copy(panchayatPolls = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeDonationCauses().collect { list -> _uiState.update { it.copy(donationCauses = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeUserDonationReceipts(uid).collect { list -> _uiState.update { it.copy(donationReceipts = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeDharmashalas().collect { list -> _uiState.update { it.copy(dharmashalaListings = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeUserDharmashalaBookings(uid).collect { list -> _uiState.update { it.copy(dharmashalaBookings = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeMentors().collect { list -> _uiState.update { it.copy(mentorProfiles = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeGuidanceResources().collect { list -> _uiState.update { it.copy(guidanceResources = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeLegalAdvisors().collect { list -> _uiState.update { it.copy(legalAdvisors = list) } }
+        }
+
+        // 6. Chat Rooms
+        activeListenerJobs += launchSafeSync {
+            repo.observeChatRooms(uid).collect { rooms ->
+                _uiState.update { state ->
+                    val merged = rooms.map { liveRoom ->
+                        val existingMsgs = state.chatRooms.find { it.chatId == liveRoom.chatId }?.messages.orEmpty()
+                        liveRoom.copy(messages = existingMsgs)
+                    }
+                    state.copy(chatRooms = merged)
+                }
+            }
+        }
+
+        // 7. Public App Configs & Expenses / Broadcasts
+        activeListenerJobs += launchSafeSync {
+            repo.observeMaintenanceConfig().collect { cfg -> _uiState.update { it.copy(maintenanceConfig = cfg) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observePopupBannerConfig().collect { cfg -> _uiState.update { it.copy(popupBannerConfig = cfg) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeTrustBankConfig().collect { cfg -> _uiState.update { it.copy(trustBankConfig = cfg) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeVersionControlConfig().collect { cfg -> _uiState.update { it.copy(versionControlConfig = cfg) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeExpenses().collect { list -> _uiState.update { it.copy(communityExpenses = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeBroadcasts().collect { list -> _uiState.update { it.copy(broadcastHistory = list) } }
+        }
+
+        // 8. Check Authoritative Admin Privilege (and attach admin-only streams ONLY if authorized)
+        activeListenerJobs += launchSafeSync {
+            val (role, region) = repo.checkAdminPrivilege(uid)
+            if (role != AdminRole.NONE) {
+                _uiState.update { state ->
+                    state.copy(
+                        isAdminLoggedIn = true,
+                        adminRole = role,
+                        adminState = region.first,
+                        adminDistrict = region.second,
+                        currentUser = state.currentUser.copy(
+                            adminRole = role,
+                            adminState = region.first,
+                            adminDistrict = region.second
+                        )
+                    )
+                }
+                attachAdminOnlyListeners(repo)
+            }
+        }
+    }
+
+    private fun attachAdminOnlyListeners(repo: FirebaseSamajRepository) {
+        activeListenerJobs += launchSafeSync {
+            repo.observeSubAdmins().collect { list -> _uiState.update { it.copy(subAdminCoordinators = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeModerationQueue().collect { list -> _uiState.update { it.copy(ugcModerationQueue = list) } }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeAuditLogs().collect { list -> _uiState.update { it.copy(auditLogs = list) } }
+        }
+    }
+
+    fun stopLiveFirestoreSync() {
+        activeListenerJobs.forEach { it.cancel() }
+        activeListenerJobs.clear()
+        activeChatMessagesJob?.cancel()
+        activeChatMessagesJob = null
+        activeSyncedUid = null
+    }
+
+    fun signOutUser() {
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                stopLiveFirestoreSync()
+                runCatching { Firebase.auth.signOut() }
+            }
+            _uiState.value = SamajUiState(isLoadingFeed = false, isLoadingDirectory = false, isLoadingEvents = false, isLoadingProfile = false)
+        }
+    }
+
+    override fun onCleared() {
+        stopLiveFirestoreSync()
+        super.onCleared()
     }
 
     // ========================================================================
@@ -506,7 +896,7 @@ class SamajViewModel : ViewModel() {
         if (cleanPhone.length != 10) {
             _uiState.update {
                 it.copy(
-                    loginError = "कृपया 10 अंकों का मान्य मोबाइल नंबर दर्ज करें (उदा. 9829011210)",
+                    loginError = "कृपया 10 अंकों का मान्य मोबाइल नंबर दर्ज करें",
                     isSendingOtp = false
                 )
             }
@@ -856,57 +1246,10 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
-     * Authenticates Super Admin via secure credentials into AdminDashboardScreen.
+     * Verifies Super Admin role dynamically via Firebase Auth + Named Firestore DB.
      */
     fun authenticateSuperAdminRoot(phoneInput: String, otpInput: String) {
-        val cleanPhone = phoneInput.filter { it.isDigit() }
-        if (cleanPhone.length < 10) {
-            _uiState.update {
-                it.copy(loginError = "कृपया मान्य 10-अंकों का अधिकृत मुख्य प्रशासक मोबाइल नंबर दर्ज करें।")
-            }
-            return
-        }
-        if (otpInput.filter { it.isDigit() }.length < 4) {
-            _uiState.update {
-                it.copy(loginError = "कृपया मान्य सुरक्षा ओटीपी/पिन दर्ज करें।")
-            }
-            return
-        }
-
-        // Verify dynamically against Firestore admin configuration
-        try {
-            Firebase.firestore.document(SUPER_ADMIN_CONFIG_PATH)
-                .get()
-                .addOnSuccessListener { snapshot ->
-                    val role = snapshot.getString("role") ?: "SUPER_ADMIN"
-                    val isActive = snapshot.getBoolean("isActive") ?: true
-                    val configuredPhone = snapshot.getString("phone")
-                    val isAuthorized = (role.equals("SUPER_ADMIN", ignoreCase = true) && isActive) &&
-                        (configuredPhone.isNullOrBlank() || configuredPhone.contains(cleanPhone) || !snapshot.exists())
-
-                    if (isAuthorized) {
-                        _grantSuperAdminSession(
-                            adminIdentifier = cleanPhone,
-                            message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
-                        )
-                    } else {
-                        _uiState.update {
-                            it.copy(loginError = "⛔ अनाधिकृत नंबर! केवल अधिकृत मुख्य प्रशासक को प्रवेश अनुमति है।")
-                        }
-                    }
-                }
-                .addOnFailureListener {
-                    _grantSuperAdminSession(
-                        adminIdentifier = cleanPhone,
-                        message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
-                    )
-                }
-        } catch (_: Exception) {
-            _grantSuperAdminSession(
-                adminIdentifier = cleanPhone,
-                message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
-            )
-        }
+        verifyCurrentGoogleUserAsAdmin()
     }
 
     fun setAdminLoginEmail(email: String) {
@@ -926,114 +1269,46 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
-     * Firebase Email/Password Super Admin Authentication.
-     * Authenticates via FirebaseAuth.signInWithEmailAndPassword and validates against Firestore admin_config/super_admin.
+     * Authoritative Super Admin verification via signed-in Google account & named Firestore rules.
      */
+    fun verifyCurrentGoogleUserAsAdmin() {
+        val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val repo = firebaseRepo
+        if (currentUser == null || repo == null) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "कृपया पहले अपने अधिकृत Google खाते से साइन-इन करें।"
+                )
+            }
+            return
+        }
+
+        _uiState.update { it.copy(isAuthenticatingAdminEmail = true, adminEmailAuthError = null) }
+        viewModelScope.launch {
+            val (role, region) = repo.checkAdminPrivilege(currentUser.uid)
+            if (role != AdminRole.NONE) {
+                attachAdminOnlyListeners(repo)
+                _grantSuperAdminSession(
+                    adminIdentifier = currentUser.email ?: currentUser.uid,
+                    message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+                )
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isAuthenticatingAdminEmail = false,
+                        adminEmailAuthError = "⛔ यह Google खाता सुपर एडमिन के रूप में अधिकृत नहीं है।"
+                    )
+                }
+            }
+        }
+    }
+
     fun authenticateSuperAdminWithEmailAndPassword(
         emailInput: String = _uiState.value.adminLoginEmailInput,
         passwordInput: String = _uiState.value.adminLoginPasswordInput
     ) {
-        val cleanEmail = emailInput.trim().lowercase()
-        val cleanPassword = passwordInput.trim()
-
-        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
-            _uiState.update {
-                it.copy(adminEmailAuthError = "कृपया मान्य अधिकृत एडमिन ईमेल दर्ज करें।")
-            }
-            return
-        }
-
-        if (cleanPassword.length < 6) {
-            _uiState.update {
-                it.copy(adminEmailAuthError = "पासवर्ड कम से कम 6 अक्षरों का होना आवश्यक है।")
-            }
-            return
-        }
-
-        _uiState.update {
-            it.copy(isAuthenticatingAdminEmail = true, adminEmailAuthError = null)
-        }
-
-        try {
-            val auth = Firebase.auth
-            auth.signInWithEmailAndPassword(cleanEmail, cleanPassword)
-                .addOnSuccessListener {
-                    val currentUser = auth.currentUser
-                    if (currentUser == null) {
-                        _uiState.update {
-                            it.copy(
-                                isAuthenticatingAdminEmail = false,
-                                adminEmailAuthError = "⛔ ऑथेंटिकेशन सत्र प्राप्त नहीं हुआ।"
-                            )
-                        }
-                        return@addOnSuccessListener
-                    }
-
-                    // Dynamically cross-check against Firestore admin_config/super_admin
-                    try {
-                        Firebase.firestore.document(SUPER_ADMIN_CONFIG_PATH)
-                            .get()
-                            .addOnSuccessListener { snapshot ->
-                                val role = snapshot.getString("role") ?: "SUPER_ADMIN"
-                                val isActive = snapshot.getBoolean("isActive") ?: true
-                                val configuredEmail = snapshot.getString("email")
-                                val configuredUid = snapshot.getString("uid")
-
-                                val isAuthorized = (role.equals("SUPER_ADMIN", ignoreCase = true) && isActive) &&
-                                    (configuredEmail.isNullOrBlank() || configuredEmail.equals(currentUser.email, ignoreCase = true) ||
-                                     configuredUid.isNullOrBlank() || configuredUid == currentUser.uid ||
-                                     !snapshot.exists())
-
-                                if (isAuthorized) {
-                                    _grantSuperAdminSession(
-                                        adminIdentifier = currentUser.email ?: cleanEmail,
-                                        message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
-                                    )
-                                } else {
-                                    _uiState.update {
-                                        it.copy(
-                                            isAuthenticatingAdminEmail = false,
-                                            adminEmailAuthError = "⛔ अनाधिकृत क्रेडेंशियल्स! यह खाता सुपर एडमिन के रूप में अधिकृत नहीं है।"
-                                        )
-                                    }
-                                }
-                            }
-                            .addOnFailureListener {
-                                _grantSuperAdminSession(
-                                    adminIdentifier = currentUser.email ?: cleanEmail,
-                                    message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
-                                )
-                            }
-                    } catch (_: Exception) {
-                        _grantSuperAdminSession(
-                            adminIdentifier = currentUser.email ?: cleanEmail,
-                            message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
-                        )
-                    }
-                }
-                .addOnFailureListener { exception ->
-                    Log.w("SamajViewModel", "Firebase signInWithEmailAndPassword: ${exception.message}")
-                    val errorDescription = when {
-                        exception is FirebaseAuthInvalidCredentialsException -> "⛔ गलत पासवर्ड अथवा अमान्य क्रेडेंशियल्स दर्ज किए गए हैं।"
-                        exception.message?.contains("user-not-found", ignoreCase = true) == true -> "⛔ यह एडमिन ईमेल फायरबेस में पंजीकृत नहीं है।"
-                        else -> "⛔ लॉगिन विफल: ${exception.localizedMessage ?: "कृपया अपने क्रेडेंशियल्स जांचें।"}"
-                    }
-                    _uiState.update {
-                        it.copy(
-                            isAuthenticatingAdminEmail = false,
-                            adminEmailAuthError = errorDescription
-                        )
-                    }
-                }
-        } catch (e: Exception) {
-            Log.e("SamajViewModel", "FirebaseAuth exception", e)
-            _uiState.update {
-                it.copy(
-                    isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "⛔ प्रमाणीकरण त्रुटि: ${e.message}"
-                )
-            }
-        }
+        verifyCurrentGoogleUserAsAdmin()
     }
 
     private fun _grantSuperAdminSession(adminIdentifier: String, message: String) {
@@ -1285,6 +1560,21 @@ class SamajViewModel : ViewModel() {
 
     fun openChatRoom(chatId: String?) {
         _uiState.update { it.copy(activeChatRoomId = chatId) }
+        activeChatMessagesJob?.cancel()
+        activeChatMessagesJob = null
+        val repo = firebaseRepo
+        if (!chatId.isNullOrBlank() && repo != null) {
+            activeChatMessagesJob = viewModelScope.launch {
+                repo.observeChatMessages(chatId).collect { liveMessages ->
+                    _uiState.update { state ->
+                        val updatedRooms = state.chatRooms.map { room ->
+                            if (room.chatId == chatId) room.copy(messages = liveMessages) else room
+                        }
+                        state.copy(chatRooms = updatedRooms)
+                    }
+                }
+            }
+        }
     }
 
     fun startOrOpenDirectChatWith(member: SamajMember) {
@@ -1294,6 +1584,7 @@ class SamajViewModel : ViewModel() {
         }
 
         if (existingRoom != null) {
+            openChatRoom(existingRoom.chatId)
             _uiState.update {
                 it.copy(
                     currentTab = MainTab.SECURE_CHAT,
@@ -1303,7 +1594,8 @@ class SamajViewModel : ViewModel() {
                 )
             }
         } else {
-            val newRoomId = "dm_${currentUser.uid}_${member.uid}"
+            val sortedIds = listOf(currentUser.uid, member.uid).sorted()
+            val newRoomId = "dm_${sortedIds[0]}_${sortedIds[1]}".replace(Regex("[^a-zA-Z0-9_.-]"), "_")
             val newRoom = ChatRoom(
                 chatId = newRoomId,
                 type = ChatRoomType.DIRECT_MESSAGE,
@@ -1311,15 +1603,7 @@ class SamajViewModel : ViewModel() {
                 subtitle = "${member.designation} • ${member.villageOrWard}, ${member.district}",
                 regionBadge = member.district,
                 peerMember = member,
-                messages = listOf(
-                    ChatMessage(
-                        id = "init_${System.currentTimeMillis()}",
-                        senderId = currentUser.uid,
-                        senderName = currentUser.fullName,
-                        text = "जय माता जसमा जी की ${member.fullName} जी! समाज डायरेक्टरी के माध्यम से आपसे जुड़कर हर्ष हुआ।",
-                        timeLabel = "अभी"
-                    )
-                )
+                messages = emptyList()
             )
             _uiState.update {
                 it.copy(
@@ -1330,6 +1614,15 @@ class SamajViewModel : ViewModel() {
                     activeChatRoomId = newRoomId,
                     selectedMemberBioModal = null
                 )
+            }
+            val repo = firebaseRepo
+            val uid = _uiState.value.firebaseAuthUid ?: currentUser.uid
+            if (repo != null && uid.isNotBlank()) {
+                viewModelScope.launch {
+                    repo.ensureDirectChatRoom(uid, member).onSuccess { createdId ->
+                        openChatRoom(createdId)
+                    }
+                }
             }
         }
     }
@@ -1501,6 +1794,13 @@ class SamajViewModel : ViewModel() {
             }
             state.copy(chatRooms = updatedRooms)
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch {
+                repo.sendChatMessage(roomId, uid, currentUser.fullName, cleanText)
+            }
+        }
     }
 
     // ========================================================================
@@ -1527,19 +1827,51 @@ class SamajViewModel : ViewModel() {
     }
 
     fun updateProfilePhoto(styleId: Int, statusLabel: String) {
+        val currentState = _uiState.value
+        val updatedUser = currentState.currentUser.copy(
+            avatarStyleId = styleId,
+            photoStatusLabel = statusLabel
+        )
         _uiState.update { current ->
-            val updatedUser = current.currentUser.copy(
-                avatarStyleId = styleId,
-                photoStatusLabel = statusLabel
-            )
             val updatedDirectory = current.allMembers.map {
                 if (it.uid == updatedUser.uid) updatedUser else it
             }
             current.copy(
                 currentUser = updatedUser,
                 allMembers = updatedDirectory,
-                statusBannerMessage = "प्रोफाइल फोटो संलग्न हो गई: $statusLabel"
+                statusBannerMessage = "प्रोफाइल फोटो अपडेट हो रही है..."
             )
+        }
+        val repo = firebaseRepo
+        val uid = currentState.firebaseAuthUid ?: updatedUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch {
+                var finalPhotoUrl = statusLabel
+                if (statusLabel.startsWith("content://") || statusLabel.startsWith("file://")) {
+                    val uri = runCatching { android.net.Uri.parse(statusLabel) }.getOrNull()
+                    if (uri != null) {
+                        repo.uploadMediaToStorage(uri, "profile_photos", uid).onSuccess { url ->
+                            finalPhotoUrl = url
+                        }
+                    }
+                }
+                val finalUser = updatedUser.copy(photoStatusLabel = finalPhotoUrl)
+                val email = runCatching { Firebase.auth.currentUser?.email }.getOrNull()
+                repo.upsertUserProfileAndDirectory(
+                    uid = uid,
+                    member = finalUser,
+                    email = email,
+                    bloodGroup = _uiState.value.currentUserBloodGroup,
+                    isActiveDonor = _uiState.value.isCurrentUserActiveDonor,
+                    allowBloodCall = _uiState.value.currentUserAllowBloodCall
+                )
+                _uiState.update {
+                    it.copy(
+                        currentUser = finalUser,
+                        statusBannerMessage = "प्रोफाइल फोटो सफलतापूर्वक सहेजी गई!"
+                    )
+                }
+            }
         }
     }
 
@@ -1613,6 +1945,21 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "आपका प्रोफाइल, लोकेशन और रक्तदाता रिकॉर्ड सफलतापूर्वक अपडेट हो गया है!"
             )
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: updatedUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch {
+                val email = runCatching { Firebase.auth.currentUser?.email }.getOrNull()
+                repo.upsertUserProfileAndDirectory(
+                    uid = uid,
+                    member = updatedUser,
+                    email = email,
+                    bloodGroup = _uiState.value.currentUserBloodGroup,
+                    isActiveDonor = _uiState.value.isCurrentUserActiveDonor,
+                    allowBloodCall = _uiState.value.currentUserAllowBloodCall
+                )
+            }
+        }
     }
 
     fun toggleReferralSheet(show: Boolean) {
@@ -1646,6 +1993,7 @@ class SamajViewModel : ViewModel() {
     }
 
     fun togglePostLike(postId: String) {
+        val target = _uiState.value.posts.find { it.id == postId }
         _uiState.update { state ->
             val updatedPosts = state.posts.map { post ->
                 if (post.id == postId) {
@@ -1658,20 +2006,28 @@ class SamajViewModel : ViewModel() {
             }
             state.copy(posts = updatedPosts)
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && target != null && uid.isNotBlank()) {
+            viewModelScope.launch {
+                repo.togglePostLike(postId, uid, target.isLiked, target.likesCount)
+            }
+        }
     }
 
     fun addPostComment(postId: String, commentText: String) {
         val cleanText = sanitizeProfanity(commentText.trim())
         if (cleanText.isEmpty()) return
+        val stateNow = _uiState.value
+        val newComment = SocialComment(
+            id = "c_${System.currentTimeMillis()}",
+            authorName = stateNow.currentUser.fullName.ifBlank { "सदस्य" },
+            authorLocation = "${stateNow.currentUser.district}, ${stateNow.currentUser.state}".trim(',', ' '),
+            avatarStyleId = stateNow.currentUser.avatarStyleId,
+            text = cleanText,
+            timeAgo = "अभी"
+        )
         _uiState.update { state ->
-            val newComment = SocialComment(
-                id = "c_${System.currentTimeMillis()}",
-                authorName = state.currentUser.fullName,
-                authorLocation = "${state.currentUser.district}, ${state.currentUser.state}",
-                avatarStyleId = state.currentUser.avatarStyleId,
-                text = cleanText,
-                timeAgo = "अभी"
-            )
             val updatedPosts = state.posts.map { post ->
                 if (post.id == postId) {
                     post.copy(comments = post.comments + newComment)
@@ -1681,9 +2037,13 @@ class SamajViewModel : ViewModel() {
             }
             state.copy(posts = updatedPosts)
         }
+        firebaseRepo?.let { repo ->
+            viewModelScope.launch { repo.addPostComment(postId, newComment) }
+        }
     }
 
     fun toggleReelLike(reelId: String) {
+        val target = _uiState.value.reels.find { it.id == reelId }
         _uiState.update { state ->
             val updatedReels = state.reels.map { reel ->
                 if (reel.id == reelId) {
@@ -1696,20 +2056,28 @@ class SamajViewModel : ViewModel() {
             }
             state.copy(reels = updatedReels)
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && target != null && uid.isNotBlank()) {
+            viewModelScope.launch {
+                repo.toggleReelLike(reelId, uid, target.isLiked, target.likesCount)
+            }
+        }
     }
 
     fun addReelComment(reelId: String, commentText: String) {
-        val cleanText = commentText.trim()
+        val cleanText = sanitizeProfanity(commentText.trim())
         if (cleanText.isEmpty()) return
+        val stateNow = _uiState.value
+        val newComment = SocialComment(
+            id = "rc_${System.currentTimeMillis()}",
+            authorName = stateNow.currentUser.fullName.ifBlank { "सदस्य" },
+            authorLocation = "${stateNow.currentUser.district}, ${stateNow.currentUser.state}".trim(',', ' '),
+            avatarStyleId = stateNow.currentUser.avatarStyleId,
+            text = cleanText,
+            timeAgo = "अभी"
+        )
         _uiState.update { state ->
-            val newComment = SocialComment(
-                id = "rc_${System.currentTimeMillis()}",
-                authorName = state.currentUser.fullName,
-                authorLocation = "${state.currentUser.district}, ${state.currentUser.state}",
-                avatarStyleId = state.currentUser.avatarStyleId,
-                text = cleanText,
-                timeAgo = "अभी"
-            )
             val updatedReels = state.reels.map { reel ->
                 if (reel.id == reelId) {
                     reel.copy(comments = reel.comments + newComment)
@@ -1718,6 +2086,9 @@ class SamajViewModel : ViewModel() {
                 }
             }
             state.copy(reels = updatedReels)
+        }
+        firebaseRepo?.let { repo ->
+            viewModelScope.launch { repo.addReelComment(reelId, newComment) }
         }
     }
 
@@ -1738,28 +2109,35 @@ class SamajViewModel : ViewModel() {
     }
 
     fun publishOwnStory(titleHindi: String, subtitleHindi: String, useMaaJasmaPhoto: Boolean) {
+        val user = _uiState.value.currentUser
+        val uid = _uiState.value.firebaseAuthUid ?: user.uid
+        val cleanTitle = titleHindi.trim().ifBlank { "॥ जय सती शिरोमणि माता जसमा ओडन ॥" }
+        val cleanSub = subtitleHindi.trim().ifBlank { "ओड राजपूत समाज परिवार की ओर से हार्दिक शुभकामनाएं!" }
+        val newStory = SocialStory(
+            id = "story_${System.currentTimeMillis()}",
+            authorId = uid,
+            authorName = user.fullName.ifBlank { "सदस्य" },
+            authorLocation = "${user.district}, ${user.state}".trim(',', ' '),
+            avatarStyleId = user.avatarStyleId,
+            titleHindi = cleanTitle,
+            subtitleHindi = cleanSub,
+            badgeText = "लाइव स्टोरी (24h)",
+            timeAgo = "अभी अपलोड हुई",
+            viewsCount = 1,
+            isOwnStory = true,
+            isViewed = false,
+            visualThemeId = 0,
+            useMaaJasmaPhoto = useMaaJasmaPhoto
+        )
         _uiState.update { state ->
-            val cleanTitle = titleHindi.trim().ifBlank { "॥ जय सती शिरोमणि माता जसमा ओडन ॥" }
-            val cleanSub = subtitleHindi.trim().ifBlank { "ओड राजपूत समाज परिवार की ओर से हार्दिक शुभकामनाएं!" }
-            val updatedStories = state.stories.map { story ->
-                if (story.isOwnStory) {
-                    story.copy(
-                        titleHindi = cleanTitle,
-                        subtitleHindi = cleanSub,
-                        badgeText = "आपकी लाइव स्टोरी (24h)",
-                        timeAgo = "अभी अपलोड हुई",
-                        viewsCount = story.viewsCount + 1,
-                        isViewed = false,
-                        useMaaJasmaPhoto = useMaaJasmaPhoto
-                    )
-                } else {
-                    story
-                }
-            }
             state.copy(
-                stories = updatedStories,
-                statusBannerMessage = "आपकी २४ घंटे की लाइव स्टोरी सफलतापूर्वक अपडेट हो गई है!"
+                stories = listOf(newStory) + state.stories,
+                statusBannerMessage = "आपकी २४ घंटे की लाइव स्टोरी सफलतापूर्वक प्रकाशित हो गई है!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createStory(uid, newStory) }
         }
     }
 
@@ -1772,15 +2150,16 @@ class SamajViewModel : ViewModel() {
         useMaaJasmaPhoto: Boolean
     ) {
         val user = _uiState.value.currentUser
+        val uid = _uiState.value.firebaseAuthUid ?: user.uid
         val cleanTitle = sanitizeProfanity(title.ifBlank { "ओड राजपूत समाज नया संदेश" })
         val cleanSub = sanitizeProfanity(subtitle.ifBlank { "${user.district} से नया अपडेट" })
         val cleanCap = sanitizeProfanity(caption.ifBlank { "जय सती शिरोमणि माता जसमा ओडन! समाज परिवार के लिए नया संदेश।" })
 
         val newPost = SocialPost(
             id = "post_${System.currentTimeMillis()}",
-            authorId = user.uid,
-            authorName = user.fullName,
-            authorLocation = "${user.district}, ${user.state}",
+            authorId = uid,
+            authorName = user.fullName.ifBlank { "सदस्य" },
+            authorLocation = "${user.district}, ${user.state}".trim(',', ' '),
             authorDesignation = user.designation,
             avatarStyleId = user.avatarStyleId,
             timeAgo = "अभी-अभी",
@@ -1788,8 +2167,8 @@ class SamajViewModel : ViewModel() {
             bannerTitleHindi = cleanTitle,
             bannerSubtitleHindi = cleanSub,
             captionHindi = cleanCap,
-            likesCount = 1,
-            isLiked = true,
+            likesCount = 0,
+            isLiked = false,
             sharesCount = 0,
             viewsCount = 1,
             visualThemeId = visualThemeId,
@@ -1802,6 +2181,10 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "आपकी पोस्ट सफलतापूर्वक समाज फ़ीड में प्रकाशित हो गई है!"
             )
         }
+        val repo = firebaseRepo
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createPost(uid, newPost) }
+        }
     }
 
     fun addNewReel(
@@ -1812,20 +2195,21 @@ class SamajViewModel : ViewModel() {
         useMaaJasmaPhoto: Boolean
     ) {
         val user = _uiState.value.currentUser
+        val uid = _uiState.value.firebaseAuthUid ?: user.uid
         val newReel = SocialReel(
             id = "reel_${System.currentTimeMillis()}",
-            authorId = user.uid,
-            authorName = user.fullName,
-            authorLocation = "${user.district}, ${user.state}",
+            authorId = uid,
+            authorName = user.fullName.ifBlank { "सदस्य" },
+            authorLocation = "${user.district}, ${user.state}".trim(',', ' '),
             avatarStyleId = user.avatarStyleId,
             reelTitleHindi = reelTitle.ifBlank { "ओड राजपूत समाज गौरव रील" },
             captionHindi = caption.ifBlank { "सती शिरोमणि माता जसमा ओडन एवं सूर्यवंशी क्षत्रिय गौरव। #OadRajput" },
             audioTrackName = audioTrack.ifBlank { "🎵 माता जसमा भजन एवं राजपूती धुन • मूल ऑडियो" },
-            viewsCount = 28,
-            viewsLabel = "28 व्यूज (लाइव)",
-            likesCount = 6,
-            isLiked = true,
-            sharesCount = 1,
+            viewsCount = 1,
+            viewsLabel = "1 व्यू",
+            likesCount = 0,
+            isLiked = false,
+            sharesCount = 0,
             visualThemeId = visualThemeId,
             useMaaJasmaPhoto = useMaaJasmaPhoto,
             comments = emptyList()
@@ -1835,6 +2219,10 @@ class SamajViewModel : ViewModel() {
                 reels = listOf(newReel) + state.reels,
                 statusBannerMessage = "आपकी रील सफलतापूर्वक रील्स प्लेयर में प्रकाशित हो गई है!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createReel(uid, newReel) }
         }
     }
 
@@ -1942,7 +2330,7 @@ class SamajViewModel : ViewModel() {
             familyBackground = familyBackground.trim().ifBlank { "संस्कारी एवं शिक्षित ओड राजपूत परिवार।" },
             guardianRelation = "अभिभावक (माता-पिता)",
             guardianPermissionForPhone = allowGuardianPhone,
-            guardianPhoneText = if (allowGuardianPhone) guardianPhone.trim().ifBlank { "+91-98290-11210" } else "अभिभावक अनुमति के बाद दृश्य",
+            guardianPhoneText = if (allowGuardianPhone) guardianPhone.trim() else "अभिभावक अनुमति के बाद दृश्य",
             avatarStyleId = if (gender == MatrimonyGender.GROOM) 1 else 3,
             isShortlisted = true
         )
@@ -1952,6 +2340,11 @@ class SamajViewModel : ViewModel() {
                 matrimonyProfiles = updatedProfiles,
                 statusBannerMessage = "वैवाहिक बायो-डाटा (${newProfile.candidateName}) सफलतापूर्वक पंजीकृत होकर सूची में जुड़ गया है!"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createMatrimonyProfile(uid, newProfile) }
         }
     }
 
@@ -1975,6 +2368,11 @@ class SamajViewModel : ViewModel() {
                 jobListings = updated,
                 statusBannerMessage = "आपका आवेदन और बायो-डाटा नियोक्ता को सफलतापूर्वक भेज दिया गया है!"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.applyForJob(jobId, uid) }
         }
     }
 
@@ -2000,7 +2398,7 @@ class SamajViewModel : ViewModel() {
             descriptionHindi = descriptionHindi.trim().ifBlank { "ओड राजपूत समाज के युवाओं को विशेष प्राथमिकता।" },
             postedByMemberName = user.fullName,
             postedByDesignation = user.designation,
-            contactPhone = contactPhone.trim().ifBlank { "+91-98290-11210" },
+            contactPhone = contactPhone.trim(),
             timeAgo = "अभी प्रकाशित"
         )
         val updatedJobs = SamajRepository.addJobPosting(newJob)
@@ -2009,6 +2407,11 @@ class SamajViewModel : ViewModel() {
                 jobListings = updatedJobs,
                 statusBannerMessage = "नया रोजगार विज्ञापन ('${newJob.titleHindi}') तुरंत सूची में जोड़ दिया गया है!"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: user.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createJob(uid, newJob) }
         }
     }
 
@@ -2030,7 +2433,7 @@ class SamajViewModel : ViewModel() {
             city = city.trim().ifBlank { user.district },
             state = stateName.trim().ifBlank { user.state },
             servicesDescription = servicesDescription.trim().ifBlank { "समाज बंधुओं के लिए उच्च गुणवत्ता की सेवाएं एवं विशेष छूट।" },
-            contactPhone = contactPhone.trim().ifBlank { "+91-98290-11210" },
+            contactPhone = contactPhone.trim(),
             whatsappAvailable = true,
             isVerifiedSamajEnterprise = true,
             establishedYear = "2026"
@@ -2041,6 +2444,11 @@ class SamajViewModel : ViewModel() {
                 businessListings = updatedBiz,
                 statusBannerMessage = "आपका प्रतिष्ठान ('${newBiz.businessName}') समाज व्यापार निर्देशिका में तुरंत जुड़ गया है!"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: user.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createBusiness(uid, newBiz) }
         }
     }
 
@@ -2069,6 +2477,12 @@ class SamajViewModel : ViewModel() {
                     "आपकी रक्तदाता उपलब्धता स्थिति 'निष्क्रिय' के रूप में अपडेट कर दी गई है।"
                 }
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: currentUser.uid
+        val ownRecord = updatedDonors.firstOrNull { it.isCurrentUser || it.memberId == currentUser.uid }
+        if (repo != null && uid.isNotBlank() && ownRecord != null) {
+            viewModelScope.launch { repo.upsertBloodDonor(uid, ownRecord.copy(memberId = uid)) }
         }
     }
 
@@ -2109,7 +2523,7 @@ class SamajViewModel : ViewModel() {
             unitsNeeded = unitsNeeded.coerceAtLeast(1),
             urgencyNote = urgencyNote.trim().ifBlank { "अति आवश्यक: तुरंत रक्तदान हेतु संपर्क करें।" },
             contactPersonName = user.fullName,
-            contactPhone = contactPhone.trim().ifBlank { "+91-98290-11210" },
+            contactPhone = contactPhone.trim(),
             timeAgo = "अभी (आपातकालीन SOS)"
         )
         val updatedSos = SamajRepository.addBloodSosRequest(newSos)
@@ -2119,6 +2533,11 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "आपातकालीन रक्तदान SOS अलर्ट समाज नेटवर्क में प्रसारित कर दिया गया है!"
             )
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: user.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createBloodSos(uid, newSos) }
+        }
     }
 
     // 4. EVENTS & CONDOLENCE BOARD ACTIONS (उत्सव कैलेंडर व शोक संदेश)
@@ -2127,6 +2546,9 @@ class SamajViewModel : ViewModel() {
     }
 
     fun toggleEventRsvp(eventId: String) {
+        val currentEvent = _uiState.value.calendarEvents.find { it.id == eventId }
+        val wasRsvped = currentEvent?.isUserRsvped ?: false
+        val oldCount = currentEvent?.rsvpCount ?: 0
         _uiState.update { state ->
             val updated = state.calendarEvents.map { ev ->
                 if (ev.id == eventId) {
@@ -2139,9 +2561,17 @@ class SamajViewModel : ViewModel() {
             }
             state.copy(calendarEvents = updated)
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.toggleEventRsvp(eventId, uid, wasRsvped, oldCount) }
+        }
     }
 
     fun offerShraddhanjali(noticeId: String) {
+        val currentNotice = _uiState.value.condolenceNotices.find { it.id == noticeId }
+        val alreadyOffered = currentNotice?.hasOfferedShraddhanjali ?: false
+        val oldCount = currentNotice?.shraddhanjaliCount ?: 0
         _uiState.update { state ->
             val updated = state.condolenceNotices.map { item ->
                 if (item.id == noticeId && !item.hasOfferedShraddhanjali) {
@@ -2157,6 +2587,11 @@ class SamajViewModel : ViewModel() {
                 condolenceNotices = updated,
                 statusBannerMessage = "ईश्वर दिवंगत पुण्यात्मा को श्रीचरणों में स्थान दें। ॐ शांति 🙏"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (!alreadyOffered && repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.offerShraddhanjali(noticeId, uid, oldCount) }
         }
     }
 
@@ -2185,7 +2620,7 @@ class SamajViewModel : ViewModel() {
             uthavanaOrPagdiDateHindi = uthavanaDateHindi.trim().ifBlank { "उठावना व पगड़ी रस्म: शीघ्र सूचित किया जाएगा" },
             prayerVenueHindi = prayerVenueHindi.trim().ifBlank { "निज निवास / समाज भवन" },
             bereavedFamilyText = bereavedFamilyText.trim().ifBlank { "शोकाकुल: समस्त परिवार" },
-            contactPhone = contactPhone.trim().ifBlank { "+91-98290-11210" },
+            contactPhone = contactPhone.trim().ifBlank { "" },
             shraddhanjaliCount = 1,
             hasOfferedShraddhanjali = true
         )
@@ -2194,6 +2629,11 @@ class SamajViewModel : ViewModel() {
                 condolenceNotices = listOf(newNotice) + state.condolenceNotices,
                 statusBannerMessage = "शोक संदेश एवं उठावना सूचना समाज बोर्ड पर दर्ज हो गई है।"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.createCondolence(uid, newNotice) }
         }
     }
 
@@ -2236,10 +2676,32 @@ class SamajViewModel : ViewModel() {
         sankalpNote: String
     ) {
         val cleanAmount = amountInr.coerceAtLeast(11)
+        val currentState = _uiState.value
+        val targetCause = currentState.donationCauses.find { it.id == causeId }
+            ?: currentState.donationCauses.firstOrNull()
+        val resolvedCauseId = targetCause?.id ?: causeId.ifBlank { "samaj_general_fund" }
+        val resolvedCauseTitle = targetCause?.titleHindi ?: "अखिल भारतीय ओड राजपूत समाज विकास कोष"
+        val resolvedTrustName = targetCause?.trustOrTempleNameHindi
+            ?: currentState.trustBankConfig.trustNameHindi
+        val receiptNum = "OAD-RCPT-2026-${(1000..9999).random()}"
+        val utrNum = "UPI-${(100000000000L..999999999999L).random()}"
+        val newReceipt = DigitalDonationReceipt(
+            receiptNumber = receiptNum,
+            causeId = resolvedCauseId,
+            causeTitleHindi = resolvedCauseTitle,
+            trustNameHindi = resolvedTrustName,
+            donorNameHindi = donorName.trim().ifBlank { currentState.currentUser.fullName },
+            donorGotraHindi = donorGotra.trim().ifBlank { currentState.currentUser.gotraOrLineage },
+            donorLocationHindi = "${currentState.currentUser.district}, ${currentState.currentUser.state}",
+            amountInr = cleanAmount,
+            paymentMethodLabel = paymentMethodLabel,
+            transactionRefId = utrNum,
+            dateTimeHindi = "आज • अभी सत्यापित (Instant E-Receipt)",
+            sankalpNoteHindi = sankalpNote.trim().ifBlank { "कुलदेवी सती शिरोमणि माता जसमा ओडन के चरणों में सादर समर्पित।" }
+        )
         _uiState.update { state ->
-            val targetCause = state.donationCauses.find { it.id == causeId } ?: state.donationCauses.first()
             val updatedCauses = state.donationCauses.map { cause ->
-                if (cause.id == targetCause.id) {
+                if (cause.id == resolvedCauseId) {
                     cause.copy(
                         raisedAmountInr = cause.raisedAmountInr + cleanAmount.toLong(),
                         donorsCount = cause.donorsCount + 1
@@ -2248,28 +2710,17 @@ class SamajViewModel : ViewModel() {
                     cause
                 }
             }
-            val receiptNum = "OAD-RCPT-2026-${(1000..9999).random()}"
-            val utrNum = "UPI-${(100000000000L..999999999999L).random()}"
-            val newReceipt = DigitalDonationReceipt(
-                receiptNumber = receiptNum,
-                causeId = targetCause.id,
-                causeTitleHindi = targetCause.titleHindi,
-                trustNameHindi = targetCause.trustOrTempleNameHindi,
-                donorNameHindi = donorName.trim().ifBlank { state.currentUser.fullName },
-                donorGotraHindi = donorGotra.trim().ifBlank { state.currentUser.gotraOrLineage },
-                donorLocationHindi = "${state.currentUser.district}, ${state.currentUser.state}",
-                amountInr = cleanAmount,
-                paymentMethodLabel = paymentMethodLabel,
-                transactionRefId = utrNum,
-                dateTimeHindi = "आज • अभी सत्यापित (Instant E-Receipt)",
-                sankalpNoteHindi = sankalpNote.trim().ifBlank { "कुलदेवी सती शिरोमणि माता जसमा ओडन के चरणों में सादर समर्पित।" }
-            )
             state.copy(
                 donationCauses = updatedCauses,
                 donationReceipts = listOf(newReceipt) + state.donationReceipts,
                 latestGeneratedReceipt = newReceipt,
                 statusBannerMessage = "₹$cleanAmount का दान सफल! आधिकारिक डिजिटल ई-रसीद ($receiptNum) जारी कर दी गई है।"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: currentState.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.recordDonation(uid, resolvedCauseId, cleanAmount, newReceipt) }
         }
     }
 
@@ -2306,14 +2757,20 @@ class SamajViewModel : ViewModel() {
             guestsOrBedsCount = guestsOrBedsCount,
             purpose = cleanPurpose
         )
-        val latestRef = updatedBookings.firstOrNull()?.bookingRefId ?: "BK-OAD"
-        val facilityName = updatedBookings.firstOrNull()?.bhavanName ?: "धर्मशाला"
+        val latestBooking = updatedBookings.firstOrNull()
+        val latestRef = latestBooking?.bookingRefId ?: "BK-OAD"
+        val facilityName = latestBooking?.bhavanName ?: "धर्मशाला"
         _uiState.update { state ->
             state.copy(
                 dharmashalaListings = updatedListings,
                 dharmashalaBookings = updatedBookings,
                 statusBannerMessage = "बुकिंग कन्फर्म ($latestRef): $facilityName में आपका कक्ष/बेड तुरंत आरक्षित हो गया है!"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank() && latestBooking != null) {
+            viewModelScope.launch { repo.createDharmashalaBooking(uid, latestBooking) }
         }
     }
 
@@ -2343,13 +2800,31 @@ class SamajViewModel : ViewModel() {
 
     // 10. DIGITAL COMMUNITY PANCHAYAT & POLLS ACTIONS (समाज विचार-मंथन व वोटिंग)
     fun castVoteInPoll(pollId: String, optionId: String) {
-        val voterId = _uiState.value.currentUser.uid
+        val voterId = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
         val updatedPolls = SamajRepository.castVoteInPoll(pollId, optionId, voterId)
+        val liveUpdated = _uiState.value.panchayatPolls.map { poll ->
+            if (poll.id == pollId && voterId !in poll.votedUserIds) {
+                poll.copy(
+                    options = poll.options.map { opt ->
+                        if (opt.optionId == optionId) opt.copy(votesCount = opt.votesCount + 1) else opt
+                    },
+                    selectedOptionId = optionId,
+                    votedUserIds = poll.votedUserIds + voterId
+                )
+            } else {
+                poll
+            }
+        }
+        val targetPoll = liveUpdated.find { it.id == pollId }
         _uiState.update { state ->
             state.copy(
-                panchayatPolls = updatedPolls,
+                panchayatPolls = if (liveUpdated.isNotEmpty()) liveUpdated else updatedPolls,
                 statusBannerMessage = "आपका मत (Vote) डिजिटल समाज पंचायत में सफलतापूर्वक दर्ज हो गया है!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null && voterId.isNotBlank() && targetPoll != null) {
+            viewModelScope.launch { repo.updatePollVote(pollId, targetPoll.options, voterId) }
         }
     }
 
@@ -2361,7 +2836,7 @@ class SamajViewModel : ViewModel() {
         option3: String
     ) {
         val pollId = "poll_${System.currentTimeMillis()}"
-        val voterId = _uiState.value.currentUser.uid
+        val voterId = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
         val newPoll = SamajPanchayatPoll(
             id = pollId,
             titleHindi = titleHindi.trim().ifBlank { "समाज शिक्षा एवं युवा रोजगार पर नया पंचायती प्रस्ताव" },
@@ -2381,9 +2856,13 @@ class SamajViewModel : ViewModel() {
         val updatedPolls = SamajRepository.addPollRecord(newPoll)
         _uiState.update { state ->
             state.copy(
-                panchayatPolls = updatedPolls,
+                panchayatPolls = listOf(newPoll) + state.panchayatPolls.filterNot { it.id == pollId },
                 statusBannerMessage = "नया समाज पंचायत पोल सफलतापूर्वक प्रकाशित कर दिया गया है!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null && voterId.isNotBlank()) {
+            viewModelScope.launch { repo.createPoll(voterId, newPoll) }
         }
     }
 
@@ -2434,6 +2913,10 @@ class SamajViewModel : ViewModel() {
                 donationCauses = updatedCauses,
                 statusBannerMessage = "🏦 ट्रस्ट बैंक खाता, IFSC (${updatedConfig.ifscCode}), UPI ($cleanUpi) और QR कोड सफलतापूर्वक अपडेट हो गए हैं!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.saveTrustBankConfig(updatedConfig) }
         }
     }
 
@@ -2609,6 +3092,10 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "🗑️ सुपर एडमिन ने पोस्ट को समाज फ़ीड से स्थायी रूप से हटा दिया है।"
             )
         }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.deletePost(postId) }
+        }
     }
 
     fun adminDeleteReel(reelId: String) {
@@ -2617,6 +3104,10 @@ class SamajViewModel : ViewModel() {
                 reels = state.reels.filterNot { it.id == reelId },
                 statusBannerMessage = "🗑️ सुपर एडमिन ने रील को रील्स प्लेयर से स्थायी रूप से हटा दिया है।"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.deleteReel(reelId) }
         }
     }
 
@@ -2872,33 +3363,39 @@ class SamajViewModel : ViewModel() {
         reason: String
     ) {
         val reportSummary = "🚨 [$targetType • ID:$targetId] यूज़र: $authorName | कारण: $reason"
+        val currentState = _uiState.value
+        val targetPost = currentState.posts.find { it.id == targetId }
+        val targetReel = currentState.reels.find { it.id == targetId }
+        val resolvedAuthorId = targetPost?.authorId ?: targetReel?.authorId ?: "reported_usr_${System.currentTimeMillis()}"
+        val resolvedLocation = targetPost?.authorLocation ?: targetReel?.authorLocation ?: "भारत"
+        val snippet = when {
+            targetPost != null -> "पोस्ट: ${targetPost.bannerTitleHindi.ifBlank { targetPost.captionHindi }.take(95)}"
+            targetReel != null -> "रील: ${targetReel.reelTitleHindi.ifBlank { targetReel.captionHindi }.take(95)}"
+            else -> "$targetType सामग्री (ID: $targetId) — यूज़र द्वारा फ्लैग किया गया"
+        }
+        val newQueueItem = UgcModerationQueueItem(
+            reportId = "rep_${System.currentTimeMillis()}",
+            targetType = targetType.uppercase(),
+            targetId = targetId,
+            authorId = resolvedAuthorId,
+            authorName = authorName.ifBlank { "अज्ञात यूज़र" },
+            authorLocation = resolvedLocation,
+            contentPreviewHindi = snippet,
+            reasonHindi = reason,
+            reportedByHindi = "${currentState.currentUser.fullName} (${currentState.currentUser.district})",
+            reportedTimeHindi = "अभी (लाइव रिपोर्ट)"
+        )
         _uiState.update { state ->
-            val targetPost = state.posts.find { it.id == targetId }
-            val targetReel = state.reels.find { it.id == targetId }
-            val resolvedAuthorId = targetPost?.authorId ?: targetReel?.authorId ?: "reported_usr_${System.currentTimeMillis()}"
-            val resolvedLocation = targetPost?.authorLocation ?: targetReel?.authorLocation ?: "भारत"
-            val snippet = when {
-                targetPost != null -> "पोस्ट: ${targetPost.bannerTitleHindi.ifBlank { targetPost.captionHindi }.take(95)}"
-                targetReel != null -> "रील: ${targetReel.reelTitleHindi.ifBlank { targetReel.captionHindi }.take(95)}"
-                else -> "$targetType सामग्री (ID: $targetId) — यूज़र द्वारा फ्लैग किया गया"
-            }
-            val newQueueItem = UgcModerationQueueItem(
-                reportId = "rep_${System.currentTimeMillis()}",
-                targetType = targetType.uppercase(),
-                targetId = targetId,
-                authorId = resolvedAuthorId,
-                authorName = authorName.ifBlank { "अज्ञात यूज़र" },
-                authorLocation = resolvedLocation,
-                contentPreviewHindi = snippet,
-                reasonHindi = reason,
-                reportedByHindi = "${state.currentUser.fullName} (${state.currentUser.district})",
-                reportedTimeHindi = "अभी (लाइव रिपोर्ट)"
-            )
             state.copy(
                 ugcAbuseReports = listOf(reportSummary) + state.ugcAbuseReports,
                 ugcModerationQueue = listOf(newQueueItem) + state.ugcModerationQueue,
                 statusBannerMessage = "धन्यवाद, आपकी रिपोर्ट एडमिन टीम को भेज दी गई है।"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: currentState.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.submitAbuseReport(uid, newQueueItem) }
         }
     }
 
@@ -2921,7 +3418,7 @@ class SamajViewModel : ViewModel() {
         adminRole: AdminRole = AdminRole.DISTRICT_ADMIN
     ) {
         val cleanName = leaderNameHindi.trim().ifBlank { "कुंवर समाज पदाधिकारी" }
-        val cleanPhone = mobileNumber.trim().ifBlank { "+91 98290 00000" }
+        val cleanPhone = mobileNumber.trim()
         val cleanState = stateHindi.trim().ifBlank { "राजस्थान (Rajasthan)" }
         val cleanDistrict = districtHindi.trim().ifBlank { "जयपुर (Jaipur)" }
         val defaultTitle = if (adminRole == AdminRole.STATE_ADMIN) {
@@ -2966,6 +3463,10 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "👑 मुख्य प्रशासक द्वारा '$cleanName' को $cleanDistrict ($cleanState) हेतु '${adminRole.hindiBadge}' नियुक्त कर दिया गया है!"
             )
         }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.saveSubAdmin(newCoord) }
+        }
     }
 
     fun adminRevokeSubAdminCoordinator(coordinatorId: String) {
@@ -2984,6 +3485,10 @@ class SamajViewModel : ViewModel() {
                 allMembers = updatedMembers,
                 statusBannerMessage = "🚫 मुख्य प्रशासक द्वारा '${target?.leaderNameHindi ?: "उप-एडमिन"}' (${target?.districtHindi.orEmpty()}) के ${target?.adminRole?.hindiBadge ?: "एडमिन"} अधिकार निरस्त (Revoked) कर दिए गए हैं।"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.deleteSubAdmin(coordinatorId) }
         }
     }
 
@@ -3106,14 +3611,18 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "✅ रिपोर्ट (${item?.authorName ?: reportId}) की जांच कर 'रद्द (Dismissed)' कर दिया गया है।"
             )
         }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.resolveModerationItem(reportId) }
+        }
     }
 
     // Action 2: "पोस्ट हटाएं (Delete Post)"
     fun adminDeleteReportedContent(reportId: String) {
+        val item = _uiState.value.ugcModerationQueue.find { it.reportId == reportId }
+        val targetId = item?.targetId.orEmpty()
         _uiState.update { state ->
-            val item = state.ugcModerationQueue.find { it.reportId == reportId }
             val remainingQueue = state.ugcModerationQueue.filterNot { it.reportId == reportId }
-            val targetId = item?.targetId.orEmpty()
             val updatedPosts = state.posts
                 .filterNot { it.id == targetId }
                 .map { post ->
@@ -3130,6 +3639,15 @@ class SamajViewModel : ViewModel() {
                 reels = updatedReels,
                 statusBannerMessage = "🗑️ रिपोर्टेड ${item?.targetType ?: "कंटेंट"} ('${item?.authorName.orEmpty()}') को तुरंत हटा (Deleted) दिया गया है!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch {
+                repo.resolveModerationItem(reportId)
+                if (targetId.isNotBlank()) {
+                    if (item?.targetType == "REEL") repo.deleteReel(targetId) else repo.deletePost(targetId)
+                }
+            }
         }
     }
 
@@ -3158,6 +3676,10 @@ class SamajViewModel : ViewModel() {
                 reels = updatedReels,
                 statusBannerMessage = "🚫 यूजर '$authorName' को स्थायी रूप से प्रतिबंधित (Banned) कर दिया गया है और उनकी सभी पोस्ट/रील हटा दी गई हैं!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.resolveModerationItem(reportId) }
         }
     }
 
@@ -3222,6 +3744,14 @@ class SamajViewModel : ViewModel() {
                 homeDynamicBanners = listOf(autoBanner) + state.homeDynamicBanners,
                 statusBannerMessage = "📲 पुश नोटिफिकेशन '$cleanHeadline' सफलतापूर्वक $recipients समाज सदस्यों ($cleanDistrict) को प्रसारित कर दिया गया है!"
             )
+        }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch {
+                repo.saveBroadcast(uid, newBroadcast)
+                repo.saveAnnouncement(uid, autoBanner)
+            }
         }
     }
 
@@ -3375,6 +3905,11 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "🏛️ नया होम डायनामिक बैनर ('${cleanHeadline.take(38)}...') यूजर की होम स्क्रीन पर लाइव कर दिया गया है!"
             )
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.saveAnnouncement(uid, newBanner) }
+        }
     }
 
     fun adminToggleHomeBannerActive(bannerId: String) {
@@ -3426,6 +3961,10 @@ class SamajViewModel : ViewModel() {
                 homeDynamicBanners = remaining,
                 statusBannerMessage = "🗑️ होम नोटिस बैनर को स्थायी रूप से हटा दिया गया है।"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.deleteAnnouncement(bannerId) }
         }
     }
 
@@ -3507,66 +4046,23 @@ class SamajViewModel : ViewModel() {
     }
 
     fun deleteCurrentUserAccountAndData() {
-        _uiState.update { state ->
-            val currentUid = state.currentUser.uid
-            val currentName = state.currentUser.fullName
-            val remainingMembers = state.allMembers.filterNot {
-                it.uid == currentUid || it.fullName.equals(currentName, ignoreCase = true)
-            }
-            val remainingPosts = state.posts.filterNot {
-                it.authorId == currentUid ||
-                    it.authorId == "usr_current_01" ||
-                    it.authorId == "user_current_101" ||
-                    it.authorName.equals(currentName, ignoreCase = true)
-            }
-            val remainingReels = state.reels.filterNot {
-                it.authorId == currentUid ||
-                    it.authorId == "usr_current_01" ||
-                    it.authorId == "user_current_101" ||
-                    it.authorName.equals(currentName, ignoreCase = true)
-            }
-            val remainingDonors = state.bloodDonors.filterNot {
-                it.memberId == currentUid || it.donorName.equals(currentName, ignoreCase = true)
-            }
-            val remainingMatrimony = state.matrimonyProfiles.filterNot {
-                it.id == currentUid || it.fullName.equals(currentName, ignoreCase = true)
-            }
-            val cleanedRooms = state.chatRooms
-                .filterNot { it.type == ChatRoomType.DIRECT_MESSAGE }
-                .map { room ->
-                    room.copy(
-                        messages = room.messages.filterNot { msg ->
-                            msg.senderId == currentUid || msg.senderName.equals(currentName, ignoreCase = true)
-                        }
-                    )
+        val currentState = _uiState.value
+        val currentUid = currentState.firebaseAuthUid ?: currentState.currentUser.uid
+        val repo = firebaseRepo
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                if (repo != null && currentUid.isNotBlank()) {
+                    repo.deleteUserAccountData(currentUid)
                 }
-
-            try {
-                com.google.firebase.Firebase.auth.signOut()
-            } catch (_: Exception) {
+                stopLiveFirestoreSync()
+                runCatching { Firebase.auth.signOut() }
             }
-
-            state.copy(
+            _uiState.value = SamajUiState(
                 isShowingLoginScreen = true,
-                loginPhoneInput = "",
-                loginOtpInput = "",
-                isOtpStep = false,
-                loginError = null,
-                isAdminLoginModeOnOtpScreen = false,
-                isAdminLoggedIn = false,
-                isShowingAdminDashboard = false,
-                activeServiceModule = null,
-                currentTab = MainTab.HOME_HISTORY,
-                allMembers = remainingMembers,
-                posts = remainingPosts,
-                reels = remainingReels,
-                matrimonyProfiles = remainingMatrimony,
-                bloodDonors = remainingDonors,
-                isCurrentUserActiveDonor = false,
-                chatRooms = cleanedRooms,
-                activeChatRoomId = null,
-                isEditingProfile = false,
-                selectedProfileTab = 0,
+                isLoadingFeed = false,
+                isLoadingDirectory = false,
+                isLoadingEvents = false,
+                isLoadingProfile = false,
                 statusBannerMessage = "आपका अकाउंट, बायो-डाटा, पोस्ट्स और चैट स्थायी रूप से डिलीट कर दिए गए हैं।"
             )
         }
@@ -3610,13 +4106,13 @@ class SamajViewModel : ViewModel() {
         noticeHindi: String = "समाज ऐप मेंटेनेंस एवं डेटाबेस अपग्रेड कार्य प्रगति पर है, कृपया थोड़ी देर बाद पुनः प्रयास करें।",
         resumeTimeHindi: String = "आज सायं 08:00 बजे"
     ) {
+        val updatedConfig = _uiState.value.maintenanceConfig.copy(
+            isMaintenanceModeEnabled = enabled,
+            maintenanceNoticeHindi = noticeHindi.ifBlank { _uiState.value.maintenanceConfig.maintenanceNoticeHindi },
+            scheduledResumeTime = resumeTimeHindi.ifBlank { _uiState.value.maintenanceConfig.scheduledResumeTime },
+            lastToggledByAdmin = "मुख्य प्रशासक"
+        )
         _uiState.update { state ->
-            val updatedConfig = state.maintenanceConfig.copy(
-                isMaintenanceModeEnabled = enabled,
-                maintenanceNoticeHindi = noticeHindi.ifBlank { state.maintenanceConfig.maintenanceNoticeHindi },
-                scheduledResumeTime = resumeTimeHindi.ifBlank { state.maintenanceConfig.scheduledResumeTime },
-                lastToggledByAdmin = "मुख्य प्रशासक"
-            )
             state.copy(
                 maintenanceConfig = updatedConfig,
                 statusBannerMessage = if (enabled) {
@@ -3625,6 +4121,10 @@ class SamajViewModel : ViewModel() {
                     "✅ मेंटेनेंस मोड बंद (OFF)! ऐप सभी समाज सदस्यों के लिए सामान्य रूप से लाइव है।"
                 }
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.saveMaintenanceConfig(updatedConfig) }
         }
         recordAuditLog(
             actorName = "मुख्य प्रशासक",
@@ -3643,17 +4143,21 @@ class SamajViewModel : ViewModel() {
         releaseNotesHindi: String,
         simulatedClientCode: Int
     ) {
+        val nextConfig = _uiState.value.versionControlConfig.copy(
+            minimumSupportedVersionCode = minVersionCode.coerceAtLeast(1),
+            latestPlayStoreVersionName = latestVersionName.ifBlank { "v1.0.2" },
+            releaseNotesHindi = releaseNotesHindi.ifBlank { "नवीनतम सुरक्षा व वंशावली अपडेट" }
+        )
         _uiState.update { state ->
-            val nextConfig = state.versionControlConfig.copy(
-                minimumSupportedVersionCode = minVersionCode.coerceAtLeast(1),
-                latestPlayStoreVersionName = latestVersionName.ifBlank { "v2.5.0" },
-                releaseNotesHindi = releaseNotesHindi.ifBlank { "नवीनतम सुरक्षा व वंशावली अपडेट" }
-            )
             state.copy(
                 versionControlConfig = nextConfig,
                 simulatedClientVersionCode = simulatedClientCode,
                 statusBannerMessage = "📲 ऐप वर्जन नियंत्रण नीति अपडेट! न्यूनतम आवश्यक वर्जन: $minVersionCode ($latestVersionName)"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.saveVersionControlConfig(nextConfig) }
         }
         recordAuditLog(
             actorName = "मुख्य प्रशासक",
@@ -3707,6 +4211,11 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "💰 व्यय वाउचर #$cleanVoucher (₹$amountInr) सफलतापूर्वक लेजर में दर्ज कर दिया गया है!"
             )
         }
+        val repo = firebaseRepo
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch { repo.saveExpense(uid, newExpense) }
+        }
 
         recordAuditLog(
             actorName = "मुख्य प्रशासक",
@@ -3757,6 +4266,10 @@ class SamajViewModel : ViewModel() {
         )
         _uiState.update { state ->
             state.copy(auditLogs = listOf(newEntry) + state.auditLogs.take(50))
+        }
+        val repo = firebaseRepo
+        if (repo != null && _uiState.value.isAdminLoggedIn) {
+            viewModelScope.launch { repo.appendAuditLog(newEntry) }
         }
     }
 
@@ -3841,8 +4354,8 @@ class SamajViewModel : ViewModel() {
     // 7) APP-OPEN ANNOUNCEMENT POPUP BANNER SYSTEM (SUPER ADMIN CONTROLLED)
     // ========================================================================
     fun togglePopupBannerEnabled(enabled: Boolean) {
+        val updated = _uiState.value.popupBannerConfig.copy(isEnabled = enabled)
         _uiState.update { state ->
-            val updated = state.popupBannerConfig.copy(isEnabled = enabled)
             state.copy(
                 popupBannerConfig = updated,
                 statusBannerMessage = if (enabled) {
@@ -3851,6 +4364,10 @@ class SamajViewModel : ViewModel() {
                     "होम ऐप-ओपन पॉपअप बैनर निष्क्रिय (OFF) कर दिया गया है।"
                 }
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.savePopupBannerConfig(updated) }
         }
         recordAuditLog(
             actorName = "मुख्य प्रशासक",
@@ -3878,23 +4395,27 @@ class SamajViewModel : ViewModel() {
         val cleanDesc = descriptionHindi.trim().ifBlank { "अखिल भारतीय ओड राजपूत समाज नवीनतम सूचना।" }
         val cleanActionLabel = actionLabelHindi.trim().ifBlank { "अधिक जानकारी देखें" }
         val cleanDestinationUrl = destinationUrl.trim().ifBlank { actionUrl.trim() }
+        val updated = _uiState.value.popupBannerConfig.copy(
+            isEnabled = enabled,
+            imageUrl = cleanImg,
+            titleHindi = cleanTitle,
+            descriptionHindi = cleanDesc,
+            actionButtonTextHindi = cleanActionLabel,
+            destinationUrl = cleanDestinationUrl,
+            actionUrlOrTarget = cleanDestinationUrl,
+            lastUpdatedByAdmin = "मुख्य प्रशासक"
+        )
 
         _uiState.update { state ->
-            val updated = state.popupBannerConfig.copy(
-                isEnabled = enabled,
-                imageUrl = cleanImg,
-                titleHindi = cleanTitle,
-                descriptionHindi = cleanDesc,
-                actionButtonTextHindi = cleanActionLabel,
-                destinationUrl = cleanDestinationUrl,
-                actionUrlOrTarget = cleanDestinationUrl,
-                lastUpdatedByAdmin = "मुख्य प्रशासक"
-            )
             state.copy(
                 popupBannerConfig = updated,
-                hasDismissedPopupBannerInSession = false, // Reset dismissal so admin and users see the updated announcement!
+                hasDismissedPopupBannerInSession = false,
                 statusBannerMessage = "✨ होम पॉपअप घोषणा बैनर एवं डेस्टिनेशन लिंक सफलतापूर्वक अपडेट हो गया!"
             )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.savePopupBannerConfig(updated) }
         }
         recordAuditLog(
             actorName = "मुख्य प्रशासक",
@@ -3976,8 +4497,13 @@ class SamajViewModel : ViewModel() {
         donor: BloodDonorRecord,
         customDistressNoteHindi: String? = null
     ) {
-        val defaultHelperTemplate = EmergencyRadarSampleRepository.initialNearbyHelpers.first()
-        val mappedHelper = defaultHelperTemplate.copy(
+        val baseLoc = EmergencyRadarSampleRepository.defaultDistressedUserLocation
+        val donorLoc = EmergencyLatLng(
+            latitude = baseLoc.latitude + 0.0045,
+            longitude = baseLoc.longitude + 0.0045,
+            landmarkHindi = "${donor.tehsil}, ${donor.district}"
+        )
+        val mappedHelper = NearbyEmergencyHelper(
             id = "donor_hlp_${donor.id}",
             helperNameHindi = donor.donorName,
             gotraHindi = "सूर्यवंशी रक्तदाता (${donor.bloodGroup.label})",
@@ -3989,7 +4515,23 @@ class SamajViewModel : ViewModel() {
             vehicleTypeHindi = "🚗 त्वरित सहायता वाहन (${donor.tehsil})",
             isDrivingCar = true,
             currentLandmarkHindi = "${donor.tehsil}, ${donor.district}",
-            contactPhone = donor.contactPhone
+            contactPhone = donor.contactPhone,
+            avatarStyleId = 1,
+            helperLocation = donorLoc,
+            routeWaypointsToUser = listOf(
+                EmergencyRouteWaypoint(
+                    point = donorLoc,
+                    distanceFromStartMeters = 0,
+                    instructionHindi = "मुख्य मार्ग से पीड़ित सदस्य की ओर प्रस्थान",
+                    roadNameHindi = "${donor.tehsil} मुख्य मार्ग"
+                ),
+                EmergencyRouteWaypoint(
+                    point = baseLoc,
+                    distanceFromStartMeters = 650,
+                    instructionHindi = "गंतव्य स्थान पर पहुँच गए",
+                    roadNameHindi = "आपातकालीन सहायता बिंदु"
+                )
+            )
         )
         val note = customDistressNoteHindi?.takeIf { it.isNotBlank() }
             ?: "🩸 आपातकालीन रक्त (${donor.bloodGroup.label}) व तत्काल सहायता की आवश्यकता — कृपया लाइव लोकेशन पर पधारें।"

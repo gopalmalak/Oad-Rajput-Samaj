@@ -1,0 +1,376 @@
+const { describe, it, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+const {
+  initializeTestEnvironment,
+  assertSucceeds,
+  assertFails,
+} = require("@firebase/rules-unit-testing");
+
+const PROJECT_ID = "oad-rajput-samaj-84053";
+
+let testEnv;
+
+function pastDate() {
+  return new Date(Date.now() - 5000);
+}
+
+before(async () => {
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules: fs.readFileSync("firestore.rules", "utf8"),
+      host: "127.0.0.1",
+      port: 8085,
+    },
+  });
+});
+
+beforeEach(async () => {
+  await testEnv.clearFirestore();
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
+  it("denies all unauthenticated reads and writes", async () => {
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    const now = pastDate();
+
+    await assertFails(anonDb.collection("users").doc("u1").get());
+    await assertFails(anonDb.collection("members").where("visibility", "==", "PUBLIC").get());
+    await assertFails(anonDb.collection("posts").where("visibility", "==", "PUBLIC").get());
+    await assertFails(anonDb.collection("admin_config").doc("maintenance").get());
+    await assertFails(
+      anonDb.collection("posts").doc("p1").set({
+        ownerUid: "u1",
+        visibility: "PUBLIC",
+        authorName: "Anon",
+        captionHindi: "Test",
+        likesCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  });
+
+  it("enforces strict PII isolation and anti-escalation on /users/{uid}", async () => {
+    const aliceDb = testEnv
+      .authenticatedContext("alice", { email: "alice@example.com", email_verified: true })
+      .firestore();
+    const bobDb = testEnv
+      .authenticatedContext("bob", { email: "bob@example.com", email_verified: true })
+      .firestore();
+    const now = pastDate();
+
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").set({
+        uid: "alice",
+        fullName: "कुंवर एलिस सिंह",
+        email: "alice@example.com",
+        phone: "+919800000001",
+        district: "जयपुर",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    await assertSucceeds(aliceDb.collection("users").doc("alice").get());
+    await assertFails(bobDb.collection("users").doc("alice").get());
+    await assertFails(bobDb.collection("users").get());
+
+    // Anti-escalation: user cannot set adminRole
+    await assertFails(
+      aliceDb.collection("users").doc("alice").set({
+        uid: "alice",
+        fullName: "कुंवर एलिस सिंह",
+        adminRole: "SUPER_ADMIN",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Account deletion by owner succeeds
+    await assertSucceeds(aliceDb.collection("users").doc("alice").delete());
+  });
+
+  it("enforces /members directory public query parity and blocks PII email field", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const now = pastDate();
+
+    // Reject if email PII is written to public directory
+    await assertFails(
+      aliceDb.collection("members").doc("alice").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        fullName: "ठाकुर एलिस",
+        email: "leak@example.com",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Valid public member entry succeeds
+    await assertSucceeds(
+      aliceDb.collection("members").doc("alice").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        fullName: "ठाकुर एलिस",
+        district: "जयपुर",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Public directory query succeeds
+    await assertSucceeds(bobDb.collection("members").where("visibility", "==", "PUBLIC").get());
+
+    // Non-owner delete fails
+    await assertFails(bobDb.collection("members").doc("alice").delete());
+  });
+
+  it("allows signed-in users to create posts, like/comment on others, and restricts delete to owner/admin", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const adminDb = testEnv
+      .authenticatedContext("super_uid", {
+        email: "GopalMalak71@gmail.com",
+        email_verified: true,
+      })
+      .firestore();
+    const now = pastDate();
+
+    await assertSucceeds(
+      aliceDb.collection("posts").doc("post_1").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        authorName: "ठाकुर एलिस",
+        captionHindi: "जय माता जसमा ओडन",
+        likesCount: 0,
+        likedByUids: [],
+        comments: [],
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    await assertSucceeds(bobDb.collection("posts").where("visibility", "==", "PUBLIC").get());
+
+    await assertSucceeds(
+      bobDb.collection("posts").doc("post_1").update({
+        likesCount: 1,
+        likedByUids: ["bob"],
+        updatedAt: pastDate(),
+      })
+    );
+
+    await assertFails(
+      bobDb.collection("posts").doc("post_1").update({
+        captionHindi: "Tampered caption",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertFails(bobDb.collection("posts").doc("post_1").delete());
+
+    // Super Admin can moderate/delete
+    await assertSucceeds(adminDb.collection("posts").doc("post_1").delete());
+  });
+
+  it("enforces user-scoped isolation on /donation_receipts and /dharmashala_bookings", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const now = pastDate();
+
+    await assertSucceeds(
+      aliceDb.collection("donation_receipts").doc("rcpt_1").set({
+        userId: "alice",
+        refId: "OAD-RCPT-2026-1001",
+        amountInr: 1100,
+        createdAt: now,
+      })
+    );
+
+    await assertSucceeds(
+      aliceDb.collection("dharmashala_bookings").doc("bk_1").set({
+        userId: "alice",
+        refId: "BK-OAD-1001",
+        bhavanName: "पाटन धाम धर्मशाला",
+        createdAt: now,
+      })
+    );
+
+    await assertSucceeds(
+      aliceDb.collection("donation_receipts").where("userId", "==", "alice").get()
+    );
+    await assertSucceeds(
+      aliceDb.collection("dharmashala_bookings").where("userId", "==", "alice").get()
+    );
+
+    await assertFails(bobDb.collection("donation_receipts").doc("rcpt_1").get());
+    await assertFails(bobDb.collection("dharmashala_bookings").doc("bk_1").get());
+  });
+
+  it("enforces participant-only access on private /chat_rooms and messages", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const eveDb = testEnv.authenticatedContext("eve").firestore();
+    const now = pastDate();
+
+    await assertSucceeds(
+      aliceDb.collection("chat_rooms").doc("dm_alice_bob").set({
+        chatId: "dm_alice_bob",
+        type: "DIRECT_MESSAGE",
+        title: "बॉब",
+        isGroup: false,
+        participantUids: ["alice", "bob"],
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    await assertSucceeds(
+      aliceDb
+        .collection("chat_rooms")
+        .doc("dm_alice_bob")
+        .collection("messages")
+        .doc("m1")
+        .set({
+          senderId: "alice",
+          senderName: "एलिस",
+          text: "जय माता जसमा!",
+          createdAt: now,
+        })
+    );
+    await assertSucceeds(
+      bobDb
+        .collection("chat_rooms")
+        .doc("dm_alice_bob")
+        .collection("messages")
+        .doc("m1")
+        .get()
+    );
+
+    // Non-participant Eve is denied
+    await assertFails(eveDb.collection("chat_rooms").doc("dm_alice_bob").get());
+    await assertFails(
+      eveDb
+        .collection("chat_rooms")
+        .doc("dm_alice_bob")
+        .collection("messages")
+        .doc("m1")
+        .get()
+    );
+    await assertFails(
+      eveDb
+        .collection("chat_rooms")
+        .doc("dm_alice_bob")
+        .collection("messages")
+        .doc("m2")
+        .set({
+          senderId: "eve",
+          senderName: "ईव",
+          text: "Intruder",
+          createdAt: now,
+        })
+    );
+  });
+
+  it("restricts admin_config, announcements, sub_admins, and audit_logs to verified Admins", async () => {
+    const regularDb = testEnv
+      .authenticatedContext("regular_user", {
+        email: "user@example.com",
+        email_verified: true,
+      })
+      .firestore();
+    const unverifiedAdminDb = testEnv
+      .authenticatedContext("fake_admin", {
+        email: "GopalMalak71@gmail.com",
+        email_verified: false,
+      })
+      .firestore();
+    const superAdminDb = testEnv
+      .authenticatedContext("super_admin", {
+        email: "GopalMalak71@gmail.com",
+        email_verified: true,
+      })
+      .firestore();
+    const now = pastDate();
+
+    await assertFails(regularDb.collection("admin_config").doc("super_admin").get());
+    await assertFails(unverifiedAdminDb.collection("admin_config").doc("super_admin").get());
+    await assertFails(
+      regularDb.collection("admin_config").doc("maintenance").set({
+        isMaintenanceModeEnabled: true,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      regularDb.collection("announcements").doc("ann_1").set({
+        ownerUid: "regular_user",
+        visibility: "PUBLIC",
+        headlineHindi: "Unauthorized",
+        messageHindi: "Blocked",
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(regularDb.collection("sub_admins").get());
+    await assertFails(regularDb.collection("audit_logs").get());
+
+    // Regular user can read public app config and submit UGC report
+    await assertSucceeds(regularDb.collection("admin_config").doc("maintenance").get());
+    await assertSucceeds(
+      regularDb.collection("moderation_queue").doc("rep_1").set({
+        reporterUid: "regular_user",
+        targetType: "POST",
+        targetId: "post_1",
+        reasonHindi: "Spam",
+        createdAt: now,
+      })
+    );
+    await assertFails(regularDb.collection("moderation_queue").get());
+
+    // Verified Super Admin succeeds
+    await assertSucceeds(superAdminDb.collection("admin_config").doc("super_admin").get());
+    await assertSucceeds(
+      superAdminDb.collection("admin_config").doc("maintenance").set({
+        isMaintenanceModeEnabled: false,
+        maintenanceNoticeHindi: "Live",
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(
+      superAdminDb.collection("announcements").doc("ann_1").set({
+        ownerUid: "super_admin",
+        visibility: "PUBLIC",
+        headlineHindi: "माता जसमा जयंती महोत्सव",
+        messageHindi: "सभी समाज बंधु सादर आमंत्रित हैं।",
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(
+      superAdminDb.collection("sub_admins").doc("coord_1").set({
+        leaderNameHindi: "प्रदेश प्रभारी",
+        stateHindi: "राजस्थान",
+        isActive: true,
+        createdAt: now,
+      })
+    );
+    await assertSucceeds(
+      superAdminDb.collection("audit_logs").doc("aud_1").set({
+        actorNameHindi: "मुख्य प्रशासक",
+        actionSummaryHindi: "घोषणा प्रकाशित",
+        createdAt: now,
+      })
+    );
+    // Audit logs are immutable even for admins
+    await assertFails(superAdminDb.collection("audit_logs").doc("aud_1").delete());
+  });
+});

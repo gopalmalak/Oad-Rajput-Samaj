@@ -69,7 +69,8 @@ import com.example.model.AreaType
 import com.example.model.LgdLocationRegistry
 import com.example.model.SamajMember
 import com.example.model.WorkType
-import com.example.ui.components.AdmobBannerAd
+import com.example.ui.components.SamajEmptyStateCard
+import com.example.ui.components.SamajLoadingIndicator
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.UgcThreeDotsMenuButton
 import com.example.ui.theme.BrightGold
@@ -293,36 +294,32 @@ fun DirectorySearchScreen(
                 )
             }
 
-            if (members.isEmpty()) {
+            if (uiState.isLoadingDirectory) {
                 item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
-                        border = BorderStroke(1.dp, HeritageGold)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "चयनित फ़िल्टर में कोई सदस्य नहीं मिला",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    color = RoyalMaroon,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Button(
-                                onClick = onClearAllFilters,
-                                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
-                            ) {
-                                Text("सभी फ़िल्टर रीसेट करें (Show All)")
-                            }
-                        }
-                    }
+                    SamajLoadingIndicator(messageHindi = "सदस्य डायरेक्टरी लोड हो रही है...")
+                }
+            } else if (members.isEmpty()) {
+                item {
+                    val hasActiveFilters = uiState.searchQuery.isNotBlank() ||
+                        uiState.filterAreaType != null ||
+                        uiState.filterState != null ||
+                        uiState.filterDistrict != null ||
+                        uiState.filterTehsilOrCity != null ||
+                        uiState.filterVillage != null
+                    SamajEmptyStateCard(
+                        titleHindi = if (hasActiveFilters) {
+                            "चयनित फ़िल्टर में कोई सदस्य नहीं मिला"
+                        } else {
+                            "अभी कोई जानकारी उपलब्ध नहीं है"
+                        },
+                        subtitleHindi = if (hasActiveFilters) {
+                            "कृपया अन्य फ़िल्टर चुनें या सभी फ़िल्टर रीसेट करें।"
+                        } else {
+                            "प्रोफाइल टैब में जाकर अपना बायो-डाटा सेव करें ताकि आप डायरेक्टरी में जुड़ सकें।"
+                        },
+                        actionLabelHindi = if (hasActiveFilters) "सभी फ़िल्टर रीसेट करें (Show All)" else null,
+                        onActionClick = if (hasActiveFilters) onClearAllFilters else null
+                    )
                 }
             } else {
                 items(members, key = { it.uid }) { member ->
@@ -340,11 +337,6 @@ fun DirectorySearchScreen(
                 }
 
                 item {
-                    AdmobBannerAd(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp)
-                    )
                     Spacer(modifier = Modifier.height(24.dp))
                 }
             }

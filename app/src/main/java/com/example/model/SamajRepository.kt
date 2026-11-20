@@ -29,49 +29,49 @@ object SamajRepository {
 
     private var prefs: SharedPreferences? = null
 
-    private val _bloodDonorsFlow = MutableStateFlow(CommunityUtilitySampleRepository.initialBloodDonors)
+    private val _bloodDonorsFlow = MutableStateFlow<List<BloodDonorRecord>>(emptyList())
     val bloodDonorsFlow: StateFlow<List<BloodDonorRecord>> = _bloodDonorsFlow.asStateFlow()
 
-    private val _bloodSosRequestsFlow = MutableStateFlow(CommunityUtilitySampleRepository.initialBloodSosRequests)
+    private val _bloodSosRequestsFlow = MutableStateFlow<List<BloodSosRequest>>(emptyList())
     val bloodSosRequestsFlow: StateFlow<List<BloodSosRequest>> = _bloodSosRequestsFlow.asStateFlow()
 
-    private val _matrimonyProfilesFlow = MutableStateFlow(CommunityUtilitySampleRepository.initialMatrimonyProfiles)
+    private val _matrimonyProfilesFlow = MutableStateFlow<List<MatrimonyProfile>>(emptyList())
     val matrimonyProfilesFlow: StateFlow<List<MatrimonyProfile>> = _matrimonyProfilesFlow.asStateFlow()
 
-    private val _jobPostingsFlow = MutableStateFlow(CommunityUtilitySampleRepository.initialJobListings)
+    private val _jobPostingsFlow = MutableStateFlow<List<JobPosting>>(emptyList())
     val jobPostingsFlow: StateFlow<List<JobPosting>> = _jobPostingsFlow.asStateFlow()
 
-    private val _businessListingsFlow = MutableStateFlow(CommunityUtilitySampleRepository.initialBusinessListings)
+    private val _businessListingsFlow = MutableStateFlow<List<BusinessListing>>(emptyList())
     val businessListingsFlow: StateFlow<List<BusinessListing>> = _businessListingsFlow.asStateFlow()
 
-    private val _dharmashalaListingsFlow = MutableStateFlow(CommunityEnterpriseSampleRepository.initialDharmashalaListings)
+    private val _dharmashalaListingsFlow = MutableStateFlow<List<DharmashalaStayListing>>(emptyList())
     val dharmashalaListingsFlow: StateFlow<List<DharmashalaStayListing>> = _dharmashalaListingsFlow.asStateFlow()
 
-    private val _dharmashalaBookingsFlow = MutableStateFlow(CommunityEnterpriseSampleRepository.initialDharmashalaBookings)
+    private val _dharmashalaBookingsFlow = MutableStateFlow<List<DharmashalaBooking>>(emptyList())
     val dharmashalaBookingsFlow: StateFlow<List<DharmashalaBooking>> = _dharmashalaBookingsFlow.asStateFlow()
 
-    private val _pollRecordsFlow = MutableStateFlow(CommunityEnterpriseSampleRepository.initialPanchayatPolls)
+    private val _pollRecordsFlow = MutableStateFlow<List<PollRecord>>(emptyList())
     val pollRecordsFlow: StateFlow<List<PollRecord>> = _pollRecordsFlow.asStateFlow()
 
-    private val _donationCausesFlow = MutableStateFlow(CommunityEnterpriseSampleRepository.initialDonationCauses)
+    private val _donationCausesFlow = MutableStateFlow<List<DonationCauseItem>>(emptyList())
     val donationCausesFlow: StateFlow<List<DonationCauseItem>> = _donationCausesFlow.asStateFlow()
 
-    private val _donationReceiptsFlow = MutableStateFlow(CommunityEnterpriseSampleRepository.initialDonationReceipts)
+    private val _donationReceiptsFlow = MutableStateFlow<List<DigitalDonationReceipt>>(emptyList())
     val donationReceiptsFlow: StateFlow<List<DigitalDonationReceipt>> = _donationReceiptsFlow.asStateFlow()
 
-    private val _calendarEventsFlow = MutableStateFlow(CommunityUtilitySampleRepository.initialCalendarEvents)
+    private val _calendarEventsFlow = MutableStateFlow<List<SamajCalendarEvent>>(emptyList())
     val calendarEventsFlow: StateFlow<List<SamajCalendarEvent>> = _calendarEventsFlow.asStateFlow()
 
-    private val _condolenceNoticesFlow = MutableStateFlow(CommunityUtilitySampleRepository.initialCondolenceNotices)
+    private val _condolenceNoticesFlow = MutableStateFlow<List<CondolenceNotice>>(emptyList())
     val condolenceNoticesFlow: StateFlow<List<CondolenceNotice>> = _condolenceNoticesFlow.asStateFlow()
 
     private val _currentUserBloodGroupFlow = MutableStateFlow(BloodGroup.O_POS)
     val currentUserBloodGroupFlow: StateFlow<BloodGroup> = _currentUserBloodGroupFlow.asStateFlow()
 
-    private val _isCurrentUserActiveDonorFlow = MutableStateFlow(true)
+    private val _isCurrentUserActiveDonorFlow = MutableStateFlow(false)
     val isCurrentUserActiveDonorFlow: StateFlow<Boolean> = _isCurrentUserActiveDonorFlow.asStateFlow()
 
-    private val _currentUserAllowBloodCallFlow = MutableStateFlow(true)
+    private val _currentUserAllowBloodCallFlow = MutableStateFlow(false)
     val currentUserAllowBloodCallFlow: StateFlow<Boolean> = _currentUserAllowBloodCallFlow.asStateFlow()
 
     /**
@@ -244,7 +244,8 @@ object SamajRepository {
         roomTypeLabel: String = "परिवार AC/Non-AC कक्ष"
     ): Pair<List<DharmashalaStayListing>, List<DharmashalaBooking>> {
         val facility = _dharmashalaListingsFlow.value.find { it.id == facilityId }
-            ?: _dharmashalaListingsFlow.value.first()
+            ?: _dharmashalaListingsFlow.value.firstOrNull()
+            ?: return _dharmashalaListingsFlow.value to _dharmashalaBookingsFlow.value
         val cleanCount = guestsOrBedsCount.coerceIn(1, 10)
         val bookingRef = "BK-OAD-${(1000..9999).random()}"
 

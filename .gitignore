@@ -30,3 +30,7 @@ upload-keystore.jks
 *.aab
 /build-outputs/
 
+# Firebase Emulator Logs
+*-debug.log
+
+
