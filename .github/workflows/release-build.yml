@@ -30,9 +30,13 @@ jobs:
           find . -type f -name "libs.versions.toml" -exec sed -i 's/"2.3.5"/"2.0.20-1.0.24"/g' {} +
           find . -type f -name "build.gradle.kts" -exec sed -i 's/2.3.5/2.0.20-1.0.24/g' {} +
 
-          # 2. Bump versionCode to 3
+          # 2. Bump versionCode to 4
           sed -i 's/versionCode = 1/versionCode = 4/g' app/build.gradle.kts
+          sed -i 's/versionCode = 2/versionCode = 4/g' app/build.gradle.kts
+          sed -i 's/versionCode = 3/versionCode = 4/g' app/build.gradle.kts
           sed -i 's/versionName = "1.0"/versionName = "1.0.3"/g' app/build.gradle.kts
+          sed -i 's/versionName = "1.0.1"/versionName = "1.0.3"/g' app/build.gradle.kts
+          sed -i 's/versionName = "1.0.2"/versionName = "1.0.3"/g' app/build.gradle.kts
 
           # 3. Disable R8/ProGuard minification to prevent release crash
           sed -i 's/isMinifyEnabled = true/isMinifyEnabled = false/g' app/build.gradle.kts
@@ -68,4 +72,3 @@ jobs:
           path: |
             app/build/outputs/bundle/release/*.aab
             keystore.jks
-            
