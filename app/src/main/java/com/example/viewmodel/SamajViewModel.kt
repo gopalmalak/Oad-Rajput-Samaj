@@ -1371,7 +1371,8 @@ class SamajViewModel : ViewModel() {
                 showAdminEmailLoginDialog = show,
                 adminEmailAuthError = null,
                 isAuthenticatingAdminEmail = if (!show) false else it.isAuthenticatingAdminEmail,
-                adminLoginPasswordInput = if (!show) "" else it.adminLoginPasswordInput
+                adminLoginEmailInput = "",
+                adminLoginPasswordInput = ""
             )
         }
     }
@@ -1404,7 +1405,7 @@ class SamajViewModel : ViewModel() {
             _uiState.update {
                 it.copy(
                     isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "कृपया सुपर एडमिन ईमेल और पासवर्ड दर्ज करें या अपने अधिकृत Google खाते ($AUTHORIZED_SUPER_ADMIN_EMAIL) से साइन-इन करें।"
+                    adminEmailAuthError = "कृपया अपना अधिकृत सुपर एडमिन ईमेल और पासवर्ड दर्ज करें या अपने अधिकृत Google खाते से साइन-इन करें।"
                 )
             }
             return
@@ -1419,7 +1420,7 @@ class SamajViewModel : ViewModel() {
             _uiState.update {
                 it.copy(
                     isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "⛔ अस्वीकृत! यह Google खाता (${currentUser.email}) सुपर एडमिन के रूप में अधिकृत नहीं है। केवल अधिकृत सुपर एडमिन ($AUTHORIZED_SUPER_ADMIN_EMAIL) ही यह पैनल खोल सकते हैं।"
+                    adminEmailAuthError = "⛔ अस्वीकृत! यह Google खाता (${currentUser.email}) सुपर एडमिन के रूप में अधिकृत नहीं है। केवल अधिकृत सुपर एडमिन ही यह पैनल खोल सकते हैं।"
                 )
             }
             return
@@ -1484,23 +1485,44 @@ class SamajViewModel : ViewModel() {
         emailInput: String = _uiState.value.adminLoginEmailInput,
         passwordInput: String = _uiState.value.adminLoginPasswordInput
     ) {
-        val cleanEmail = emailInput.trim().lowercase()
-        val cleanPassword = passwordInput.trim()
+        val cleanEmail = emailInput.trim()
 
-        if (cleanEmail.isBlank() || !cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+        if (cleanEmail.isBlank()) {
             _uiState.update {
                 it.copy(
                     isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "कृपया मान्य सुपर एडमिन ईमेल पता दर्ज करें ($AUTHORIZED_SUPER_ADMIN_EMAIL)"
+                    adminEmailAuthError = "कृपया अपना अधिकृत सुपर एडमिन ईमेल दर्ज करें।"
                 )
             }
             return
         }
-        if (cleanPassword.length < 6) {
+
+        val emailPattern = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+        if (!emailPattern.matches(cleanEmail)) {
             _uiState.update {
                 it.copy(
                     isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "कृपया कम से कम 6 अक्षरों का सुपर एडमिन पासवर्ड दर्ज करें"
+                    adminEmailAuthError = "कृपया सही ईमेल फॉर्मेट दर्ज करें (उदा. name@gmail.com)।"
+                )
+            }
+            return
+        }
+
+        if (passwordInput.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "कृपया पासवर्ड दर्ज करें।"
+                )
+            }
+            return
+        }
+
+        if (passwordInput.length < 6) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "कृपया कम से कम 6 अक्षरों का पासवर्ड दर्ज करें।"
                 )
             }
             return
@@ -1511,7 +1533,7 @@ class SamajViewModel : ViewModel() {
             _uiState.update {
                 it.copy(
                     isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "⛔ अस्वीकृत! केवल अधिकृत सुपर एडमिन ईमेल ($AUTHORIZED_SUPER_ADMIN_EMAIL) ही सुपर एडमिन पैनल में प्रवेश कर सकता है। सामान्य सदस्य लॉगिन के लिए मुख्य स्क्रीन का उपयोग करें।"
+                    adminEmailAuthError = "⛔ अस्वीकृत! यह ईमेल सुपर एडमिन के रूप में अधिकृत नहीं है। सामान्य सदस्य लॉगिन के लिए मुख्य स्क्रीन का उपयोग करें।"
                 )
             }
             return
@@ -1539,7 +1561,7 @@ class SamajViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val authResult = Firebase.auth
-                    .signInWithEmailAndPassword(cleanEmail, cleanPassword)
+                    .signInWithEmailAndPassword(cleanEmail, passwordInput)
                     .await()
                 val signedInUser = authResult.user
                 if (signedInUser == null) {
@@ -1638,7 +1660,7 @@ class SamajViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "❌ यह सुपर एडमिन ईमेल खाता Firebase Auth में पंजीकृत नहीं है।"
+                        adminEmailAuthError = "❌ Firebase Auth त्रुटि (${e.errorCode}): यह ईमेल खाता Firebase Auth में पंजीकृत नहीं है। ${e.localizedMessage.orEmpty()}"
                     )
                 }
             } catch (e: FirebaseAuthInvalidCredentialsException) {
@@ -1646,15 +1668,15 @@ class SamajViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "❌ ईमेल या पासवर्ड गलत है। कृपया सही सुपर एडमिन क्रेडेंशियल दर्ज करें।"
+                        adminEmailAuthError = "❌ Firebase Auth त्रुटि (${e.errorCode}): ईमेल या पासवर्ड गलत है। ${e.localizedMessage.orEmpty()}"
                     )
                 }
             } catch (e: FirebaseAuthException) {
                 pendingOpenAdminDashboardAfterAuth = false
                 val msg = if (e.errorCode.equals("ERROR_OPERATION_NOT_ALLOWED", ignoreCase = true)) {
-                    "⚠️ Firebase Console → Authentication → Sign-in method में 'Email/Password' विकल्प सक्षम करें, या नीचे Google से सुपर एडमिन सत्यापित करें।"
+                    "⚠️ Firebase Console → Authentication → Sign-in method में 'Email/Password' विकल्प सक्षम करें, या नीचे Google से सुपर एडमिन सत्यापित करें। (${e.errorCode})"
                 } else {
-                    "❌ सुपर एडमिन लॉगिन विफल: ${e.localizedMessage ?: e.errorCode}"
+                    "❌ Firebase Auth त्रुटि (${e.errorCode}): ${e.localizedMessage ?: "सुपर एडमिन लॉगिन विफल"}"
                 }
                 _uiState.update {
                     it.copy(
@@ -1668,7 +1690,7 @@ class SamajViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "❌ सुपर एडमिन लॉगिन त्रुटि: ${e.localizedMessage ?: "कृपया इंटरनेट और क्रेडेंशियल जाँचें"}"
+                        adminEmailAuthError = "❌ सुपर एडमिन लॉगिन त्रुटि: ${e.localizedMessage ?: e.message ?: "कृपया इंटरनेट और क्रेडेंशियल जाँचें"}"
                     )
                 }
             }
@@ -1691,6 +1713,7 @@ class SamajViewModel : ViewModel() {
             it.copy(
                 isAuthenticatingAdminEmail = false,
                 adminEmailAuthError = null,
+                adminLoginEmailInput = "",
                 adminLoginPasswordInput = "",
                 showAdminEmailLoginDialog = false,
                 isAdminLoggedIn = true,
@@ -1768,6 +1791,8 @@ class SamajViewModel : ViewModel() {
                         isShowingAdminDashboard = false,
                         showAdminEmailLoginDialog = true,
                         isAdminLoginModeOnOtpScreen = false,
+                        adminLoginEmailInput = "",
+                        adminLoginPasswordInput = "",
                         adminEmailAuthError = null
                     )
                 } else {

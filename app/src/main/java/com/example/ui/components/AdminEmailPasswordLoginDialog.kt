@@ -243,7 +243,7 @@ fun AdminEmailPasswordLoginDialog(
                         .fillMaxWidth()
                         .testTag("admin_email_input"),
                     label = { Text("सुपर एडमिन ईमेल (Super Admin Email)") },
-                    placeholder = { Text("gopalmalak71@gmail.com") },
+                    placeholder = { Text("अपना अधिकृत सुपर एडमिन ईमेल दर्ज करें") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Email,
