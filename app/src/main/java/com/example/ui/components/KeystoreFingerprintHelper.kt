@@ -696,10 +696,8 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    if (!SamajApplication.ensureFirebaseInitialized(context)) {
-        onAuthError("Firebase प्रारंभ नहीं हो सका। कृपया ऐप को पुनः खोलें या google-services.json सत्यापित करें।")
-        return
-    }
+    // Ensure FirebaseApp is initialized (default google-services or manual FirebaseOptions fallback)
+    SamajApplication.ensureFirebaseInitialized(context)
     val clientId = try {
         context.getString(R.string.default_web_client_id).trim()
     } catch (e: Exception) {
@@ -722,10 +720,7 @@ fun onGoogleSignInClicked(
             val result = credentialManager.getCredential(activityContext, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                if (!SamajApplication.ensureFirebaseInitialized(activityContext)) {
-                    onAuthError("Firebase प्रारंभ नहीं हुआ है। कृपया पुनः प्रयास करें।")
-                    return@launch
-                }
+                SamajApplication.ensureFirebaseInitialized(activityContext)
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
                 val authResult = Firebase.auth.signInWithCredential(authCredential).await()

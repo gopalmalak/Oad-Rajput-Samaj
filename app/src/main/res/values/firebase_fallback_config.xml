@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fallback Firebase client options matching app/google-services.json for com.aistudio.oadrajputsamaj.kxmzpq -->
+    <string name="fallback_firebase_app_id" translatable="false">1:507532524254:android:ab9908c9fe6ee7314ee04f</string>
+    <string name="fallback_firebase_api_key" translatable="false">AIzaSyAF21FxQMUwjpMx2m1paRI-E-jSaH077OI</string>
+    <string name="fallback_firebase_project_id" translatable="false">oad-rajput-samaj-84053</string>
+    <string name="fallback_firebase_gcm_sender_id" translatable="false">507532524254</string>
+    <string name="fallback_firebase_storage_bucket" translatable="false">oad-rajput-samaj-84053.firebasestorage.app</string>
+    <string name="fallback_firebase_database_url" translatable="false">https://oad-rajput-samaj-84053-default-rtdb.firebaseio.com</string>
+</resources>

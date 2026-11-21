@@ -145,11 +145,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Initialize default FirebaseApp FIRST inside try-catch before any Auth/Sign-In/Compose call
+        // Initialize default FirebaseApp FIRST inside try-catch (with FirebaseOptions fallback)
         try {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this)
-            }
             SamajApplication.ensureFirebaseInitialized(this)
         } catch (t: Throwable) {
             android.util.Log.w("MainActivity", "FirebaseApp init warning: ${t.message}")

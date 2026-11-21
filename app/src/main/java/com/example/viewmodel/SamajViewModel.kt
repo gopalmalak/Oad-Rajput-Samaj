@@ -181,12 +181,12 @@ data class SamajUiState(
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
-        currentClientVersionCode = 7,
+        currentClientVersionCode = 8,
         minimumSupportedVersionCode = 1,
-        latestPlayStoreVersionName = "1.0.6",
+        latestPlayStoreVersionName = "1.0.7",
         isForceUpdateActive = false
     ),
-    val simulatedClientVersionCode: Int = 7,
+    val simulatedClientVersionCode: Int = 8,
     val communityExpenses: List<CommunityExpenseRecord> = emptyList(),
     val auditLogs: List<AdminAuditLogEntry> = emptyList(),
     val toxicWordFilterConfig: ToxicWordFilterConfig = ToxicWordFilterConfig(totalFilteredAttempts = 0),
@@ -1015,15 +1015,8 @@ class SamajViewModel : ViewModel() {
             return
         }
 
-        if (!SamajApplication.ensureFirebaseInitialized(activity)) {
-            _uiState.update {
-                it.copy(
-                    isSendingOtp = false,
-                    loginError = "Firebase सेवा प्रारंभ नहीं हो सकी। कृपया ऐप को पुनः खोलें या Google Sign-In का उपयोग करें।"
-                )
-            }
-            return
-        }
+        // Ensure FirebaseApp is initialized (default google-services or manual FirebaseOptions fallback)
+        SamajApplication.ensureFirebaseInitialized(activity)
 
         _uiState.update {
             it.copy(
@@ -1390,14 +1383,8 @@ class SamajViewModel : ViewModel() {
      * 4. Firestore "admin_config/super_admin" isActive == true & role == "Super Admin"
      */
     fun verifyCurrentGoogleUserAsAdmin(context: android.content.Context? = null) {
-        if (context != null && !SamajApplication.ensureFirebaseInitialized(context)) {
-            _uiState.update {
-                it.copy(
-                    isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "Firebase प्रारंभ नहीं हो सका। कृपया ऐप को पुनः खोलें।"
-                )
-            }
-            return
+        if (context != null) {
+            SamajApplication.ensureFirebaseInitialized(context)
         }
         val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
         val repo = if (context != null) runCatching { ensureRepo(context) }.getOrNull() else firebaseRepo
@@ -1539,14 +1526,8 @@ class SamajViewModel : ViewModel() {
             return
         }
 
-        if (context != null && !SamajApplication.ensureFirebaseInitialized(context)) {
-            _uiState.update {
-                it.copy(
-                    isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "Firebase प्रारंभ नहीं हो सका। कृपया ऐप को पुनः खोलें।"
-                )
-            }
-            return
+        if (context != null) {
+            SamajApplication.ensureFirebaseInitialized(context)
         }
 
         val wasPreviouslySignedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)

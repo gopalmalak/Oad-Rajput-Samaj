@@ -103,16 +103,8 @@ class FirebaseSamajRepository(context: Context) {
         appContext.getString(R.string.firestore_database_id).trim()
     }.getOrDefault(NAMED_FIRESTORE_DATABASE_ID).ifBlank { NAMED_FIRESTORE_DATABASE_ID }
 
-    private fun ensureFirebaseInitialized(): Boolean = try {
-        if (FirebaseApp.getApps(appContext).isEmpty()) {
-            FirebaseApp.initializeApp(appContext) != null
-        } else {
-            true
-        }
-    } catch (t: Throwable) {
-        Log.w("FirebaseSamajRepo", "FirebaseApp init check failed: ${t.message}")
-        false
-    }
+    private fun ensureFirebaseInitialized(): Boolean =
+        com.example.SamajApplication.ensureFirebaseInitialized(appContext)
 
     fun isFirebaseAvailable(): Boolean = ensureFirebaseInitialized()
 
@@ -1937,11 +1929,11 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 7, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.6", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 8, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.7", isForceUpdateActive = false)
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 7,
+                    currentClientVersionCode = 8,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.6"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.7"),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -1950,7 +1942,7 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 7, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.6", isForceUpdateActive = false))
+                emit(AppVersionControlConfig(currentClientVersionCode = 8, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.7", isForceUpdateActive = false))
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {
