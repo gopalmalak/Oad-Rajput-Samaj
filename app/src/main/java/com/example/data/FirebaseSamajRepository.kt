@@ -69,6 +69,22 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
+sealed class AdminPrivilegeCheckResult {
+    data class Authorized(
+        val role: AdminRole,
+        val stateHindi: String,
+        val districtHindi: String
+    ) : AdminPrivilegeCheckResult()
+
+    data class Unauthorized(
+        val reasonHindi: String
+    ) : AdminPrivilegeCheckResult()
+
+    data class FirestoreReadError(
+        val errorHindi: String
+    ) : AdminPrivilegeCheckResult()
+}
+
 /**
  * Live Production Firebase Firestore & Firebase Storage Repository for Oad Rajput Samaj.
  * Uses the provisioned named Firestore database ID from firebase_applet_config.xml exclusively,
@@ -76,10 +92,16 @@ import kotlinx.coroutines.tasks.await
  */
 class FirebaseSamajRepository(context: Context) {
 
+    companion object {
+        const val NAMED_FIRESTORE_DATABASE_ID = "ai-studio-android-oadrajpu-aeb87885-7ae6-46cc-92ad-c4ca018efa83"
+        const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
+        const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
+    }
+
     private val appContext: Context = context.applicationContext
     private val databaseId: String = runCatching {
         appContext.getString(R.string.firestore_database_id).trim()
-    }.getOrDefault("(default)").ifBlank { "(default)" }
+    }.getOrDefault(NAMED_FIRESTORE_DATABASE_ID).ifBlank { NAMED_FIRESTORE_DATABASE_ID }
 
     private fun ensureFirebaseInitialized(): Boolean = try {
         if (FirebaseApp.getApps(appContext).isEmpty()) {
@@ -167,62 +189,125 @@ class FirebaseSamajRepository(context: Context) {
     }
 
     // =========================================================================
+    // =========================================================================
     // ADMIN ROLE CHECK (Strict Firestore Super Admin Verification & Anti-Hack Security)
     // =========================================================================
     suspend fun checkAdminPrivilege(uid: String, email: String? = null): Pair<AdminRole, Pair<String, String>> {
+        return when (val result = checkAdminPrivilegeDetailed(uid, email)) {
+            is AdminPrivilegeCheckResult.Authorized -> result.role to (result.stateHindi to result.districtHindi)
+            else -> AdminRole.NONE to ("" to "")
+        }
+    }
+
+    suspend fun checkAdminPrivilegeDetailed(uid: String, email: String? = null): AdminPrivilegeCheckResult {
         val cleanUid = uid.trim()
         val cleanEmail = email?.trim()?.lowercase() ?: ""
-        if (cleanUid.isBlank()) return AdminRole.NONE to ("" to "")
-
-        val authorizedSuperAdminUid = "6H9FiZLPbmd6PTg3RrJ54hljcSC2"
-        val authorizedSuperAdminEmail = "gopalmalak71@gmail.com"
+        if (cleanUid.isBlank()) {
+            return AdminPrivilegeCheckResult.Unauthorized("⛔ कोई सक्रिय Firebase Auth सत्र नहीं मिला।")
+        }
 
         // Helper to match "Super Admin" (primary/exact match) or case-insensitive "SUPER_ADMIN" / "super_admin" / "superadmin"
         fun isSuperAdminRole(roleStr: String): Boolean {
             val trimmed = roleStr.trim()
             return trimmed == "Super Admin" ||
+                   trimmed.equals("Super Admin", ignoreCase = true) ||
                    trimmed.equals("SUPER_ADMIN", ignoreCase = true) ||
                    trimmed.equals("super_admin", ignoreCase = true) ||
-                   trimmed.equals("Super Admin", ignoreCase = true) ||
                    trimmed.equals("superadmin", ignoreCase = true)
         }
 
-        // 1. Check path "admin_config/super_admin" in the named database (with fallback to default Firestore)
-        val superAdminConfigDoc = try {
-            db.collection("admin_config").document("super_admin").get().await()
+        val isExactSuperAdminAuth =
+            cleanUid == AUTHORIZED_SUPER_ADMIN_UID &&
+            cleanEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+
+        // 1. Check path "admin_config/super_admin" in named database first, with fallback to default Firestore
+        var namedDbError: Throwable? = null
+        var defaultDbError: Throwable? = null
+        var superAdminConfigDoc: DocumentSnapshot? = null
+
+        try {
+            val namedDoc = db.collection("admin_config").document("super_admin").get().await()
+            if (namedDoc.exists()) {
+                superAdminConfigDoc = namedDoc
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Log.w("FirebaseSamajRepo", "Named database admin_config/super_admin query failed, falling back to default: ${t.message}")
+            namedDbError = t
+            Log.w("FirebaseSamajRepo", "Named database ($databaseId) admin_config/super_admin query failed: ${t.message}")
+        }
+
+        // Fallback to default Firestore if named DB failed OR document didn't exist there
+        if (superAdminConfigDoc == null) {
             try {
-                FirebaseFirestore.getInstance().collection("admin_config").document("super_admin").get().await()
+                val defaultDoc = FirebaseFirestore.getInstance()
+                    .collection("admin_config")
+                    .document("super_admin")
+                    .get()
+                    .await()
+                if (defaultDoc.exists()) {
+                    superAdminConfigDoc = defaultDoc
+                }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
-                null
+            } catch (t: Throwable) {
+                defaultDbError = t
+                Log.w("FirebaseSamajRepo", "Default Firestore admin_config/super_admin query failed: ${t.message}")
             }
         }
 
         if (superAdminConfigDoc != null && superAdminConfigDoc.exists()) {
-            val docRole = superAdminConfigDoc.str("role", "")
-            val isActive = superAdminConfigDoc.boolVal("isActive", true)
+            val docRole = superAdminConfigDoc.str("role", "").trim()
+            val isActive = superAdminConfigDoc.boolVal("isActive", false)
             val docEmail = superAdminConfigDoc.str("email", "").trim().lowercase()
             val docUid = superAdminConfigDoc.str("uid", "").trim()
 
-            val roleMatches = isSuperAdminRole(docRole)
-            val uidMatches = cleanUid == authorizedSuperAdminUid || (docUid.isNotBlank() && cleanUid == docUid)
-            val emailMatches = cleanEmail.equals(authorizedSuperAdminEmail, ignoreCase = true) ||
-                               (docEmail.isNotBlank() && cleanEmail.equals(docEmail, ignoreCase = true))
+            if (!isActive) {
+                return AdminPrivilegeCheckResult.Unauthorized(
+                    "⛔ अस्वीकृत! Firestore ('admin_config/super_admin') में सुपर एडमिन स्थिति निष्क्रिय (isActive = false) है।"
+                )
+            }
 
-            // Strictly grant SUPER_ADMIN only when UID, Email, isActive == true and Role all match
-            if (isActive && roleMatches && uidMatches && (cleanEmail.isBlank() || emailMatches)) {
+            if (!isSuperAdminRole(docRole)) {
+                return AdminPrivilegeCheckResult.Unauthorized(
+                    "⛔ अस्वीकृत! Firestore ('admin_config/super_admin') में मान्य 'Super Admin' भूमिका नहीं मिली।"
+                )
+            }
+
+            val uidMatchesDoc = docUid == AUTHORIZED_SUPER_ADMIN_UID && cleanUid == docUid
+            val emailMatchesDoc = docEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true) &&
+                cleanEmail.equals(docEmail, ignoreCase = true)
+
+            if (isExactSuperAdminAuth && uidMatchesDoc && emailMatchesDoc) {
                 val state = superAdminConfigDoc.str("state", "संपूर्ण भारत (All India)")
                 val district = superAdminConfigDoc.str("district", "समस्त जिले (All Districts)")
-                return AdminRole.SUPER_ADMIN to (state to district)
+                return AdminPrivilegeCheckResult.Authorized(
+                    role = AdminRole.SUPER_ADMIN,
+                    stateHindi = state,
+                    districtHindi = district
+                )
             }
+
+            // Document exists and is active, but current user's UID/email does not match Super Admin
+            if (isExactSuperAdminAuth) {
+                return AdminPrivilegeCheckResult.Unauthorized(
+                    "⛔ अस्वीकृत! Firestore 'admin_config/super_admin' दस्तावेज़ में दर्ज uid या email अधिकृत सुपर एडमिन क्रेडेंशियल से मेल नहीं खाता।"
+                )
+            }
+        } else if (isExactSuperAdminAuth && (namedDbError != null || defaultDbError != null)) {
+            // Never report a fake "UID/email mismatch" when Firestore read/permission itself failed!
+            val primaryErr = namedDbError ?: defaultDbError
+            val errDetail = primaryErr?.localizedMessage ?: primaryErr?.message ?: "Firestore read error"
+            val isPermissionIssue = errDetail.contains("PERMISSION_DENIED", ignoreCase = true)
+            val clearMsg = if (isPermissionIssue) {
+                "⚠️ Firestore अनुमति त्रुटि (PERMISSION_DENIED): आपका खाता ($cleanEmail) साइन-इन है, परंतु Firestore डेटाबेस '$databaseId' में 'admin_config/super_admin' पढ़ने की अनुमति अस्वीकृत हुई। कृपया Firestore Security Rules अपडेट/डिप्लॉय करें। ($errDetail)"
+            } else {
+                "⚠️ Firestore डेटाबेस त्रुटि: 'admin_config/super_admin' को पढ़ा नहीं जा सका। कृपया इंटरनेट कनेक्शन व डेटाबेस स्थिति जाँचें। ($errDetail)"
+            }
+            return AdminPrivilegeCheckResult.FirestoreReadError(clearMsg)
         }
 
-        // 2. Check path "admins/{uid}" in Firestore
+        // 2. Check path "admins/{uid}" in Firestore for authorized Sub-Admin Coordinators (State / District Admin)
         val adminDoc = try {
             db.collection("admins").document(cleanUid).get().await()
         } catch (e: CancellationException) {
@@ -237,30 +322,30 @@ class FirebaseSamajRepository(context: Context) {
             }
         }
 
-        if (adminDoc != null && adminDoc.exists() && adminDoc.boolVal("isActive", true)) {
-            val roleStr = adminDoc.str("role", "")
-            val docEmail = adminDoc.str("email", "").trim().lowercase()
-
-            if (isSuperAdminRole(roleStr)) {
-                val uidMatches = cleanUid == authorizedSuperAdminUid
-                val emailMatches = cleanEmail.equals(authorizedSuperAdminEmail, ignoreCase = true) ||
-                                   (docEmail.isNotBlank() && cleanEmail.equals(docEmail, ignoreCase = true))
-                if (uidMatches && (cleanEmail.isBlank() || emailMatches)) {
-                    val state = adminDoc.str("state", "संपूर्ण भारत (All India)")
-                    val district = adminDoc.str("district", "समस्त जिले (All Districts)")
-                    return AdminRole.SUPER_ADMIN to (state to district)
-                }
-            } else {
-                // Authorized Sub-Admin Coordinator (State / District Admin)
+        if (adminDoc != null && adminDoc.exists() && adminDoc.boolVal("isActive", false)) {
+            val roleStr = adminDoc.str("role", "").trim()
+            if (!isSuperAdminRole(roleStr)) {
                 val role = runCatching { AdminRole.valueOf(roleStr) }.getOrDefault(AdminRole.NONE)
-                if (role != AdminRole.NONE) {
-                    return role to (adminDoc.str("state", "") to adminDoc.str("district", ""))
+                if (role != AdminRole.NONE && role != AdminRole.SUPER_ADMIN) {
+                    return AdminPrivilegeCheckResult.Authorized(
+                        role = role,
+                        stateHindi = adminDoc.str("state", ""),
+                        districtHindi = adminDoc.str("district", "")
+                    )
                 }
             }
         }
 
+        if (isExactSuperAdminAuth) {
+            return AdminPrivilegeCheckResult.Unauthorized(
+                "⚠️ Firestore डेटाबेस ('$databaseId' तथा default) में 'admin_config/super_admin' दस्तावेज़ नहीं मिला। कृपया Firestore में यह दस्तावेज़ uid='$AUTHORIZED_SUPER_ADMIN_UID', email='$AUTHORIZED_SUPER_ADMIN_EMAIL', role='Super Admin', isActive=true के साथ बनाएं।"
+            )
+        }
+
         // Zero-Trust: Reject any unverified or unauthorized user
-        return AdminRole.NONE to ("" to "")
+        return AdminPrivilegeCheckResult.Unauthorized(
+            "⛔ अस्वीकृत! यह खाता सुपर एडमिन के रूप में अधिकृत नहीं है। केवल अधिकृत सुपर एडमिन ही यह पैनल खोल सकते हैं।"
+        )
     }
 
     // =========================================================================

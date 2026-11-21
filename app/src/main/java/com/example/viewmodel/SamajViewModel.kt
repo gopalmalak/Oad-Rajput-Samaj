@@ -77,6 +77,7 @@ import com.example.model.UgcModerationQueueItem
 import com.example.model.WorkType
 import com.example.model.YugaHistoryRecord
 import com.example.SamajApplication
+import com.example.data.AdminPrivilegeCheckResult
 import com.example.data.FirebaseSamajRepository
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
@@ -466,7 +467,7 @@ class SamajViewModel : ViewModel() {
     companion object {
         private const val TAG = "SamajPhoneAuth"
         const val SUPER_ADMIN_CONFIG_PATH = "admin_config/super_admin"
-        const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZLPbmd6PTg3RrJ54hljcSC2"
+        const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
         const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
         const val OTP_RESEND_COOLDOWN_SECONDS = 60
     }
@@ -790,28 +791,55 @@ class SamajViewModel : ViewModel() {
 
         // 8. Check Authoritative Admin Privilege (and attach admin-only streams ONLY if authorized)
         activeListenerJobs += launchSafeSync {
-            val (role, region) = repo.checkAdminPrivilege(uid, email)
-            if (role != AdminRole.NONE) {
-                val shouldOpenDashboard = pendingOpenAdminDashboardAfterAuth
-                pendingOpenAdminDashboardAfterAuth = false
-                _uiState.update { state ->
-                    state.copy(
-                        isAdminLoggedIn = true,
-                        isShowingAdminDashboard = state.isShowingAdminDashboard || shouldOpenDashboard,
-                        showAdminEmailLoginDialog = if (shouldOpenDashboard) false else state.showAdminEmailLoginDialog,
-                        adminRole = role,
-                        adminState = region.first,
-                        adminDistrict = region.second,
-                        currentUser = state.currentUser.copy(
-                            adminRole = role,
-                            adminState = region.first,
-                            adminDistrict = region.second
+            when (val checkResult = repo.checkAdminPrivilegeDetailed(uid, email)) {
+                is AdminPrivilegeCheckResult.Authorized -> {
+                    val isSuperAdmin = checkResult.role == AdminRole.SUPER_ADMIN
+                    val shouldOpenDashboard = isSuperAdmin || pendingOpenAdminDashboardAfterAuth
+                    pendingOpenAdminDashboardAfterAuth = false
+                    _uiState.update { state ->
+                        state.copy(
+                            isAdminLoggedIn = true,
+                            isShowingAdminDashboard = state.isShowingAdminDashboard || shouldOpenDashboard,
+                            showAdminEmailLoginDialog = if (shouldOpenDashboard) false else state.showAdminEmailLoginDialog,
+                            adminEmailAuthError = null,
+                            adminRole = checkResult.role,
+                            adminState = checkResult.stateHindi,
+                            adminDistrict = checkResult.districtHindi,
+                            currentUser = state.currentUser.copy(
+                                adminRole = checkResult.role,
+                                adminState = checkResult.stateHindi,
+                                adminDistrict = checkResult.districtHindi
+                            ),
+                            statusBannerMessage = if (isSuperAdmin) {
+                                "🛡️ सुपर एडमिन प्रमाणित! कंट्रोल पैनल सक्रिय है।"
+                            } else {
+                                state.statusBannerMessage
+                            }
                         )
-                    )
+                    }
+                    attachAdminOnlyListeners(repo)
                 }
-                attachAdminOnlyListeners(repo)
-            } else {
-                pendingOpenAdminDashboardAfterAuth = false
+                is AdminPrivilegeCheckResult.FirestoreReadError -> {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    _uiState.update { state ->
+                        state.copy(
+                            isAuthenticatingAdminEmail = false,
+                            adminEmailAuthError = checkResult.errorHindi,
+                            statusBannerMessage = checkResult.errorHindi
+                        )
+                    }
+                }
+                is AdminPrivilegeCheckResult.Unauthorized -> {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    _uiState.update { state ->
+                        state.copy(
+                            isAdminLoggedIn = false,
+                            isShowingAdminDashboard = false,
+                            adminRole = AdminRole.NONE,
+                            currentUser = state.currentUser.copy(adminRole = AdminRole.NONE)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1356,7 +1384,7 @@ class SamajViewModel : ViewModel() {
      * Authoritative Super Admin verification via signed-in Firebase account & named Firestore rules.
      * Enforces strict 4-condition check:
      * 1. Firebase Auth authenticated session
-     * 2. UID == "6H9FiZLPbmd6PTg3RrJ54hljcSC2"
+     * 2. UID == "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
      * 3. Email == "gopalmalak71@gmail.com"
      * 4. Firestore "admin_config/super_admin" isActive == true & role == "Super Admin"
      */
@@ -1399,24 +1427,45 @@ class SamajViewModel : ViewModel() {
 
         _uiState.update { it.copy(isAuthenticatingAdminEmail = true, adminEmailAuthError = null) }
         viewModelScope.launch {
-            val (role, region) = repo.checkAdminPrivilege(cleanUid, cleanEmail)
-            if (role == AdminRole.SUPER_ADMIN) {
-                pendingOpenAdminDashboardAfterAuth = false
-                attachAdminOnlyListeners(repo)
-                _grantSuperAdminSession(
-                    adminIdentifier = currentUser.email ?: currentUser.uid,
-                    role = role,
-                    stateHindi = region.first,
-                    districtHindi = region.second,
-                    message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
-                )
-            } else {
-                pendingOpenAdminDashboardAfterAuth = false
-                _uiState.update {
-                    it.copy(
-                        isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "⛔ अस्वीकृत! Firestore ('admin_config/super_admin') में यह खाता सक्रिय सुपर एडमिन के रूप में सत्यापित नहीं हुआ।"
-                    )
+            when (val checkResult = repo.checkAdminPrivilegeDetailed(cleanUid, cleanEmail)) {
+                is AdminPrivilegeCheckResult.Authorized -> {
+                    if (checkResult.role == AdminRole.SUPER_ADMIN) {
+                        pendingOpenAdminDashboardAfterAuth = false
+                        attachAdminOnlyListeners(repo)
+                        _grantSuperAdminSession(
+                            adminIdentifier = currentUser.email ?: currentUser.uid,
+                            role = checkResult.role,
+                            stateHindi = checkResult.stateHindi,
+                            districtHindi = checkResult.districtHindi,
+                            message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
+                        )
+                    } else {
+                        pendingOpenAdminDashboardAfterAuth = false
+                        _uiState.update {
+                            it.copy(
+                                isAuthenticatingAdminEmail = false,
+                                adminEmailAuthError = "⛔ अस्वीकृत! यह खाता सुपर एडमिन के रूप में अधिकृत नहीं है।"
+                            )
+                        }
+                    }
+                }
+                is AdminPrivilegeCheckResult.FirestoreReadError -> {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticatingAdminEmail = false,
+                            adminEmailAuthError = checkResult.errorHindi
+                        )
+                    }
+                }
+                is AdminPrivilegeCheckResult.Unauthorized -> {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticatingAdminEmail = false,
+                            adminEmailAuthError = checkResult.reasonHindi
+                        )
+                    }
                 }
             }
         }
@@ -1426,7 +1475,7 @@ class SamajViewModel : ViewModel() {
      * Dedicated Super Admin Email + Password login flow via Firebase Auth + Firestore Admin Verification.
      * Enforces strict 4-condition check:
      * 1. Firebase Auth authenticated session
-     * 2. UID == "6H9FiZLPbmd6PTg3RrJ54hljcSC2"
+     * 2. UID == "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
      * 3. Email == "gopalmalak71@gmail.com"
      * 4. Firestore "admin_config/super_admin" isActive == true & role == "Super Admin"
      */
@@ -1533,28 +1582,55 @@ class SamajViewModel : ViewModel() {
                 }
 
                 // Strict Firestore Verification in path admin_config/super_admin
-                val (role, region) = repo.checkAdminPrivilege(signedInUid, signedInEmail)
-                if (role == AdminRole.SUPER_ADMIN) {
-                    pendingOpenAdminDashboardAfterAuth = false
-                    attachAdminOnlyListeners(repo)
-                    _grantSuperAdminSession(
-                        adminIdentifier = signedInUser.email ?: cleanEmail,
-                        role = role,
-                        stateHindi = region.first,
-                        districtHindi = region.second,
-                        message = "🛡️ सुपर एडमिन लॉगिन सफल! (${signedInUser.email ?: cleanEmail}) — कंट्रोल पैनल सक्रिय है।"
-                    )
-                } else {
-                    pendingOpenAdminDashboardAfterAuth = false
-                    if (!wasPreviouslySignedIn) {
-                        runCatching { Firebase.auth.signOut() }
+                when (val checkResult = repo.checkAdminPrivilegeDetailed(signedInUid, signedInEmail)) {
+                    is AdminPrivilegeCheckResult.Authorized -> {
+                        if (checkResult.role == AdminRole.SUPER_ADMIN) {
+                            pendingOpenAdminDashboardAfterAuth = false
+                            attachAdminOnlyListeners(repo)
+                            _grantSuperAdminSession(
+                                adminIdentifier = signedInUser.email ?: cleanEmail,
+                                role = checkResult.role,
+                                stateHindi = checkResult.stateHindi,
+                                districtHindi = checkResult.districtHindi,
+                                message = "🛡️ सुपर एडमिन लॉगिन सफल! (${signedInUser.email ?: cleanEmail}) — कंट्रोल पैनल सक्रिय है।"
+                            )
+                        } else {
+                            pendingOpenAdminDashboardAfterAuth = false
+                            if (!wasPreviouslySignedIn) {
+                                runCatching { Firebase.auth.signOut() }
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    isAuthenticatingAdminEmail = false,
+                                    showAdminEmailLoginDialog = true,
+                                    adminEmailAuthError = "⛔ अस्वीकृत! यह खाता सुपर एडमिन के रूप में अधिकृत नहीं है।"
+                                )
+                            }
+                        }
                     }
-                    _uiState.update {
-                        it.copy(
-                            isAuthenticatingAdminEmail = false,
-                            showAdminEmailLoginDialog = true,
-                            adminEmailAuthError = "⛔ अस्वीकृत! Firestore ('admin_config/super_admin') में यह खाता सक्रिय सुपर एडमिन (Role: 'Super Admin', isActive: true) के रूप में सत्यापित नहीं हुआ।"
-                        )
+                    is AdminPrivilegeCheckResult.FirestoreReadError -> {
+                        pendingOpenAdminDashboardAfterAuth = false
+                        // Show clear Firestore read/permission error instead of fake UID/email mismatch
+                        _uiState.update {
+                            it.copy(
+                                isAuthenticatingAdminEmail = false,
+                                showAdminEmailLoginDialog = true,
+                                adminEmailAuthError = checkResult.errorHindi
+                            )
+                        }
+                    }
+                    is AdminPrivilegeCheckResult.Unauthorized -> {
+                        pendingOpenAdminDashboardAfterAuth = false
+                        if (!wasPreviouslySignedIn) {
+                            runCatching { Firebase.auth.signOut() }
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isAuthenticatingAdminEmail = false,
+                                showAdminEmailLoginDialog = true,
+                                adminEmailAuthError = checkResult.reasonHindi
+                            )
+                        }
                     }
                 }
             } catch (e: FirebaseAuthInvalidUserException) {
