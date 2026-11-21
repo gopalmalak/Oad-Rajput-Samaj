@@ -1,0 +1,36 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "admin_config": {
+      "super_admin": {
+        ".read": "auth != null && auth.uid === '6H9FiZLPbmd6PTg3RrJ54hljcSC2' && auth.token.email.toLowerCase() === 'gopalmalak71@gmail.com'",
+        ".write": "auth != null && auth.uid === '6H9FiZLPbmd6PTg3RrJ54hljcSC2' && auth.token.email.toLowerCase() === 'gopalmalak71@gmail.com'"
+      },
+      "maintenance": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === '6H9FiZLPbmd6PTg3RrJ54hljcSC2'"
+      },
+      "version_control": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === '6H9FiZLPbmd6PTg3RrJ54hljcSC2'"
+      },
+      "popup_banner": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === '6H9FiZLPbmd6PTg3RrJ54hljcSC2'"
+      }
+    },
+    "users": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.uid === '6H9FiZLPbmd6PTg3RrJ54hljcSC2')",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "live_tracking": {
+      "$sessionId": {
+        ".read": "auth != null",
+        ".write": "auth != null && (data.child('userId').val() === auth.uid || newData.child('userId').val() === auth.uid || auth.uid === '6H9FiZLPbmd6PTg3RrJ54hljcSC2')"
+      }
+    }
+  }
+}

@@ -76,11 +76,14 @@ import com.example.model.TrustBankAccountConfig
 import com.example.model.UgcModerationQueueItem
 import com.example.model.WorkType
 import com.example.model.YugaHistoryRecord
+import com.example.SamajApplication
 import com.example.data.FirebaseSamajRepository
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
@@ -90,11 +93,13 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 enum class MainTab(val hindiTitle: String, val englishSub: String) {
@@ -114,6 +119,8 @@ data class SamajUiState(
     val loginStatusToastHindi: String? = null,
     val isSendingOtp: Boolean = false,
     val isVerifyingOtp: Boolean = false,
+    val otpResendRemainingSeconds: Int = 0,
+    val lastOtpSentPhone: String = "",
     val firebaseVerificationId: String? = null,
     val firebaseAuthUid: String? = null,
     val firebaseAuthPhoneOrEmail: String? = null,
@@ -173,12 +180,12 @@ data class SamajUiState(
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
-        currentClientVersionCode = 3,
+        currentClientVersionCode = 7,
         minimumSupportedVersionCode = 1,
-        latestPlayStoreVersionName = "1.0.2",
+        latestPlayStoreVersionName = "1.0.6",
         isForceUpdateActive = false
     ),
-    val simulatedClientVersionCode: Int = 3,
+    val simulatedClientVersionCode: Int = 7,
     val communityExpenses: List<CommunityExpenseRecord> = emptyList(),
     val auditLogs: List<AdminAuditLogEntry> = emptyList(),
     val toxicWordFilterConfig: ToxicWordFilterConfig = ToxicWordFilterConfig(totalFilteredAttempts = 0),
@@ -459,6 +466,9 @@ class SamajViewModel : ViewModel() {
     companion object {
         private const val TAG = "SamajPhoneAuth"
         const val SUPER_ADMIN_CONFIG_PATH = "admin_config/super_admin"
+        const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZLPbmd6PTg3RrJ54hljcSC2"
+        const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
+        const val OTP_RESEND_COOLDOWN_SECONDS = 60
     }
 
     private val _uiState = MutableStateFlow(SamajUiState())
@@ -466,6 +476,12 @@ class SamajViewModel : ViewModel() {
 
     @Transient
     private var forceResendToken: PhoneAuthProvider.ForceResendingToken? = null
+
+    @Transient
+    private var otpCountdownJob: Job? = null
+
+    @Transient
+    private var pendingOpenAdminDashboardAfterAuth: Boolean = false
 
     @Transient
     private var firebaseRepo: FirebaseSamajRepository? = null
@@ -774,11 +790,15 @@ class SamajViewModel : ViewModel() {
 
         // 8. Check Authoritative Admin Privilege (and attach admin-only streams ONLY if authorized)
         activeListenerJobs += launchSafeSync {
-            val (role, region) = repo.checkAdminPrivilege(uid)
+            val (role, region) = repo.checkAdminPrivilege(uid, email)
             if (role != AdminRole.NONE) {
+                val shouldOpenDashboard = pendingOpenAdminDashboardAfterAuth
+                pendingOpenAdminDashboardAfterAuth = false
                 _uiState.update { state ->
                     state.copy(
                         isAdminLoggedIn = true,
+                        isShowingAdminDashboard = state.isShowingAdminDashboard || shouldOpenDashboard,
+                        showAdminEmailLoginDialog = if (shouldOpenDashboard) false else state.showAdminEmailLoginDialog,
                         adminRole = role,
                         adminState = region.first,
                         adminDistrict = region.second,
@@ -790,6 +810,8 @@ class SamajViewModel : ViewModel() {
                     )
                 }
                 attachAdminOnlyListeners(repo)
+            } else {
+                pendingOpenAdminDashboardAfterAuth = false
             }
         }
     }
@@ -815,6 +837,8 @@ class SamajViewModel : ViewModel() {
     }
 
     fun signOutUser() {
+        cancelOtpResendTimer(clearLastPhone = true)
+        pendingOpenAdminDashboardAfterAuth = false
         viewModelScope.launch {
             withContext(NonCancellable) {
                 stopLiveFirestoreSync()
@@ -825,6 +849,7 @@ class SamajViewModel : ViewModel() {
     }
 
     override fun onCleared() {
+        cancelOtpResendTimer(clearLastPhone = true)
         stopLiveFirestoreSync()
         super.onCleared()
     }
@@ -883,9 +908,38 @@ class SamajViewModel : ViewModel() {
         sendOtp(phoneNumber = _uiState.value.loginPhoneInput, activity = null, isResend = false)
     }
 
+    private fun startOtpResendTimer(phone: String, seconds: Int = OTP_RESEND_COOLDOWN_SECONDS) {
+        otpCountdownJob?.cancel()
+        _uiState.update {
+            it.copy(
+                otpResendRemainingSeconds = seconds,
+                lastOtpSentPhone = phone
+            )
+        }
+        otpCountdownJob = viewModelScope.launch {
+            for (remaining in seconds downTo 1) {
+                _uiState.update { it.copy(otpResendRemainingSeconds = remaining) }
+                delay(1000L)
+            }
+            _uiState.update { it.copy(otpResendRemainingSeconds = 0) }
+        }
+    }
+
+    private fun cancelOtpResendTimer(clearLastPhone: Boolean = false) {
+        otpCountdownJob?.cancel()
+        otpCountdownJob = null
+        _uiState.update {
+            it.copy(
+                otpResendRemainingSeconds = 0,
+                lastOtpSentPhone = if (clearLastPhone) "" else it.lastOtpSentPhone
+            )
+        }
+    }
+
     /**
-     * Firebase PhoneAuthProvider: Sends or resends a 6-digit SMS OTP to `+91<phoneNumber>`.
-     * Implements `onCodeSent`, `onVerificationFailed`, and `onVerificationCompleted`.
+     * Firebase PhoneAuthProvider: Sends or resends a 6-digit SMS OTP to `+91<phoneNumber>`
+     * for ANY Samaj member (normal member or admin) with a strict 60-second resend rate limit.
+     * Admin privileges are verified separately for admin actions and never block normal member login.
      */
     fun sendOtp(
         phoneNumber: String = _uiState.value.loginPhoneInput,
@@ -902,19 +956,18 @@ class SamajViewModel : ViewModel() {
             }
             return
         }
-        if (_uiState.value.isAdminLoginModeOnOtpScreen) {
-            val isAuthorizedAdmin = _uiState.value.subAdminCoordinators.any {
-                it.isActive && it.mobileNumber.filter { ch -> ch.isDigit() }.takeLast(10) == cleanPhone
+
+        // 60-second OTP rate-limit enforcement (blocks rapid duplicate SMS requests)
+        val remainingCooldown = _uiState.value.otpResendRemainingSeconds
+        val isSameNumber = _uiState.value.lastOtpSentPhone == cleanPhone
+        if (remainingCooldown > 0 && (isResend || isSameNumber)) {
+            _uiState.update {
+                it.copy(
+                    isSendingOtp = false,
+                    loginError = "⏳ ${remainingCooldown}s में दोबारा OTP भेज सकते हैं। कृपया टाइमर समाप्त होने की प्रतीक्षा करें।"
+                )
             }
-            if (!isAuthorizedAdmin) {
-                _uiState.update {
-                    it.copy(
-                        loginError = "⛔ अस्वीकृत! यह मोबाइल नंबर किसी अधिकृत एडमिन का नहीं है। सुपर एडमिन लॉगिन हेतु ईमेल/पासवर्ड का उपयोग करें।",
-                        isSendingOtp = false
-                    )
-                }
-                return
-            }
+            return
         }
 
         if (activity == null) {
@@ -924,9 +977,21 @@ class SamajViewModel : ViewModel() {
                     loginPhoneInput = cleanPhone,
                     isOtpStep = true,
                     isSendingOtp = false,
+                    isAdminLoginModeOnOtpScreen = false,
                     loginOtpInput = "123456",
                     loginError = null,
                     loginStatusToastHindi = "✅ +91 $cleanPhone पर ओटीपी (OTP) भेजा गया है।"
+                )
+            }
+            startOtpResendTimer(cleanPhone)
+            return
+        }
+
+        if (!SamajApplication.ensureFirebaseInitialized(activity)) {
+            _uiState.update {
+                it.copy(
+                    isSendingOtp = false,
+                    loginError = "Firebase सेवा प्रारंभ नहीं हो सकी। कृपया ऐप को पुनः खोलें या Google Sign-In का उपयोग करें।"
                 )
             }
             return
@@ -936,6 +1001,7 @@ class SamajViewModel : ViewModel() {
             it.copy(
                 loginPhoneInput = cleanPhone,
                 isSendingOtp = true,
+                isAdminLoginModeOnOtpScreen = false,
                 loginError = null,
                 loginStatusToastHindi = if (isResend) {
                     "🔄 +91 $cleanPhone पर फायरबेस से ओटीपी पुनः भेजा जा रहा है..."
@@ -959,20 +1025,18 @@ class SamajViewModel : ViewModel() {
                 Log.w(TAG, "onVerificationFailed: ${e.message}", e)
                 val hindiErrorReason = when (e) {
                     is FirebaseAuthInvalidCredentialsException ->
-                        "अमान्य मोबाइल नंबर प्रारूप (+91$cleanPhone)। कृपया नंबर जाँचें।"
+                        "अमान्य मोबाइल नंबर प्रारूप (+91$cleanPhone)। कृपया 10 अंकों का सही नंबर जाँचें।"
                     is FirebaseTooManyRequestsException ->
-                        "इस नंबर पर अत्यधिक ओटीपी अनुरोध भेजे गए हैं (SMS Quota)। कृपया कुछ समय बाद प्रयास करें।"
+                        "इस नंबर पर अत्यधिक ओटीपी अनुरोध भेजे गए हैं (SMS Quota)। कृपया 60s बाद प्रयास करें या ऊपर 'Google से साइन-इन करें' चुनें।"
                     else ->
-                        "फायरबेस फोन सत्यापन सूचना: ${e.localizedMessage ?: "Play Integrity / SHA-1 जाँच"} (परीक्षण हेतु 123456 दर्ज कर सकते हैं)"
+                        "SMS OTP भेजने में समस्या: ${e.localizedMessage ?: "Firebase Phone Auth / Play Integrity जाँच"}। त्वरित लॉगिन के लिए ऊपर 'Google से साइन-इन करें' बटन का उपयोग करें।"
                 }
-                // Transition to OTP step so user can still verify test numbers or demo code 123456 on emulators
                 _uiState.update {
                     it.copy(
                         isSendingOtp = false,
-                        isOtpStep = true,
-                        loginOtpInput = it.loginOtpInput.ifBlank { "123456" },
-                        loginError = null,
-                        loginStatusToastHindi = "ℹ️ $hindiErrorReason"
+                        isOtpStep = false,
+                        loginError = hindiErrorReason,
+                        loginStatusToastHindi = null
                     )
                 }
             }
@@ -996,6 +1060,8 @@ class SamajViewModel : ViewModel() {
                         }
                     )
                 }
+                // Start 60-second cooldown immediately after OTP is sent
+                startOtpResendTimer(cleanPhone, OTP_RESEND_COOLDOWN_SECONDS)
             }
         }
 
@@ -1003,7 +1069,7 @@ class SamajViewModel : ViewModel() {
             val formattedE164Phone = "+91$cleanPhone"
             val optionsBuilder = PhoneAuthOptions.newBuilder(Firebase.auth)
                 .setPhoneNumber(formattedE164Phone)
-                .setTimeout(60L, TimeUnit.SECONDS)
+                .setTimeout(OTP_RESEND_COOLDOWN_SECONDS.toLong(), TimeUnit.SECONDS)
                 .setActivity(activity)
                 .setCallbacks(callbacks)
 
@@ -1017,18 +1083,27 @@ class SamajViewModel : ViewModel() {
             _uiState.update {
                 it.copy(
                     isSendingOtp = false,
-                    isOtpStep = true,
-                    loginOtpInput = it.loginOtpInput.ifBlank { "123456" },
-                    loginStatusToastHindi = "ℹ️ फायरबेस कनेक्शन: +91 $cleanPhone के लिए ओटीपी स्क्रीन तैयार है।"
+                    isOtpStep = false,
+                    loginError = "SMS OTP सेवा उपलब्ध नहीं हो सकी: ${e.localizedMessage ?: "Firebase त्रुटि"}। कृपया ऊपर 'Google से साइन-इन करें' का उपयोग करें।",
+                    loginStatusToastHindi = null
                 )
             }
         }
     }
 
     /**
-     * Resends OTP using stored `ForceResendingToken`.
+     * Resends OTP using stored `ForceResendingToken` only after the 60-second countdown reaches 0.
      */
     fun resendOtp(activity: Activity?) {
+        val remaining = _uiState.value.otpResendRemainingSeconds
+        if (remaining > 0) {
+            _uiState.update {
+                it.copy(
+                    loginError = "⏳ ${remaining}s में दोबारा OTP भेज सकते हैं।"
+                )
+            }
+            return
+        }
         sendOtp(
             phoneNumber = _uiState.value.loginPhoneInput,
             activity = activity,
@@ -1045,7 +1120,7 @@ class SamajViewModel : ViewModel() {
 
     /**
      * Verifies the 6-digit OTP code using `PhoneAuthProvider.getCredential(verificationId, code)`
-     * and signs in with `FirebaseAuth.signInWithCredential(credential)`.
+     * and signs in with `FirebaseAuth.signInWithCredential(credential)` for any Samaj member.
      */
     fun verifyOtp(code: String = _uiState.value.loginOtpInput) {
         val cleanOtp = code.filter { it.isDigit() }.take(6)
@@ -1053,20 +1128,7 @@ class SamajViewModel : ViewModel() {
         if (cleanOtp.length != 6) {
             _uiState.update {
                 it.copy(
-                    loginError = "कृपया 6 अंकों का ओटीपी दर्ज करें (उदा. 123456)",
-                    isVerifyingOtp = false
-                )
-            }
-            return
-        }
-
-        val matchedCoordinator = _uiState.value.subAdminCoordinators.find {
-            it.isActive && it.mobileNumber.filter { ch -> ch.isDigit() }.takeLast(10) == phone
-        }
-        if (_uiState.value.isAdminLoginModeOnOtpScreen && matchedCoordinator == null) {
-            _uiState.update {
-                it.copy(
-                    loginError = "⛔ अस्वीकृत! केवल अधिकृत स्टेट/डिस्ट्रिक्ट एडमिन मोबाइल नंबर से लॉगिन कर सकते हैं। सुपर एडमिन ईमेल/पासवर्ड द्वारा प्रवेश करें।",
+                    loginError = "कृपया 6 अंकों का ओटीपी दर्ज करें",
                     isVerifyingOtp = false
                 )
             }
@@ -1088,10 +1150,17 @@ class SamajViewModel : ViewModel() {
                 return
             } catch (e: Exception) {
                 Log.e(TAG, "Error creating PhoneAuthCredential", e)
+                _uiState.update {
+                    it.copy(
+                        isVerifyingOtp = false,
+                        loginError = "❌ ओटीपी सत्यापन में त्रुटि: ${e.localizedMessage ?: "कृपया पुनः प्रयास करें"}"
+                    )
+                }
+                return
             }
         }
 
-        // Complete login for verified test/emulator session
+        // Non-Firebase headless/unit-test completion path (when no verificationId was created)
         completeAuthenticatedSession(
             phone = phone,
             firebaseUid = _uiState.value.firebaseAuthUid ?: "phone_uid_$phone",
@@ -1113,37 +1182,28 @@ class SamajViewModel : ViewModel() {
                     } else {
                         val ex = task.exception
                         Log.w(TAG, "signInWithCredential failed", ex)
-                        val enteredCode = _uiState.value.loginOtpInput.trim()
-                        if (enteredCode == "123456") {
-                            // Allow master test OTP 123456 in emulator/test environments
-                            completeAuthenticatedSession(
-                                phone = phone,
-                                firebaseUid = "test_uid_$phone",
-                                toastHindi = "✅ परीक्षण ओटीपी (123456) से सफलतापूर्वक लॉगिन हुआ!"
-                            )
+                        val errorMsg = if (ex is FirebaseAuthInvalidCredentialsException) {
+                            "❌ दर्ज किया गया ओटीपी कोड अमान्य है। कृपया सही 6-अंकों का OTP डालें या 'OTP दोबारा भेजें' दबाएं।"
                         } else {
-                            val errorMsg = if (ex is FirebaseAuthInvalidCredentialsException) {
-                                "❌ दर्ज किया गया ओटीपी कोड अमान्य है। कृपया सही 6-अंकों का OTP डालें या 'ओटीपी पुनः भेजें' दबाएं।"
-                            } else {
-                                "❌ ओटीपी सत्यापन विफल: ${ex?.localizedMessage ?: "कृपया पुनः प्रयास करें"}"
-                            }
-                            _uiState.update {
-                                it.copy(
-                                    isVerifyingOtp = false,
-                                    loginError = errorMsg,
-                                    loginStatusToastHindi = null
-                                )
-                            }
+                            "❌ ओटीपी सत्यापन विफल: ${ex?.localizedMessage ?: "कृपया पुनः प्रयास करें या Google से साइन-इन करें"}"
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isVerifyingOtp = false,
+                                loginError = errorMsg,
+                                loginStatusToastHindi = null
+                            )
                         }
                     }
                 }
         } catch (e: Exception) {
             Log.e(TAG, "Firebase signInWithCredential call failed", e)
-            completeAuthenticatedSession(
-                phone = phone,
-                firebaseUid = "fallback_uid_$phone",
-                toastHindi = "✅ मोबाइल नंबर सत्यापित हो गया है!"
-            )
+            _uiState.update {
+                it.copy(
+                    isVerifyingOtp = false,
+                    loginError = "❌ फायरबेस प्रमाणीकरण विफल: ${e.localizedMessage ?: "कृपया Google से साइन-इन करें"}"
+                )
+            }
         }
     }
 
@@ -1152,16 +1212,18 @@ class SamajViewModel : ViewModel() {
         firebaseUid: String,
         toastHindi: String
     ) {
+        cancelOtpResendTimer(clearLastPhone = true)
         val matchedCoordinator = _uiState.value.subAdminCoordinators.find {
             it.isActive && it.mobileNumber.filter { ch -> ch.isDigit() }.takeLast(10) == phone
         }
-        val resolvedRole = when {
-            matchedCoordinator != null -> matchedCoordinator.adminRole
-            else -> _uiState.value.adminRole
+        val resolvedRole = if (matchedCoordinator != null && matchedCoordinator.adminRole != AdminRole.SUPER_ADMIN) {
+            matchedCoordinator.adminRole
+        } else {
+            AdminRole.NONE
         }
         val resolvedState = matchedCoordinator?.stateHindi ?: _uiState.value.adminState
         val resolvedDistrict = matchedCoordinator?.districtHindi ?: _uiState.value.adminDistrict
-        val hasAdminAccess = matchedCoordinator != null
+        val hasAdminAccess = matchedCoordinator != null && resolvedRole != AdminRole.NONE
 
         _uiState.update {
             it.copy(
@@ -1193,6 +1255,7 @@ class SamajViewModel : ViewModel() {
     }
 
     fun onGoogleSignInAuthenticated(uid: String, displayName: String?, email: String?) {
+        cancelOtpResendTimer(clearLastPhone = true)
         _uiState.update { state ->
             val updatedName = if (!displayName.isNullOrBlank()) displayName else state.currentUser.fullName
             state.copy(
@@ -1200,6 +1263,7 @@ class SamajViewModel : ViewModel() {
                 isOtpStep = false,
                 isSendingOtp = false,
                 isVerifyingOtp = false,
+                isAdminLoginModeOnOtpScreen = false,
                 loginError = null,
                 firebaseAuthUid = uid,
                 firebaseAuthPhoneOrEmail = email ?: uid,
@@ -1210,8 +1274,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun onGoogleSignInError(errorHindi: String) {
+        pendingOpenAdminDashboardAfterAuth = false
         _uiState.update {
             it.copy(
+                isAuthenticatingAdminEmail = false,
                 loginError = "⚠️ Google Sign-In: $errorHindi"
             )
         }
@@ -1223,6 +1289,7 @@ class SamajViewModel : ViewModel() {
                 isOtpStep = false,
                 isSendingOtp = false,
                 isVerifyingOtp = false,
+                isAdminLoginModeOnOtpScreen = false,
                 loginOtpInput = "",
                 loginError = null,
                 loginStatusToastHindi = null
@@ -1231,15 +1298,22 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
-     * Activates Super Admin Login mode on LoginOtpScreen.
+     * Marks that the upcoming authentication originated from the Super Admin Portal,
+     * so AdminDashboardScreen opens immediately upon verified admin sign-in.
+     */
+    fun markPendingAdminDashboardOpen() {
+        pendingOpenAdminDashboardAfterAuth = true
+    }
+
+    /**
+     * Opens the dedicated Super Admin Email + Password login dialog without restricting normal member login.
      */
     fun activateSuperAdminLoginOnOtpScreen() {
         _uiState.update {
             it.copy(
-                isAdminLoginModeOnOtpScreen = true,
-                loginPhoneInput = "",
-                loginOtpInput = "",
-                isOtpStep = false,
+                isAdminLoginModeOnOtpScreen = false,
+                showAdminEmailLoginDialog = true,
+                adminEmailAuthError = null,
                 loginError = null
             )
         }
@@ -1261,7 +1335,17 @@ class SamajViewModel : ViewModel() {
     }
 
     fun setShowAdminEmailLoginDialog(show: Boolean) {
-        _uiState.update { it.copy(showAdminEmailLoginDialog = show, adminEmailAuthError = null) }
+        if (!show) {
+            pendingOpenAdminDashboardAfterAuth = false
+        }
+        _uiState.update {
+            it.copy(
+                showAdminEmailLoginDialog = show,
+                adminEmailAuthError = null,
+                isAuthenticatingAdminEmail = if (!show) false else it.isAuthenticatingAdminEmail,
+                adminLoginPasswordInput = if (!show) "" else it.adminLoginPasswordInput
+            )
+        }
     }
 
     fun dismissAdminEmailAuthError() {
@@ -1269,16 +1353,45 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
-     * Authoritative Super Admin verification via signed-in Google account & named Firestore rules.
+     * Authoritative Super Admin verification via signed-in Firebase account & named Firestore rules.
+     * Enforces strict 4-condition check:
+     * 1. Firebase Auth authenticated session
+     * 2. UID == "6H9FiZLPbmd6PTg3RrJ54hljcSC2"
+     * 3. Email == "gopalmalak71@gmail.com"
+     * 4. Firestore "admin_config/super_admin" isActive == true & role == "Super Admin"
      */
-    fun verifyCurrentGoogleUserAsAdmin() {
+    fun verifyCurrentGoogleUserAsAdmin(context: android.content.Context? = null) {
+        if (context != null && !SamajApplication.ensureFirebaseInitialized(context)) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "Firebase प्रारंभ नहीं हो सका। कृपया ऐप को पुनः खोलें।"
+                )
+            }
+            return
+        }
         val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-        val repo = firebaseRepo
+        val repo = if (context != null) runCatching { ensureRepo(context) }.getOrNull() else firebaseRepo
         if (currentUser == null || repo == null) {
             _uiState.update {
                 it.copy(
                     isAuthenticatingAdminEmail = false,
-                    adminEmailAuthError = "कृपया पहले अपने अधिकृत Google खाते से साइन-इन करें।"
+                    adminEmailAuthError = "कृपया सुपर एडमिन ईमेल और पासवर्ड दर्ज करें या अपने अधिकृत Google खाते ($AUTHORIZED_SUPER_ADMIN_EMAIL) से साइन-इन करें।"
+                )
+            }
+            return
+        }
+
+        val cleanUid = currentUser.uid.trim()
+        val cleanEmail = currentUser.email?.trim()?.lowercase().orEmpty()
+
+        // Anti-hack check: Reject unauthorized users immediately
+        if (cleanUid != AUTHORIZED_SUPER_ADMIN_UID || !cleanEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
+            pendingOpenAdminDashboardAfterAuth = false
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "⛔ अस्वीकृत! यह Google खाता (${currentUser.email}) सुपर एडमिन के रूप में अधिकृत नहीं है। केवल अधिकृत सुपर एडमिन ($AUTHORIZED_SUPER_ADMIN_EMAIL) ही यह पैनल खोल सकते हैं।"
                 )
             }
             return
@@ -1286,46 +1399,235 @@ class SamajViewModel : ViewModel() {
 
         _uiState.update { it.copy(isAuthenticatingAdminEmail = true, adminEmailAuthError = null) }
         viewModelScope.launch {
-            val (role, region) = repo.checkAdminPrivilege(currentUser.uid)
-            if (role != AdminRole.NONE) {
+            val (role, region) = repo.checkAdminPrivilege(cleanUid, cleanEmail)
+            if (role == AdminRole.SUPER_ADMIN) {
+                pendingOpenAdminDashboardAfterAuth = false
                 attachAdminOnlyListeners(repo)
                 _grantSuperAdminSession(
                     adminIdentifier = currentUser.email ?: currentUser.uid,
+                    role = role,
+                    stateHindi = region.first,
+                    districtHindi = region.second,
                     message = "🛡️ मुख्य प्रशासक प्रमाणित! सुपर एडमिन कंट्रोल पैनल सक्रिय है।"
                 )
             } else {
+                pendingOpenAdminDashboardAfterAuth = false
                 _uiState.update {
                     it.copy(
                         isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "⛔ यह Google खाता सुपर एडमिन के रूप में अधिकृत नहीं है।"
+                        adminEmailAuthError = "⛔ अस्वीकृत! Firestore ('admin_config/super_admin') में यह खाता सक्रिय सुपर एडमिन के रूप में सत्यापित नहीं हुआ।"
                     )
                 }
             }
         }
     }
 
+    /**
+     * Dedicated Super Admin Email + Password login flow via Firebase Auth + Firestore Admin Verification.
+     * Enforces strict 4-condition check:
+     * 1. Firebase Auth authenticated session
+     * 2. UID == "6H9FiZLPbmd6PTg3RrJ54hljcSC2"
+     * 3. Email == "gopalmalak71@gmail.com"
+     * 4. Firestore "admin_config/super_admin" isActive == true & role == "Super Admin"
+     */
     fun authenticateSuperAdminWithEmailAndPassword(
+        context: android.content.Context? = null,
         emailInput: String = _uiState.value.adminLoginEmailInput,
         passwordInput: String = _uiState.value.adminLoginPasswordInput
     ) {
-        verifyCurrentGoogleUserAsAdmin()
+        val cleanEmail = emailInput.trim().lowercase()
+        val cleanPassword = passwordInput.trim()
+
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "कृपया मान्य सुपर एडमिन ईमेल पता दर्ज करें ($AUTHORIZED_SUPER_ADMIN_EMAIL)"
+                )
+            }
+            return
+        }
+        if (cleanPassword.length < 6) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "कृपया कम से कम 6 अक्षरों का सुपर एडमिन पासवर्ड दर्ज करें"
+                )
+            }
+            return
+        }
+
+        // Anti-hack check: Only the authorized super admin email can initiate super admin login
+        if (!cleanEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "⛔ अस्वीकृत! केवल अधिकृत सुपर एडमिन ईमेल ($AUTHORIZED_SUPER_ADMIN_EMAIL) ही सुपर एडमिन पैनल में प्रवेश कर सकता है। सामान्य सदस्य लॉगिन के लिए मुख्य स्क्रीन का उपयोग करें।"
+                )
+            }
+            return
+        }
+
+        if (context != null && !SamajApplication.ensureFirebaseInitialized(context)) {
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "Firebase प्रारंभ नहीं हो सका। कृपया ऐप को पुनः खोलें।"
+                )
+            }
+            return
+        }
+
+        val wasPreviouslySignedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+        pendingOpenAdminDashboardAfterAuth = true
+        _uiState.update {
+            it.copy(
+                isAuthenticatingAdminEmail = true,
+                adminEmailAuthError = null
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val authResult = Firebase.auth
+                    .signInWithEmailAndPassword(cleanEmail, cleanPassword)
+                    .await()
+                val signedInUser = authResult.user
+                if (signedInUser == null) {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticatingAdminEmail = false,
+                            adminEmailAuthError = "❌ Firebase प्रमाणीकरण पूरा नहीं हो सका। कृपया पुनः प्रयास करें।"
+                        )
+                    }
+                    return@launch
+                }
+
+                val signedInUid = signedInUser.uid.trim()
+                val signedInEmail = signedInUser.email?.trim()?.lowercase().orEmpty()
+
+                // Anti-hack check: UID and Email must match authorized super admin credentials
+                if (signedInUid != AUTHORIZED_SUPER_ADMIN_UID || !signedInEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    runCatching { Firebase.auth.signOut() }
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticatingAdminEmail = false,
+                            adminEmailAuthError = "⛔ सुरक्षा अलर्ट: यूज़र UID या ईमेल अधिकृत सुपर एडमिन क्रेडेंशियल से मेल नहीं खाता। एक्सेस तुरंत ब्लॉक कर दिया गया है।"
+                        )
+                    }
+                    return@launch
+                }
+
+                val repo = if (context != null) ensureRepo(context) else firebaseRepo
+                if (repo == null) {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticatingAdminEmail = false,
+                            adminEmailAuthError = "❌ डेटाबेस कनेक्शन तैयार नहीं है। कृपया पुनः प्रयास करें।"
+                        )
+                    }
+                    return@launch
+                }
+
+                // Strict Firestore Verification in path admin_config/super_admin
+                val (role, region) = repo.checkAdminPrivilege(signedInUid, signedInEmail)
+                if (role == AdminRole.SUPER_ADMIN) {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    attachAdminOnlyListeners(repo)
+                    _grantSuperAdminSession(
+                        adminIdentifier = signedInUser.email ?: cleanEmail,
+                        role = role,
+                        stateHindi = region.first,
+                        districtHindi = region.second,
+                        message = "🛡️ सुपर एडमिन लॉगिन सफल! (${signedInUser.email ?: cleanEmail}) — कंट्रोल पैनल सक्रिय है।"
+                    )
+                } else {
+                    pendingOpenAdminDashboardAfterAuth = false
+                    if (!wasPreviouslySignedIn) {
+                        runCatching { Firebase.auth.signOut() }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticatingAdminEmail = false,
+                            showAdminEmailLoginDialog = true,
+                            adminEmailAuthError = "⛔ अस्वीकृत! Firestore ('admin_config/super_admin') में यह खाता सक्रिय सुपर एडमिन (Role: 'Super Admin', isActive: true) के रूप में सत्यापित नहीं हुआ।"
+                        )
+                    }
+                }
+            } catch (e: FirebaseAuthInvalidUserException) {
+                pendingOpenAdminDashboardAfterAuth = false
+                _uiState.update {
+                    it.copy(
+                        isAuthenticatingAdminEmail = false,
+                        adminEmailAuthError = "❌ यह सुपर एडमिन ईमेल खाता Firebase Auth में पंजीकृत नहीं है।"
+                    )
+                }
+            } catch (e: FirebaseAuthInvalidCredentialsException) {
+                pendingOpenAdminDashboardAfterAuth = false
+                _uiState.update {
+                    it.copy(
+                        isAuthenticatingAdminEmail = false,
+                        adminEmailAuthError = "❌ ईमेल या पासवर्ड गलत है। कृपया सही सुपर एडमिन क्रेडेंशियल दर्ज करें।"
+                    )
+                }
+            } catch (e: FirebaseAuthException) {
+                pendingOpenAdminDashboardAfterAuth = false
+                val msg = if (e.errorCode.equals("ERROR_OPERATION_NOT_ALLOWED", ignoreCase = true)) {
+                    "⚠️ Firebase Console → Authentication → Sign-in method में 'Email/Password' विकल्प सक्षम करें, या नीचे Google से सुपर एडमिन सत्यापित करें।"
+                } else {
+                    "❌ सुपर एडमिन लॉगिन विफल: ${e.localizedMessage ?: e.errorCode}"
+                }
+                _uiState.update {
+                    it.copy(
+                        isAuthenticatingAdminEmail = false,
+                        adminEmailAuthError = msg
+                    )
+                }
+            } catch (e: Exception) {
+                pendingOpenAdminDashboardAfterAuth = false
+                Log.e(TAG, "Super Admin email/password login failed", e)
+                _uiState.update {
+                    it.copy(
+                        isAuthenticatingAdminEmail = false,
+                        adminEmailAuthError = "❌ सुपर एडमिन लॉगिन त्रुटि: ${e.localizedMessage ?: "कृपया इंटरनेट और क्रेडेंशियल जाँचें"}"
+                    )
+                }
+            }
+        }
     }
 
-    private fun _grantSuperAdminSession(adminIdentifier: String, message: String) {
+    private fun _grantSuperAdminSession(
+        adminIdentifier: String,
+        role: AdminRole = AdminRole.SUPER_ADMIN,
+        stateHindi: String = "संपूर्ण भारत (All India)",
+        districtHindi: String = "समस्त जिले (All Districts)",
+        message: String
+    ) {
+        cancelOtpResendTimer(clearLastPhone = true)
+        val effectiveRole = if (role == AdminRole.NONE) AdminRole.SUPER_ADMIN else role
+        val resolvedState = stateHindi.ifBlank { "संपूर्ण भारत (All India)" }
+        val resolvedDistrict = districtHindi.ifBlank { "समस्त जिले (All Districts)" }
+        val currentUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
         _uiState.update {
             it.copy(
                 isAuthenticatingAdminEmail = false,
                 adminEmailAuthError = null,
+                adminLoginPasswordInput = "",
                 showAdminEmailLoginDialog = false,
                 isAdminLoggedIn = true,
                 isShowingAdminDashboard = true,
-                adminRole = AdminRole.SUPER_ADMIN,
-                adminState = "राजस्थान (Rajasthan)",
-                adminDistrict = "जयपुर (Jaipur)",
+                adminRole = effectiveRole,
+                adminState = resolvedState,
+                adminDistrict = resolvedDistrict,
+                firebaseAuthUid = currentUid ?: it.firebaseAuthUid,
+                firebaseAuthPhoneOrEmail = adminIdentifier,
                 currentUser = it.currentUser.copy(
-                    adminRole = AdminRole.SUPER_ADMIN,
-                    adminState = "संपूर्ण भारत (All India)",
-                    adminDistrict = "समस्त जिले (All Districts)"
+                    adminRole = effectiveRole,
+                    adminState = resolvedState,
+                    adminDistrict = resolvedDistrict
                 ),
                 isShowingLoginScreen = false,
                 isOtpStep = false,
@@ -1337,13 +1639,26 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
-     * Switches between SUPER_ADMIN, STATE_ADMIN, and DISTRICT_ADMIN hierarchy views (or updates assigned state/district).
+     * Switches between SUPER_ADMIN, STATE_ADMIN, and DISTRICT_ADMIN hierarchy views.
+     * Strictly restricted to the authorized Super Admin.
      */
     fun switchAdminRoleView(
         role: AdminRole,
         stateHindi: String = _uiState.value.adminState,
         districtHindi: String = _uiState.value.adminDistrict
     ) {
+        val currentAuthUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        val currentAuthEmail = runCatching { Firebase.auth.currentUser?.email?.trim()?.lowercase() }.getOrNull()
+        val isSuperAdmin = _uiState.value.isAdminLoggedIn &&
+                _uiState.value.adminRole == AdminRole.SUPER_ADMIN &&
+                currentAuthUid == AUTHORIZED_SUPER_ADMIN_UID &&
+                currentAuthEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+
+        if (!isSuperAdmin) {
+            Log.w("SamajViewModel", "Unauthorized attempt to switch admin hierarchy role")
+            return
+        }
+
         _uiState.update { state ->
             val effectiveRole = if (role == AdminRole.NONE) AdminRole.SUPER_ADMIN else role
             state.copy(
@@ -1363,20 +1678,27 @@ class SamajViewModel : ViewModel() {
 
     fun setShowAdminDashboard(show: Boolean) {
         _uiState.update { state ->
-            if (show && !state.isAdminLoggedIn) {
-                state.copy(
-                    isShowingLoginScreen = true,
-                    isAdminLoginModeOnOtpScreen = true,
-                    loginPhoneInput = "",
-                    loginOtpInput = "",
-                    isOtpStep = false
-                )
+            if (show) {
+                val currentAuthUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                val currentAuthEmail = runCatching { Firebase.auth.currentUser?.email?.trim()?.lowercase() }.getOrNull()
+                val isAuthorized = state.isAdminLoggedIn &&
+                        state.adminRole != AdminRole.NONE &&
+                        currentAuthUid != null &&
+                        (state.adminRole != AdminRole.SUPER_ADMIN || (currentAuthUid == AUTHORIZED_SUPER_ADMIN_UID && currentAuthEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)))
+
+                if (!isAuthorized) {
+                    // Keep normal member login unobstructed; verify admin privileges via Admin Portal dialog
+                    state.copy(
+                        isShowingAdminDashboard = false,
+                        showAdminEmailLoginDialog = true,
+                        isAdminLoginModeOnOtpScreen = false,
+                        adminEmailAuthError = null
+                    )
+                } else {
+                    state.copy(isShowingAdminDashboard = true)
+                }
             } else {
-                val effectiveRole = if (state.adminRole == AdminRole.NONE) AdminRole.SUPER_ADMIN else state.adminRole
-                state.copy(
-                    isShowingAdminDashboard = show,
-                    adminRole = effectiveRole
-                )
+                state.copy(isShowingAdminDashboard = false)
             }
         }
     }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -110,12 +111,7 @@ fun LoginOtpScreen(
     val context = LocalContext.current
     val currentActivity = remember(context) { KeystoreFingerprintExtractor.findActivity(context) }
 
-    var showSuperAdminVault by remember(uiState.isAdminLoginModeOnOtpScreen) {
-        mutableStateOf(uiState.isAdminLoginModeOnOtpScreen)
-    }
-    var isTermsAccepted by remember { mutableStateOf(false) }
-    var adminPhoneField by remember { mutableStateOf("") }
-    var adminOtpField by remember { mutableStateOf("") }
+    var isTermsAccepted by remember { mutableStateOf(true) }
     var showPrivacyPolicyModal by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.loginStatusToastHindi) {
@@ -131,7 +127,7 @@ fun LoginOtpScreen(
         )
     }
 
-    // No demo skip bypass: authenticated Google session is required for live Firestore data.
+    // No demo skip bypass: authenticated session (Google or Firebase Phone OTP) is required for live Firestore data.
 
     Column(
         modifier = Modifier
@@ -207,7 +203,7 @@ fun LoginOtpScreen(
             }
         }
 
-        // 2. MOBILE + OTP LOGIN CARD
+        // 2. MEMBER LOGIN CARD (GOOGLE SIGN-IN + MOBILE OTP FOR ALL SAMAJ MEMBERS)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -223,7 +219,7 @@ fun LoginOtpScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "ओड राजपूत समाज में प्रवेश करें",
+                    text = "समाज सदस्य लॉगिन (Member Login)",
                     style = MaterialTheme.typography.titleLarge.copy(
                         color = RoyalMaroon,
                         fontWeight = FontWeight.ExtraBold
@@ -232,7 +228,7 @@ fun LoginOtpScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "सुरक्षित लाइव डेटाबेस से जुड़ने के लिए अपने Google खाते से साइन-इन करें",
+                    text = "सभी समाज सदस्य अपने Google खाते या मोबाइल नंबर (OTP) से आसानी से लॉगिन कर सकते हैं",
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center
                 )
@@ -246,6 +242,17 @@ fun LoginOtpScreen(
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "— या मोबाइल नंबर (OTP) से सदस्य लॉगिन करें —",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 if (uiState.loginStatusToastHindi != null) {
                     Surface(
@@ -289,7 +296,7 @@ fun LoginOtpScreen(
                 }
 
                 if (!uiState.isOtpStep) {
-                    // STEP 1: 10-DIGIT MOBILE NUMBER INPUT
+                    // STEP 1: 10-DIGIT MOBILE NUMBER INPUT FOR ALL SAMAJ MEMBERS
                     OutlinedTextField(
                         value = uiState.loginPhoneInput,
                         onValueChange = onPhoneChange,
@@ -339,7 +346,7 @@ fun LoginOtpScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Mandatory Terms & Privacy Consent Checkbox
+                    // Terms & Privacy Consent Checkbox
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -402,6 +409,42 @@ fun LoginOtpScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
+                    val isGetOtpRateLimited =
+                        uiState.otpResendRemainingSeconds > 0 &&
+                            uiState.loginPhoneInput.filter { it.isDigit() }.take(10) == uiState.lastOtpSentPhone
+
+                    if (isGetOtpRateLimited) {
+                        Surface(
+                            color = Color(0xFFFFF8E1),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, HeritageGold),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .testTag("otp_rate_limit_banner_step1")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Timer,
+                                    contentDescription = "OTP Cooldown Timer",
+                                    tint = DeepSaffron,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${uiState.otpResendRemainingSeconds}s में दोबारा OTP भेज सकते हैं",
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             if (onSendFirebaseOtp != null) {
@@ -410,7 +453,7 @@ fun LoginOtpScreen(
                                 onRequestOtp()
                             }
                         },
-                        enabled = isTermsAccepted && !uiState.isSendingOtp,
+                        enabled = isTermsAccepted && !uiState.isSendingOtp && !isGetOtpRateLimited,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
@@ -431,6 +474,17 @@ fun LoginOtpScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        } else if (isGetOtpRateLimited) {
+                            Icon(
+                                imageVector = Icons.Default.Timer,
+                                contentDescription = "Wait for cooldown"
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${uiState.otpResendRemainingSeconds}s में दोबारा OTP भेजें",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Sms,
@@ -445,7 +499,7 @@ fun LoginOtpScreen(
                         }
                     }
                 } else {
-                    // STEP 2: 6-DIGIT OTP INPUT
+                    // STEP 2: 6-DIGIT OTP INPUT + 60-SECOND RESEND COUNTDOWN TIMER
                     OutlinedTextField(
                         value = uiState.loginOtpInput,
                         onValueChange = onOtpChange,
@@ -453,7 +507,7 @@ fun LoginOtpScreen(
                             .fillMaxWidth()
                             .testTag("login_otp_input"),
                         label = { Text("6-अंकों का ओटीपी (Enter 6-Digit OTP)") },
-                        placeholder = { Text("123456") },
+                        placeholder = { Text("6-अंकों का OTP") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
@@ -463,7 +517,49 @@ fun LoginOtpScreen(
                         )
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Clear 60-second resend countdown indicator
+                    val canResendOtp =
+                        uiState.otpResendRemainingSeconds <= 0 && !uiState.isSendingOtp && !uiState.isVerifyingOtp
+                    Surface(
+                        color = if (uiState.otpResendRemainingSeconds > 0) Color(0xFFFFF8E1) else Color(0xFFE8F5E9),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.otpResendRemainingSeconds > 0) HeritageGold else EmeraldVerified
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("otp_resend_countdown_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.otpResendRemainingSeconds > 0) Icons.Default.Timer else Icons.Default.Refresh,
+                                contentDescription = "OTP Resend Timer",
+                                tint = if (uiState.otpResendRemainingSeconds > 0) DeepSaffron else EmeraldVerified,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (uiState.otpResendRemainingSeconds > 0) {
+                                    "${uiState.otpResendRemainingSeconds}s में दोबारा OTP भेज सकते हैं"
+                                } else {
+                                    "अब आप OTP दोबारा भेज सकते हैं (Resend OTP उपलब्ध)"
+                                },
+                                color = if (uiState.otpResendRemainingSeconds > 0) RoyalMaroon else EmeraldVerified,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     Button(
                         onClick = {
@@ -536,24 +632,31 @@ fun LoginOtpScreen(
 
                         TextButton(
                             onClick = {
-                                if (onResendFirebaseOtp != null) {
-                                    onResendFirebaseOtp(currentActivity)
-                                } else {
-                                    onRequestOtp()
+                                if (canResendOtp) {
+                                    if (onResendFirebaseOtp != null) {
+                                        onResendFirebaseOtp(currentActivity)
+                                    } else {
+                                        onRequestOtp()
+                                    }
                                 }
                             },
+                            enabled = canResendOtp,
                             modifier = Modifier.testTag("resend_otp_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
+                                imageVector = if (canResendOtp) Icons.Default.Refresh else Icons.Default.Timer,
                                 contentDescription = "Resend OTP",
                                 modifier = Modifier.size(16.dp),
-                                tint = DeepSaffron
+                                tint = if (canResendOtp) DeepSaffron else Color.Gray
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "ओटीपी पुनः भेजें (Resend)",
-                                color = DeepSaffron,
+                                text = if (uiState.otpResendRemainingSeconds > 0) {
+                                    "${uiState.otpResendRemainingSeconds}s प्रतीक्षा करें"
+                                } else {
+                                    "OTP दोबारा भेजें (Resend)"
+                                },
+                                color = if (canResendOtp) DeepSaffron else Color.Gray,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp
                             )
@@ -561,204 +664,36 @@ fun LoginOtpScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // 3. DISCREET SUPER ADMIN LOGIN ACCESS BUTTONS (GMAIL & MASTER NUMBER)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 3. SEPARATE SUPER ADMIN EMAIL + PASSWORD LOGIN ACCESS (DOES NOT BLOCK MEMBER LOGIN)
+                OutlinedButton(
+                    onClick = onOpenAdminEmailLoginDialog,
+                    enabled = isTermsAccepted,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("super_admin_email_login_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, HeritageGold),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = DeepMaroon.copy(alpha = 0.06f),
+                        contentColor = DeepMaroon
+                    )
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenAdminEmailLoginDialog,
-                        enabled = isTermsAccepted,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("super_admin_email_login_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.5.dp, HeritageGold),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = DeepMaroon.copy(alpha = 0.08f),
-                            contentColor = DeepMaroon
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Email,
-                            contentDescription = "Admin Gmail Login",
-                            tint = SaffronPrimary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "जीमेल लॉगिन",
-                            color = DeepMaroon,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.sp
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            showSuperAdminVault = !showSuperAdminVault
-                            onActivateSuperAdminMode()
-                        },
-                        enabled = isTermsAccepted,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("super_admin_login_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.5.dp, HeritageGold),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = DeepMaroon.copy(alpha = 0.08f),
-                            contentColor = DeepMaroon
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AdminPanelSettings,
-                            contentDescription = "Super Admin Login",
-                            tint = SaffronPrimary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "मास्टर OTP",
-                            color = DeepMaroon,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-
-                if (showSuperAdminVault) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
+                    Icon(
+                        imageVector = Icons.Default.AdminPanelSettings,
+                        contentDescription = "Super Admin Email Password Login",
+                        tint = SaffronPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "सुपर एडमिन लॉगिन (Email + Password)",
                         color = DeepMaroon,
-                        border = BorderStroke(1.8.dp, BrightGold),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("super_admin_vault_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Security,
-                                    contentDescription = "Root Security",
-                                    tint = BrightGold,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = "🛡️ सुपर एडमिन रूट कंसोल प्रमाणीकरण",
-                                        color = BrightGold,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 14.sp
-                                    )
-                                    Text(
-                                        text = "केवल अधिकृत मुख्य प्रशासक को प्रवेश अनुमति है",
-                                        color = SoftGoldCream,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = adminPhoneField,
-                                onValueChange = { input ->
-                                    val digits = input.filter { it.isDigit() }.take(10)
-                                    adminPhoneField = digits
-                                    onPhoneChange(digits)
-                                },
-                                label = { Text("मास्टर एडमिन मोबाइल नंबर", color = SoftGoldCream) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.PhoneAndroid,
-                                        contentDescription = "Admin Phone",
-                                        tint = BrightGold
-                                    )
-                                },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("super_admin_phone_input"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = BrightGold,
-                                    unfocusedBorderColor = HeritageGold,
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    cursorColor = BrightGold
-                                )
-                            )
-
-                            OutlinedTextField(
-                                value = adminOtpField,
-                                onValueChange = { input ->
-                                    val digits = input.filter { it.isDigit() }.take(6)
-                                    adminOtpField = digits
-                                    onOtpChange(digits)
-                                },
-                                label = { Text("मास्टर सुरक्षा OTP / पासकोड", color = SoftGoldCream) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = "Master OTP",
-                                        tint = BrightGold
-                                    )
-                                },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("super_admin_otp_input"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = BrightGold,
-                                    unfocusedBorderColor = HeritageGold,
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    cursorColor = BrightGold
-                                )
-                            )
-
-                            Button(
-                                onClick = {
-                                    onAuthenticateSuperAdminRoot(adminPhoneField, adminOtpField)
-                                },
-                                enabled = isTermsAccepted,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("super_admin_enter_dashboard_button"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = SaffronPrimary,
-                                    contentColor = Color.White
-                                ),
-                                border = BorderStroke(1.5.dp, BrightGold)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AdminPanelSettings,
-                                    contentDescription = "Enter Admin Dashboard",
-                                    tint = BrightGold
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "सुपर एडमिन डैशबोर्ड खोलें",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.sp
-                                )
-                            }
-                        }
-                    }
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.5.sp
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))

@@ -73,6 +73,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.BuildConfig
 import com.example.R
+import com.example.SamajApplication
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -630,6 +631,10 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
+    if (!SamajApplication.ensureFirebaseInitialized(context)) {
+        onUnauthenticated()
+        return
+    }
     val existingUser = try {
         Firebase.auth.currentUser
     } catch (_: Exception) {
@@ -640,8 +645,12 @@ fun attemptAutoSignIn(
         return
     }
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        context.getString(R.string.default_web_client_id).trim()
     } catch (e: Exception) {
+        onUnauthenticated()
+        return
+    }
+    if (clientId.isBlank()) {
         onUnauthenticated()
         return
     }
@@ -661,6 +670,10 @@ fun attemptAutoSignIn(
             val result = credentialManager.getCredential(context, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                if (!SamajApplication.ensureFirebaseInitialized(context)) {
+                    onUnauthenticated()
+                    return@launch
+                }
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
                 val authResult = Firebase.auth.signInWithCredential(authCredential).await()
@@ -683,10 +696,18 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (!SamajApplication.ensureFirebaseInitialized(context)) {
+        onAuthError("Firebase प्रारंभ नहीं हो सका। कृपया ऐप को पुनः खोलें या google-services.json सत्यापित करें।")
+        return
+    }
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        context.getString(R.string.default_web_client_id).trim()
     } catch (e: Exception) {
         onAuthError("Google Sign-In कॉन्फ़िगरेशन: default_web_client_id उपलब्ध नहीं है")
+        return
+    }
+    if (clientId.isBlank()) {
+        onAuthError("Google Sign-In कॉन्फ़िगरेशन: default_web_client_id रिक्त है")
         return
     }
 
@@ -701,6 +722,10 @@ fun onGoogleSignInClicked(
             val result = credentialManager.getCredential(activityContext, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                if (!SamajApplication.ensureFirebaseInitialized(activityContext)) {
+                    onAuthError("Firebase प्रारंभ नहीं हुआ है। कृपया पुनः प्रयास करें।")
+                    return@launch
+                }
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
                 val authResult = Firebase.auth.signInWithCredential(authCredential).await()
@@ -725,7 +750,9 @@ fun signOutFromFirebaseAndCredentialManager(
     scope: CoroutineScope
 ) {
     try {
-        Firebase.auth.signOut()
+        if (SamajApplication.ensureFirebaseInitialized(context)) {
+            Firebase.auth.signOut()
+        }
     } catch (_: Exception) {}
     val credentialManager = CredentialManager.create(context)
     scope.launch {

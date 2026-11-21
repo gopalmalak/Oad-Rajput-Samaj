@@ -144,16 +144,18 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        runCatching { enableEdgeToEdge() }
 
-        // Safely ensure FirebaseApp is initialized without crashing release builds
+        // Initialize default FirebaseApp FIRST inside try-catch before any Auth/Sign-In/Compose call
         try {
-            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
-                FirebaseApp.initializeApp(applicationContext)
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
             }
+            SamajApplication.ensureFirebaseInitialized(this)
         } catch (t: Throwable) {
             android.util.Log.w("MainActivity", "FirebaseApp init warning: ${t.message}")
         }
+
+        runCatching { enableEdgeToEdge() }
 
         // Prepare WebView cache directories and initialize MobileAds safely once on IO thread
         lifecycleScope.launch(Dispatchers.IO) {
@@ -191,13 +193,24 @@ fun OadRajputSamajAppRoot(
     var liveStreamUseMaaJasmaBg by remember { mutableStateOf(true) }
     var liveViewerCount by remember { mutableIntStateOf(156) }
 
-    // Observe Firebase Auth state so unauthenticated users are gated cleanly behind Google Sign-In
-    var firebaseUser by remember {
-        mutableStateOf<FirebaseUser?>(runCatching { Firebase.auth.currentUser }.getOrNull())
+    // Ensure FirebaseApp is initialized before accessing Firebase.auth
+    val isFirebaseReady = remember(context) {
+        SamajApplication.ensureFirebaseInitialized(context)
     }
 
-    DisposableEffect(Unit) {
-        val authInstance = runCatching { Firebase.auth }.getOrNull()
+    // Observe Firebase Auth state (Google Sign-In or Phone OTP) cleanly
+    var firebaseUser by remember {
+        mutableStateOf<FirebaseUser?>(
+            if (isFirebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        )
+    }
+
+    DisposableEffect(isFirebaseReady) {
+        val authInstance = if (SamajApplication.ensureFirebaseInitialized(context)) {
+            runCatching { Firebase.auth }.getOrNull()
+        } else {
+            null
+        }
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val user = auth.currentUser
             firebaseUser = user
@@ -232,7 +245,9 @@ fun OadRajputSamajAppRoot(
     }
 
     val signedInUser = firebaseUser
-    if (signedInUser == null) {
+    val isInitialAdminLoginInProgress =
+        uiState.isAuthenticatingAdminEmail && uiState.firebaseAuthUid.isNullOrBlank()
+    if (signedInUser == null || isInitialAdminLoginInProgress) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
@@ -249,17 +264,22 @@ fun OadRajputSamajAppRoot(
                     onActivateSuperAdminMode = samajViewModel::activateSuperAdminLoginOnOtpScreen,
                     onAuthenticateSuperAdminRoot = samajViewModel::authenticateSuperAdminRoot,
                     onSendFirebaseOtp = { phone, activity ->
+                        SamajApplication.ensureFirebaseInitialized(context)
                         samajViewModel.sendOtp(phoneNumber = phone, activity = activity, isResend = false)
                     },
                     onResendFirebaseOtp = { activity ->
+                        SamajApplication.ensureFirebaseInitialized(context)
                         samajViewModel.resendOtp(activity = activity)
                     },
                     onVerifyFirebaseOtp = { code ->
+                        SamajApplication.ensureFirebaseInitialized(context)
                         samajViewModel.verifyOtp(code = code)
                     },
                     onGoogleSignInSuccess = { uid, displayName, email ->
                         samajViewModel.onGoogleSignInAuthenticated(uid, displayName, email)
-                        firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        if (SamajApplication.ensureFirebaseInitialized(context)) {
+                            firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        }
                     },
                     onGoogleSignInError = samajViewModel::onGoogleSignInError,
                     onOpenAdminEmailLoginDialog = { samajViewModel.setShowAdminEmailLoginDialog(true) }
@@ -284,7 +304,7 @@ fun OadRajputSamajAppRoot(
                     context = context,
                     uid = signedInUser.uid,
                     displayName = signedInUser.displayName,
-                    email = signedInUser.email
+                    email = signedInUser.email ?: signedInUser.phoneNumber
                 )
             } catch (t: Throwable) {
                 android.util.Log.w("MainActivity", "Live Firestore sync warning: ${t.message}")
