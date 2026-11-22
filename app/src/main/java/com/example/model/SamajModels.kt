@@ -5,6 +5,27 @@ enum class AreaType(val hindiLabel: String, val englishLabel: String) {
     URBAN("शहरी (Urban)", "Urban")
 }
 
+enum class MemberGender(val hindiLabel: String, val englishLabel: String, val shortLabel: String) {
+    UNSPECIFIED("चयनित नहीं (Not Selected)", "Not Selected", "अचयनित"),
+    MALE("पुरुष (Male)", "Male", "पुरुष"),
+    FEMALE("महिला (Female)", "Female", "महिला");
+
+    companion object {
+        fun fromStoredValue(raw: String?): MemberGender {
+            val cleaned = raw?.trim().orEmpty()
+            return when {
+                cleaned.equals("MALE", ignoreCase = true) ||
+                    cleaned.equals("पुरुष", ignoreCase = true) ||
+                    cleaned.startsWith("पुरुष", ignoreCase = true) -> MALE
+                cleaned.equals("FEMALE", ignoreCase = true) ||
+                    cleaned.equals("महिला", ignoreCase = true) ||
+                    cleaned.startsWith("महिला", ignoreCase = true) -> FEMALE
+                else -> UNSPECIFIED
+            }
+        }
+    }
+}
+
 enum class WorkType(val hindiLabel: String, val shortHindi: String) {
     GOVERNMENT_JOB("सरकारी नौकरी (Govt Job)", "सरकारी जॉब"),
     PRIVATE_JOB("प्राइवेट जॉब (Private Job)", "प्राइवेट जॉब"),
@@ -46,7 +67,8 @@ data class SamajMember(
     val photoStatusLabel: String? = null,
     val adminRole: AdminRole = AdminRole.NONE,
     val adminState: String = "",
-    val adminDistrict: String = ""
+    val adminDistrict: String = "",
+    val gender: MemberGender = MemberGender.UNSPECIFIED
 ) {
     val formattedLocation: String
         get() = listOf(villageOrWard, tehsilOrCity, district, state)
@@ -99,13 +121,27 @@ enum class ChatRoomType {
     REGIONAL_GROUP
 }
 
+enum class ChatMediaType {
+    TEXT,
+    IMAGE,
+    VIDEO;
+
+    companion object {
+        fun fromStoredValue(raw: String?): ChatMediaType =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: TEXT
+    }
+}
+
 data class ChatMessage(
     val id: String,
     val senderId: String,
     val senderName: String,
     val text: String,
     val timeLabel: String,
-    val isRead: Boolean = true
+    val isRead: Boolean = true,
+    val mediaUrl: String = "",
+    val mediaType: ChatMediaType = ChatMediaType.TEXT,
+    val createdAtMillis: Long = 0L
 )
 
 data class ChatRoom(
@@ -126,7 +162,14 @@ data class ChatRoom(
     val participantUids: List<String> = emptyList()
 ) {
     val lastMessagePreview: String
-        get() = messages.lastOrNull()?.text ?: "जय माता जसमा जी की! संवाद शुरू करें..."
+        get() {
+            val last = messages.lastOrNull() ?: return "जय माता जसमा जी की! संवाद शुरू करें..."
+            return when (last.mediaType) {
+                ChatMediaType.IMAGE -> if (last.text.isNotBlank()) "📷 ${last.text}" else "📷 फ़ोटो भेजी गई"
+                ChatMediaType.VIDEO -> if (last.text.isNotBlank()) "🎬 ${last.text}" else "🎬 वीडियो भेजा गया"
+                ChatMediaType.TEXT -> last.text.ifBlank { "जय माता जसमा जी की!" }
+            }
+        }
 
     val lastMessageTime: String
         get() = messages.lastOrNull()?.timeLabel ?: "अभी"

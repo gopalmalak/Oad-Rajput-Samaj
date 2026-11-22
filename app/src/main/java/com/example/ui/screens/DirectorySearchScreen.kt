@@ -73,8 +73,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.AreaType
 import com.example.model.LgdLocationRegistry
+import com.example.model.MemberGender
 import com.example.model.SamajMember
 import com.example.model.WorkType
+import com.example.ui.components.AllIndiaGenderCountOnlyCard
 import com.example.ui.components.SamajEmptyStateCard
 import com.example.ui.components.SamajLoadingIndicator
 import com.example.ui.components.RoyalMemberAvatar
@@ -113,7 +115,8 @@ fun DirectorySearchScreen(
     onInspectMemberBio: (SamajMember?) -> Unit,
     onReportMember: (SamajMember, String) -> Unit = { _, _ -> },
     onBlockMember: (SamajMember) -> Unit = {},
-    onRefreshData: () -> Unit = {}
+    onRefreshData: () -> Unit = {},
+    onOpenProfileToSetGender: () -> Unit = {}
 ) {
     var locallyBlockedIds by remember { mutableStateOf(setOf<String>()) }
     var filtersExpanded by remember { mutableStateOf(false) }
@@ -356,68 +359,189 @@ fun DirectorySearchScreen(
             }
         }
 
-        // 2. DIRECTORY RESULTS + LIVE DEMOGRAPHIC STATS BANNER
+        // 2. ALL INDIA COUNT ONLY + GENDER-FILTERED BIO-DATA DIRECTORY
+        val strings = uiState.localizedStrings
+        val viewerGender = uiState.currentUser.gender
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("directory_member_list"),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 80.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // LIVE STATS BANNER (Section 4.4 of PRD: सांख्यिकी)
+            // ALL INDIA LIVE COUNT ONLY CARD (Total / Male / Female numbers ONLY — zero individual PII)
             item {
-                _DemographicStatsCard(
-                    scopeTitle = uiState.activeRegionStatsTitle,
-                    filteredMembers = members
+                AllIndiaGenderCountOnlyCard(
+                    totalMembers = uiState.allIndiaTotalMembersCount,
+                    maleCount = uiState.allIndiaMaleCount,
+                    femaleCount = uiState.allIndiaFemaleCount,
+                    strings = strings
                 )
             }
 
-            if (uiState.isLoadingDirectory) {
+            if (viewerGender == MemberGender.UNSPECIFIED) {
+                // STRICT GENDER PRIVACY GATE: Require user to pick Male/Female before browsing bio-data
                 item {
-                    SamajLoadingIndicator(messageHindi = "सदस्य डायरेक्टरी लोड हो रही है...")
-                }
-            } else if (members.isEmpty()) {
-                item {
-                    val hasActiveFilters = uiState.searchQuery.isNotBlank() ||
-                        uiState.filterAreaType != null ||
-                        uiState.filterState != null ||
-                        uiState.filterDistrict != null ||
-                        uiState.filterTehsilOrCity != null ||
-                        uiState.filterVillage != null
-                    SamajEmptyStateCard(
-                        titleHindi = if (hasActiveFilters) {
-                            "चयनित फ़िल्टर में कोई सदस्य नहीं मिला"
-                        } else {
-                            "अभी कोई जानकारी उपलब्ध नहीं है"
-                        },
-                        subtitleHindi = if (hasActiveFilters) {
-                            "कृपया अन्य फ़िल्टर चुनें या सभी फ़िल्टर रीसेट करें।"
-                        } else {
-                            "प्रोफाइल टैब में जाकर अपना बायो-डाटा सेव करें ताकि आप डायरेक्टरी में जुड़ सकें।"
-                        },
-                        actionLabelHindi = if (hasActiveFilters) "सभी फ़िल्टर रीसेट करें (Show All)" else null,
-                        onActionClick = if (hasActiveFilters) onClearAllFilters else null
-                    )
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                        border = BorderStroke(1.8.dp, SaffronPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("directory_gender_privacy_gate_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = SoftGoldCream,
+                                border = BorderStroke(1.5.dp, HeritageGold),
+                                modifier = Modifier.size(56.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = RoyalMaroon,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = strings.genderGateTitle,
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            Text(
+                                text = strings.genderGateDesc,
+                                color = TextDarkBrown,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Button(
+                                onClick = onOpenProfileToSetGender,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                                border = BorderStroke(1.2.dp, HeritageGold),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("directory_set_gender_cta_btn")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = strings.genderGateCta,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
-                items(members, key = { it.uid }) { member ->
-                    _DirectoryMemberCard(
-                        member = member,
-                        isCurrentUser = member.uid == uiState.currentUser.uid,
-                        onStartSecretChat = { onStartSecretChat(member) },
-                        onStartVoiceCall = { onStartVoiceCall(member) },
-                        onStartVideoCall = { onStartVideoCall(member) },
-                        onViewBioCard = { onInspectMemberBio(member) },
-                        onReportMember = { reason -> onReportMember(member, reason) },
-                        onBlockMember = {
-                            locallyBlockedIds = locallyBlockedIds + member.uid
-                            onBlockMember(member)
+                // Active Same-Gender Privacy Banner
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (viewerGender == MemberGender.MALE) Color(0xFFE3F2FD) else Color(0xFFFCE4EC),
+                        border = BorderStroke(
+                            1.dp,
+                            if (viewerGender == MemberGender.MALE) Color(0xFF1565C0) else Color(0xFFAD1457)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("directory_active_gender_privacy_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (viewerGender == MemberGender.MALE) {
+                                    strings.genderFilterMaleActive
+                                } else {
+                                    strings.genderFilterFemaleActive
+                                },
+                                color = if (viewerGender == MemberGender.MALE) Color(0xFF0D47A1) else Color(0xFF880E4F),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${members.size} प्रोफ़ाइल",
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp
+                            )
                         }
+                    }
+                }
+
+                // LIVE REGIONAL STATS BANNER FOR FILTERED GENDER VIEW
+                item {
+                    _DemographicStatsCard(
+                        scopeTitle = "${uiState.activeRegionStatsTitle} • ${viewerGender.shortLabel}",
+                        filteredMembers = members
                     )
                 }
 
-                item {
-                    Spacer(modifier = Modifier.height(24.dp))
+                if (uiState.isLoadingDirectory) {
+                    item {
+                        SamajLoadingIndicator(messageHindi = "सदस्य डायरेक्टरी लोड हो रही है...")
+                    }
+                } else if (members.isEmpty()) {
+                    item {
+                        val hasActiveFilters = uiState.searchQuery.isNotBlank() ||
+                            uiState.filterAreaType != null ||
+                            uiState.filterState != null ||
+                            uiState.filterDistrict != null ||
+                            uiState.filterTehsilOrCity != null ||
+                            uiState.filterVillage != null
+                        SamajEmptyStateCard(
+                            titleHindi = if (hasActiveFilters) {
+                                "चयनित फ़िल्टर में कोई ${viewerGender.shortLabel} सदस्य नहीं मिला"
+                            } else {
+                                "अभी कोई ${viewerGender.shortLabel} बायो-डेटा उपलब्ध नहीं है"
+                            },
+                            subtitleHindi = if (hasActiveFilters) {
+                                "कृपया अन्य फ़िल्टर चुनें या सभी फ़िल्टर रीसेट करें।"
+                            } else {
+                                "जैसे ही अन्य ${viewerGender.shortLabel} सदस्य अपना बायो-डेटा अपडेट करेंगे, वे यहाँ रियल-टाइम में दिखाई देंगे।"
+                            },
+                            actionLabelHindi = if (hasActiveFilters) "सभी फ़िल्टर रीसेट करें (Show All)" else null,
+                            onActionClick = if (hasActiveFilters) onClearAllFilters else null
+                        )
+                    }
+                } else {
+                    items(members, key = { it.uid }) { member ->
+                        _DirectoryMemberCard(
+                            member = member,
+                            isCurrentUser = member.uid == uiState.currentUser.uid,
+                            onStartSecretChat = { onStartSecretChat(member) },
+                            onStartVoiceCall = { onStartVoiceCall(member) },
+                            onStartVideoCall = { onStartVideoCall(member) },
+                            onViewBioCard = { onInspectMemberBio(member) },
+                            onReportMember = { reason -> onReportMember(member, reason) },
+                            onBlockMember = {
+                                locallyBlockedIds = locallyBlockedIds + member.uid
+                                onBlockMember(member)
+                            }
+                        )
+                    }
+
+                    item {
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
                 }
             }
         }

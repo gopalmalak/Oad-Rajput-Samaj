@@ -9,6 +9,11 @@ import com.example.model.AdminEnterpriseSampleRepository
 import com.example.model.AdminExportDatasetType
 import com.example.model.AdminExportFormat
 import com.example.model.AdminPromptPreviewConfig
+import com.example.data.RealtimeEventType
+import com.example.data.RealtimeSyncEvent
+import com.example.data.RealtimeWebSocketManager
+import com.example.data.WebSocketUiSnapshot
+import com.example.model.AppLanguage
 import com.example.model.AppMaintenanceConfig
 import com.example.model.AppOpenPopupBannerConfig
 import com.example.model.AppVersionControlConfig
@@ -20,9 +25,12 @@ import com.example.model.BroadcastTargetScope
 import com.example.model.CallSession
 import com.example.model.CallStatus
 import com.example.model.CallType
+import com.example.model.ChatMediaType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
+import com.example.model.MemberGender
+import com.example.model.SamajLocalization
 import com.example.model.CommunityBroadcastRecord
 import com.example.model.CommunityEnterpriseSampleRepository
 import com.example.model.CommunityExpenseRecord
@@ -356,8 +364,29 @@ data class SamajUiState(
     val selectedProfileTab: Int = 0,
     val isEditingProfile: Boolean = false,
     val showReferralSheet: Boolean = false,
-    val statusBannerMessage: String? = null
+    val statusBannerMessage: String? = null,
+
+    // Real-Time WebSocket, Settings & State/Region Language State
+    val selectedLanguage: AppLanguage = AppLanguage.HINDI,
+    val showSettingsScreen: Boolean = false,
+    val wsSnapshot: WebSocketUiSnapshot = WebSocketUiSnapshot(),
+    val isUploadingChatMedia: Boolean = false
 ) {
+    val localizedStrings get() = SamajLocalization.strings(selectedLanguage)
+
+    // All India Live Counts ONLY (Male / Female / Total — strictly from live Firestore directory)
+    val allIndiaTotalMembersCount: Int
+        get() = allMembers.count { it.uid !in blockedMemberIds && it.fullName !in blockedAuthorNames }
+
+    val allIndiaMaleCount: Int
+        get() = allMembers.count {
+            it.uid !in blockedMemberIds && it.fullName !in blockedAuthorNames && it.gender == MemberGender.MALE
+        }
+
+    val allIndiaFemaleCount: Int
+        get() = allMembers.count {
+            it.uid !in blockedMemberIds && it.fullName !in blockedAuthorNames && it.gender == MemberGender.FEMALE
+        }
     val popupBannerEnabled: Boolean get() = popupBannerConfig.isEnabled
     val popupBannerImageUrl: String get() = popupBannerConfig.imageUrl
     val popupBannerTitle: String get() = popupBannerConfig.titleHindi
@@ -425,25 +454,35 @@ data class SamajUiState(
         get() = chatRooms.find { it.chatId == activeChatRoomId }
 
     val filteredMembers: List<SamajMember>
-        get() = allMembers.filter { member ->
-            val notBlocked = member.uid !in blockedMemberIds && member.fullName !in blockedAuthorNames
-            val matchesArea = filterAreaType == null || member.areaType == filterAreaType
-            val matchesState = filterState == null || member.state == filterState
-            val matchesDistrict = filterDistrict == null || member.district == filterDistrict
-            val matchesTehsil = filterTehsilOrCity == null || member.tehsilOrCity == filterTehsilOrCity
-            val matchesVillage = filterVillage == null || member.villageOrWard == filterVillage
-            val q = searchQuery.trim().lowercase()
-            val matchesQuery = q.isEmpty() ||
-                member.fullName.lowercase().contains(q) ||
-                member.designation.lowercase().contains(q) ||
-                member.workLocation.lowercase().contains(q) ||
-                member.state.lowercase().contains(q) ||
-                member.district.lowercase().contains(q) ||
-                member.tehsilOrCity.lowercase().contains(q) ||
-                member.villageOrWard.lowercase().contains(q) ||
-                member.gotraOrLineage.lowercase().contains(q)
+        get() {
+            // Strict Bio-Data Gender Privacy Rule:
+            // - Unspecified gender -> show NO bio-data until user selects Male or Female in profile
+            // - Male logged-in user -> ONLY Male bio-data
+            // - Female logged-in user -> ONLY Female bio-data
+            val viewerGender = currentUser.gender
+            if (viewerGender == MemberGender.UNSPECIFIED) return emptyList()
 
-            notBlocked && matchesArea && matchesState && matchesDistrict && matchesTehsil && matchesVillage && matchesQuery
+            return allMembers.filter { member ->
+                val notBlocked = member.uid !in blockedMemberIds && member.fullName !in blockedAuthorNames
+                val matchesGenderPrivacy = member.gender == viewerGender
+                val matchesArea = filterAreaType == null || member.areaType == filterAreaType
+                val matchesState = filterState == null || member.state == filterState
+                val matchesDistrict = filterDistrict == null || member.district == filterDistrict
+                val matchesTehsil = filterTehsilOrCity == null || member.tehsilOrCity == filterTehsilOrCity
+                val matchesVillage = filterVillage == null || member.villageOrWard == filterVillage
+                val q = searchQuery.trim().lowercase()
+                val matchesQuery = q.isEmpty() ||
+                    member.fullName.lowercase().contains(q) ||
+                    member.designation.lowercase().contains(q) ||
+                    member.workLocation.lowercase().contains(q) ||
+                    member.state.lowercase().contains(q) ||
+                    member.district.lowercase().contains(q) ||
+                    member.tehsilOrCity.lowercase().contains(q) ||
+                    member.villageOrWard.lowercase().contains(q) ||
+                    member.gotraOrLineage.lowercase().contains(q)
+
+                notBlocked && matchesGenderPrivacy && matchesArea && matchesState && matchesDistrict && matchesTehsil && matchesVillage && matchesQuery
+            }
         }
 
     val activeRegionStatsTitle: String
@@ -511,6 +550,9 @@ class SamajViewModel : ViewModel() {
     @Transient
     private var activeSyncedUid: String? = null
 
+    @Transient
+    private val webSocketManager = RealtimeWebSocketManager()
+
     val suryavanshLineageList: List<SuryavanshKingNode>
         get() = _uiState.value.customLineageKings
 
@@ -555,6 +597,12 @@ class SamajViewModel : ViewModel() {
 
     fun syncWithRepository(context: android.content.Context) {
         try {
+            val savedLang = SamajLocalization.loadSavedLanguage(context)
+            _uiState.update { it.copy(selectedLanguage = savedLang) }
+        } catch (t: Throwable) {
+            Log.w("SamajViewModel", "Language load warning: ${t.message}")
+        }
+        try {
             ensureRepo(context)
         } catch (t: Throwable) {
             Log.w("SamajViewModel", "ensureRepo startup warning: ${t.message}")
@@ -575,14 +623,60 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    fun setAppLanguage(context: android.content.Context, language: AppLanguage) {
+        runCatching { SamajLocalization.saveLanguage(context, language) }
+        _uiState.update {
+            it.copy(
+                selectedLanguage = language,
+                statusBannerMessage = "🌐 भाषा बदली गई: ${language.nativeName} (${language.englishName})"
+            )
+        }
+    }
+
+    fun setShowSettingsScreen(show: Boolean) {
+        _uiState.update {
+            it.copy(
+                showSettingsScreen = show,
+                statusBannerMessage = if (show) null else it.statusBannerMessage
+            )
+        }
+    }
+
+    fun reconnectRealtimeWebSocket() {
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (uid.isNotBlank()) {
+            webSocketManager.connect(uid)
+            webSocketManager.publishEvent(
+                RealtimeSyncEvent(
+                    type = RealtimeEventType.SYNC_REFRESH,
+                    senderUid = uid,
+                    summaryHindi = "मैनुअल वेबसॉकेट पुनः कनेक्शन"
+                )
+            )
+        }
+    }
+
+    fun openProfileToSelectGender() {
+        _uiState.update {
+            it.copy(
+                showSettingsScreen = false,
+                activeServiceModule = null,
+                currentTab = MainTab.PROFILE_BIODATA,
+                selectedProfileTab = 1,
+                isEditingProfile = true,
+                statusBannerMessage = "कृपया नीचे पुरुष (Male) या महिला (Female) चुनकर प्रोफ़ाइल सहेजें।"
+            )
+        }
+    }
+
     /**
-     * Immediately refreshes all live Firebase Firestore streams (feed, directory, profile, admin).
+     * Immediately refreshes all live Firebase Firestore streams & WebSocket channel (feed, directory, profile, chat, admin).
      */
     fun forceRefreshAllData(context: android.content.Context) {
         _uiState.update {
             it.copy(
                 isRefreshing = true,
-                statusBannerMessage = "🔄 Firebase से लाइव डेटा ताज़ा (Refresh) किया जा रहा है..."
+                statusBannerMessage = "🔄 WebSocket व Firebase से लाइव डेटा ताज़ा (Refresh) किया जा रहा है..."
             )
         }
         val currentFirebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
@@ -595,13 +689,21 @@ class SamajViewModel : ViewModel() {
                 displayName = currentFirebaseUser?.displayName ?: _uiState.value.currentUser.fullName,
                 email = currentFirebaseUser?.email
             )
+            webSocketManager.reconnect()
+            webSocketManager.publishEvent(
+                RealtimeSyncEvent(
+                    type = RealtimeEventType.SYNC_REFRESH,
+                    senderUid = uid,
+                    summaryHindi = "लाइव सिंक रिफ्रेश"
+                )
+            )
         }
         viewModelScope.launch {
             kotlinx.coroutines.delay(900L)
             _uiState.update {
                 it.copy(
                     isRefreshing = false,
-                    statusBannerMessage = "✅ लाइव डेटा सफलतापूर्वक ताज़ा (Refresh) हो गया!"
+                    statusBannerMessage = "✅ लाइव डेटा व WebSocket कनेक्शन सफलतापूर्वक ताज़ा हो गया!"
                 )
             }
         }
@@ -648,6 +750,21 @@ class SamajViewModel : ViewModel() {
 
         stopLiveFirestoreSync()
         activeSyncedUid = uid
+
+        // 0. Connect Real-Time WebSocket Engine (Heartbeat + Auto-Reconnect + Live Event Bus)
+        webSocketManager.connect(uid)
+        activeListenerJobs += launchSafeSync {
+            webSocketManager.snapshot.collect { snap ->
+                _uiState.update { it.copy(wsSnapshot = snap) }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            webSocketManager.incomingEvents.collect { evt ->
+                if (evt.type != RealtimeEventType.HEARTBEAT) {
+                    webSocketManager.markFirestoreLivePulse(evt.summaryHindi.ifBlank { "लाइव अपडेट सिंक हुआ" })
+                }
+            }
+        }
 
         val authPhoneRaw = runCatching { Firebase.auth.currentUser?.phoneNumber }.getOrNull()?.trim().orEmpty()
         val normalizedAuthPhone = normalizeIndianPhone(authPhoneRaw)
@@ -769,6 +886,7 @@ class SamajViewModel : ViewModel() {
                         isLoadingDirectory = false
                     )
                 }
+                webSocketManager.markFirestoreLivePulse("सदस्य डायरेक्टरी लाइव अपडेट (${members.size})")
             }
         }
 
@@ -776,11 +894,13 @@ class SamajViewModel : ViewModel() {
         activeListenerJobs += launchSafeSync {
             repo.observePosts(uid).collect { posts ->
                 _uiState.update { it.copy(posts = posts, isLoadingFeed = false) }
+                webSocketManager.markFirestoreLivePulse("पोस्ट फ़ीड लाइव सिंक (${posts.size})")
             }
         }
         activeListenerJobs += launchSafeSync {
             repo.observeReels(uid).collect { reels ->
                 _uiState.update { it.copy(reels = reels) }
+                webSocketManager.markFirestoreLivePulse("रील्स लाइव सिंक (${reels.size})")
             }
         }
         activeListenerJobs += launchSafeSync {
@@ -996,10 +1116,11 @@ class SamajViewModel : ViewModel() {
                     val existingUids = state.allMembers.map { it.uid }.toSet()
                     val enrichedDirectory = state.allMembers.map { m ->
                         val u = byUid[m.uid]
-                        if (u != null && u.publicPhoneIfAllowed.isNotBlank()) {
+                        if (u != null) {
                             m.copy(
-                                publicPhoneIfAllowed = u.publicPhoneIfAllowed,
-                                maskedPhoneHint = u.maskedPhoneHint.ifBlank { m.maskedPhoneHint }
+                                publicPhoneIfAllowed = u.publicPhoneIfAllowed.ifBlank { m.publicPhoneIfAllowed },
+                                maskedPhoneHint = u.maskedPhoneHint.ifBlank { m.maskedPhoneHint },
+                                gender = if (m.gender == MemberGender.UNSPECIFIED) u.gender else m.gender
                             )
                         } else {
                             m
@@ -1025,6 +1146,7 @@ class SamajViewModel : ViewModel() {
     }
 
     fun stopLiveFirestoreSync() {
+        webSocketManager.disconnect()
         activeListenerJobs.forEach { it.cancel() }
         activeListenerJobs.clear()
         activeChatMessagesJob?.cancel()
@@ -1036,6 +1158,7 @@ class SamajViewModel : ViewModel() {
     }
 
     fun signOutUser() {
+        val currentLang = _uiState.value.selectedLanguage
         cancelOtpResendTimer(clearLastPhone = true)
         pendingOpenAdminDashboardAfterAuth = false
         viewModelScope.launch {
@@ -1043,7 +1166,13 @@ class SamajViewModel : ViewModel() {
                 stopLiveFirestoreSync()
                 runCatching { Firebase.auth.signOut() }
             }
-            _uiState.value = SamajUiState(isLoadingFeed = false, isLoadingDirectory = false, isLoadingEvents = false, isLoadingProfile = false)
+            _uiState.value = SamajUiState(
+                isLoadingFeed = false,
+                isLoadingDirectory = false,
+                isLoadingEvents = false,
+                isLoadingProfile = false,
+                selectedLanguage = currentLang
+            )
         }
     }
 
@@ -2382,13 +2511,18 @@ class SamajViewModel : ViewModel() {
 
         val cleanText = sanitizeProfanity(trimmed)
         val currentUser = _uiState.value.currentUser
+        val nowMillis = System.currentTimeMillis()
+        val isGroup = _uiState.value.activeChatRoom?.type == ChatRoomType.REGIONAL_GROUP
         val newMessage = ChatMessage(
-            id = "msg_${System.currentTimeMillis()}",
+            id = "msg_$nowMillis",
             senderId = currentUser.uid,
             senderName = currentUser.fullName,
             text = cleanText,
             timeLabel = "अभी",
-            isRead = true
+            isRead = true,
+            mediaUrl = "",
+            mediaType = ChatMediaType.TEXT,
+            createdAtMillis = nowMillis
         )
 
         _uiState.update { state ->
@@ -2405,7 +2539,107 @@ class SamajViewModel : ViewModel() {
         val uid = _uiState.value.firebaseAuthUid ?: currentUser.uid
         if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch {
-                repo.sendChatMessage(roomId, uid, currentUser.fullName, cleanText)
+                repo.sendChatMessage(
+                    roomId = roomId,
+                    senderUid = uid,
+                    senderName = currentUser.fullName,
+                    text = cleanText,
+                    mediaUrl = "",
+                    mediaType = ChatMediaType.TEXT
+                )
+                webSocketManager.publishEvent(
+                    RealtimeSyncEvent(
+                        type = if (isGroup) RealtimeEventType.GROUP_MESSAGE else RealtimeEventType.CHAT_MESSAGE,
+                        entityId = roomId,
+                        senderUid = uid,
+                        summaryHindi = if (isGroup) "ग्रुप चैट नया संदेश" else "नया चैट संदेश"
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Uploads and sends a real user-selected Image or Video in either Direct Chat or State/District Group Chat.
+     */
+    fun sendChatMediaMessage(
+        mediaUri: android.net.Uri,
+        mediaType: ChatMediaType,
+        caption: String = ""
+    ) {
+        val roomId = _uiState.value.activeChatRoomId ?: return
+        val currentUser = _uiState.value.currentUser
+        val uid = _uiState.value.firebaseAuthUid ?: currentUser.uid
+        val repo = firebaseRepo
+        if (repo == null || uid.isBlank()) {
+            _uiState.update { it.copy(statusBannerMessage = "⚠️ कृपया पहले लॉगिन करें।") }
+            return
+        }
+
+        val cleanCaption = sanitizeProfanity(caption.trim())
+        val isGroup = _uiState.value.activeChatRoom?.type == ChatRoomType.REGIONAL_GROUP
+
+        _uiState.update {
+            it.copy(
+                isUploadingChatMedia = true,
+                statusBannerMessage = if (mediaType == ChatMediaType.VIDEO) {
+                    "🎬 वीडियो अपलोड व भेजा जा रहा है..."
+                } else {
+                    "📷 फ़ोटो अपलोड व भेजी जा रही है..."
+                }
+            )
+        }
+
+        viewModelScope.launch {
+            val uploadResult = repo.uploadChatMedia(
+                localUri = mediaUri,
+                mediaType = mediaType,
+                roomId = roomId,
+                uid = uid
+            )
+            uploadResult.onSuccess { uploadedUrl ->
+                val sendRes = repo.sendChatMessage(
+                    roomId = roomId,
+                    senderUid = uid,
+                    senderName = currentUser.fullName.ifBlank { "सदस्य" },
+                    text = cleanCaption,
+                    mediaUrl = uploadedUrl,
+                    mediaType = mediaType
+                )
+                sendRes.onSuccess {
+                    webSocketManager.publishEvent(
+                        RealtimeSyncEvent(
+                            type = if (isGroup) RealtimeEventType.GROUP_MESSAGE else RealtimeEventType.CHAT_MESSAGE,
+                            entityId = roomId,
+                            senderUid = uid,
+                            summaryHindi = if (mediaType == ChatMediaType.VIDEO) "नया वीडियो भेजा गया" else "नई फ़ोटो भेजी गई"
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isUploadingChatMedia = false,
+                            statusBannerMessage = if (mediaType == ChatMediaType.VIDEO) {
+                                "✅ वीडियो सफलतापूर्वक भेजा गया!"
+                            } else {
+                                "✅ फ़ोटो सफलतापूर्वक भेजी गई!"
+                            }
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isUploadingChatMedia = false,
+                            statusBannerMessage = "⚠️ मीडिया संदेश सहेजने में त्रुटि: ${err.localizedMessage ?: "पुनः प्रयास करें"}"
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isUploadingChatMedia = false,
+                        statusBannerMessage = "⚠️ ${err.localizedMessage ?: "मीडिया अपलोड नहीं हो सका।"}"
+                    )
+                }
             }
         }
     }
@@ -2891,7 +3125,8 @@ class SamajViewModel : ViewModel() {
         allowWhatsApp: Boolean,
         avatarStyleId: Int = _uiState.value.currentUser.avatarStyleId,
         photoStatusLabel: String? = _uiState.value.currentUser.photoStatusLabel,
-        phoneNumber: String = _uiState.value.currentUser.publicPhoneIfAllowed
+        phoneNumber: String = _uiState.value.currentUser.publicPhoneIfAllowed,
+        gender: MemberGender = _uiState.value.currentUser.gender
     ) {
         val cleanState = state.trim().ifBlank { _uiState.value.currentUser.state }
         val cleanDistrict = district.trim().ifBlank { _uiState.value.currentUser.district }
@@ -2922,6 +3157,7 @@ class SamajViewModel : ViewModel() {
             fullName = fullName.trim().ifBlank { _uiState.value.currentUser.fullName },
             gotraOrLineage = gotra.trim().ifBlank { "चौहान (ओड राजपूत)" },
             age = age,
+            gender = gender,
             education = education.trim().ifBlank { "स्नातक (Graduate)" },
             areaType = areaType,
             state = cleanState,
@@ -2940,8 +3176,11 @@ class SamajViewModel : ViewModel() {
         )
 
         _uiState.update { current ->
-            val updatedDirectory = current.allMembers.map {
-                if (it.uid == updatedUser.uid) updatedUser else it
+            val existsInDirectory = current.allMembers.any { it.uid == updatedUser.uid }
+            val updatedDirectory = if (existsInDirectory) {
+                current.allMembers.map { if (it.uid == updatedUser.uid) updatedUser else it }
+            } else {
+                listOf(updatedUser) + current.allMembers
             }
             val updatedDonors = SamajRepository.upsertCurrentUserBloodDonor(
                 user = updatedUser,
@@ -2955,7 +3194,7 @@ class SamajViewModel : ViewModel() {
                 bloodDonors = updatedDonors,
                 isEditingProfile = false,
                 selectedProfileTab = 1,
-                statusBannerMessage = "आपका प्रोफाइल, मोबाइल नंबर, लोकेशन और रक्तदाता रिकॉर्ड सफलतापूर्वक अपडेट हो गया है!"
+                statusBannerMessage = "✅ आपका प्रोफाइल, जेंडर (${gender.shortLabel}), मोबाइल नंबर और लोकेशन रियल-टाइम में अपडेट हो गया है!"
             )
         }
         val repo = firebaseRepo
@@ -2971,6 +3210,14 @@ class SamajViewModel : ViewModel() {
                     isActiveDonor = _uiState.value.isCurrentUserActiveDonor,
                     allowBloodCall = _uiState.value.currentUserAllowBloodCall,
                     authPhoneFallback = authPhone
+                )
+                webSocketManager.publishEvent(
+                    RealtimeSyncEvent(
+                        type = RealtimeEventType.PROFILE_UPDATED,
+                        entityId = uid,
+                        senderUid = uid,
+                        summaryHindi = "प्रोफ़ाइल / बायो-डेटा लाइव अपडेट"
+                    )
                 )
                 if (cleanState.isNotBlank() || cleanDistrict.isNotBlank()) {
                     triggerAutoJoinRegionalGroups(
@@ -3225,6 +3472,14 @@ class SamajViewModel : ViewModel() {
                 }
                 val finalPost = newPost.copy(mediaUrl = finalMediaUrl)
                 repo.createPost(uid, finalPost, finalMediaUrl)
+                webSocketManager.publishEvent(
+                    RealtimeSyncEvent(
+                        type = RealtimeEventType.POST_UPDATED,
+                        entityId = postId,
+                        senderUid = uid,
+                        summaryHindi = "नई समाज पोस्ट प्रकाशित"
+                    )
+                )
                 _uiState.update { state ->
                     state.copy(
                         posts = state.posts.map { p -> if (p.id == postId) finalPost else p },
@@ -3383,6 +3638,14 @@ class SamajViewModel : ViewModel() {
                 }
                 val finalReel = newReel.copy(mediaUrl = finalMediaUrl)
                 repo.createReel(uid, finalReel, finalMediaUrl)
+                webSocketManager.publishEvent(
+                    RealtimeSyncEvent(
+                        type = RealtimeEventType.REEL_UPDATED,
+                        entityId = reelId,
+                        senderUid = uid,
+                        summaryHindi = "नई समाज रील प्रकाशित"
+                    )
+                )
                 _uiState.update { state ->
                     state.copy(
                         reels = state.reels.map { r -> if (r.id == reelId) finalReel else r },

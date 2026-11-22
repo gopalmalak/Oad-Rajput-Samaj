@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TempleHindu
@@ -100,11 +101,13 @@ import coil.request.ImageRequest
 import com.example.model.AppMaintenanceConfig
 import com.example.model.AppOpenPopupBannerConfig
 import com.example.model.CallType
+import com.example.model.LocalizedUiStrings
 import com.example.model.SamajServiceModule
 import com.example.ui.components.AdMobConfig
 import com.example.ui.components.AdminEmailPasswordLoginDialog
 import com.example.ui.components.BannerAdView
 import com.example.ui.components.KeystoreFingerprintExtractor
+import com.example.ui.components.PrivacyPolicyAndTermsDialog
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CreateContentBottomSheet
 import com.example.ui.screens.DedicatedSamajStoriesScreen
@@ -120,6 +123,7 @@ import com.example.ui.screens.ProfileBioDataScreen
 import com.example.ui.screens.SamajLiveStreamRoomDialog
 import com.example.ui.screens.SamajServiceModuleHostScreen
 import com.example.ui.screens.SecureChatScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SocialCommentsBottomSheet
 import com.example.ui.screens.UploadStoryModalDialog
 import com.example.ui.screens.VerifiedDigitalIdCardModalDialog
@@ -188,6 +192,7 @@ fun OadRajputSamajAppRoot(
     var showReelsTabUploadStoryModal by remember { mutableStateOf(false) }
     var showDedicatedStoriesInReelsTab by remember { mutableStateOf(false) }
     var showCreateContentSheet by remember { mutableStateOf(false) }
+    var showSettingsPrivacyPolicyDialog by remember { mutableStateOf(false) }
 
     // Live Stream Simulator State (Host / Viewer Room)
     var isLiveStreamRoomOpen by remember { mutableStateOf(false) }
@@ -413,17 +418,49 @@ fun OadRajputSamajAppRoot(
                 onEndTrackingSession = samajViewModel::endEmergencyTrackingSession
             )
         }
+    } else if (uiState.showSettingsScreen) {
+        SettingsScreen(
+            uiState = uiState,
+            onBack = { samajViewModel.setShowSettingsScreen(false) },
+            onSelectLanguage = { lang -> samajViewModel.setAppLanguage(context, lang) },
+            onReconnectWebSocket = samajViewModel::reconnectRealtimeWebSocket,
+            onForceRefresh = { samajViewModel.forceRefreshAllData(context) },
+            onOpenProfileGenderSetup = samajViewModel::openProfileToSelectGender,
+            onOpenDigitalIdCard = {
+                samajViewModel.setShowSettingsScreen(false)
+                samajViewModel.setShowDigitalIdModalInProfile(true)
+            },
+            onOpenAdminPortal = {
+                samajViewModel.setShowSettingsScreen(false)
+                samajViewModel.setShowAdminDashboard(true)
+            },
+            onOpenPrivacyPolicy = { showSettingsPrivacyPolicyDialog = true },
+            onDeleteAccountAndData = {
+                samajViewModel.setShowSettingsScreen(false)
+                samajViewModel.deleteCurrentUserAccountAndData()
+            },
+            onSignOut = {
+                samajViewModel.setShowSettingsScreen(false)
+                samajViewModel.signOutUser()
+            }
+        )
+        if (showSettingsPrivacyPolicyDialog) {
+            PrivacyPolicyAndTermsDialog(
+                onDismiss = { showSettingsPrivacyPolicyDialog = false }
+            )
+        }
     } else {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 _RoyalTopAppBar(
                     currentTab = uiState.currentTab,
+                    localizedStrings = uiState.localizedStrings,
                     isAdminLoggedIn = uiState.isAdminLoggedIn,
                     onRefreshData = { samajViewModel.forceRefreshAllData(context) },
                     onOpenAdminDashboard = { samajViewModel.setShowAdminDashboard(true) },
                     onOpenCreateContent = { showCreateContentSheet = true },
-                    onSignOutClick = { samajViewModel.signOutUser() },
+                    onOpenSettings = { samajViewModel.setShowSettingsScreen(true) },
                     onOpenReferral = { samajViewModel.toggleReferralSheet(true) }
                 )
             },
@@ -434,6 +471,7 @@ fun OadRajputSamajAppRoot(
                     }
                     _RoyalBottomNavigationBar(
                         currentTab = uiState.currentTab,
+                        localizedStrings = uiState.localizedStrings,
                         onSelectTab = { tab ->
                             if (tab == MainTab.HOME_HISTORY && uiState.activeServiceModule != null) {
                                 samajViewModel.openServiceModule(null)
@@ -545,7 +583,9 @@ fun OadRajputSamajAppRoot(
                                 onDeleteReel = { reel ->
                                     samajViewModel.deleteReel(reel.id)
                                 },
-                                onRefreshData = { samajViewModel.forceRefreshAllData(context) }
+                                onRefreshData = { samajViewModel.forceRefreshAllData(context) },
+                                onSelectLanguage = { lang -> samajViewModel.setAppLanguage(context, lang) },
+                                onReconnectWebSocket = samajViewModel::reconnectRealtimeWebSocket
                             )
                         }
                     }
@@ -666,7 +706,8 @@ fun OadRajputSamajAppRoot(
                             onBlockMember = { member ->
                                 samajViewModel.blockUserAndHideContent(member.uid, member.fullName)
                             },
-                            onRefreshData = { samajViewModel.forceRefreshAllData(context) }
+                            onRefreshData = { samajViewModel.forceRefreshAllData(context) },
+                            onOpenProfileToSetGender = samajViewModel::openProfileToSelectGender
                         )
                     }
 
@@ -676,6 +717,7 @@ fun OadRajputSamajAppRoot(
                             onSelectSubTab = samajViewModel::selectChatSubTab,
                             onOpenChatRoom = samajViewModel::openChatRoom,
                             onSendMessage = samajViewModel::sendChatMessage,
+                            onSendMediaMessage = samajViewModel::sendChatMediaMessage,
                             onStartDirectCall = samajViewModel::startDirectCallFromChatRoom,
                             onStartOrJoinGroupCall = samajViewModel::startOrJoinGroupCall,
                             onCreateRegionalGroup = samajViewModel::createRegionalCommunityGroup,
@@ -888,13 +930,21 @@ fun OadRajputSamajAppRoot(
 @Composable
 private fun _RoyalTopAppBar(
     currentTab: MainTab,
+    localizedStrings: LocalizedUiStrings,
     isAdminLoggedIn: Boolean,
     onRefreshData: () -> Unit,
     onOpenAdminDashboard: () -> Unit,
     onOpenCreateContent: () -> Unit,
-    onSignOutClick: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenReferral: () -> Unit
 ) {
+    val activeTabLabel = when (currentTab) {
+        MainTab.HOME_HISTORY -> localizedStrings.tabHome
+        MainTab.REELS -> localizedStrings.homeModeReels
+        MainTab.DIRECTORY -> localizedStrings.tabDirectory
+        MainTab.SECURE_CHAT -> localizedStrings.tabChat
+        MainTab.PROFILE_BIODATA -> localizedStrings.tabProfile
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -908,23 +958,26 @@ private fun _RoyalTopAppBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "॥ जय माता जसमा ओडन ॥",
+                    text = "॥ ${localizedStrings.appSubtitle} ॥",
                     color = BrightGold,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "ओड राजपूत समाज • ${currentTab.hindiTitle}",
+                    text = "${localizedStrings.appTitle} • $activeTabLabel",
                     color = Color.White,
-                    fontSize = 16.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -965,13 +1018,13 @@ private fun _RoyalTopAppBar(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
-                        contentDescription = "लाइव डेटा रिफ्रेश करें",
+                        contentDescription = localizedStrings.refreshNow,
                         tint = BrightGold,
                         modifier = Modifier.size(18.dp)
                     )
                 }
 
-                // Compact "+" icon in the top header bar (especially useful in Reels tab where bottom FAB is removed)
+                // Compact "+" icon in the top header bar
                 IconButton(
                     onClick = onOpenCreateContent,
                     modifier = Modifier
@@ -988,17 +1041,17 @@ private fun _RoyalTopAppBar(
                     )
                 }
 
-                // Sign Out button to cleanly switch or sign out of the authenticated Google account
+                // Settings & Multi-Language Drawer/Screen Button
                 IconButton(
-                    onClick = onSignOutClick,
+                    onClick = onOpenSettings,
                     modifier = Modifier
                         .size(36.dp)
                         .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
-                        .testTag("top_sign_out_button")
+                        .testTag("topbar_settings_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = "लॉगआउट (Sign Out)",
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = localizedStrings.settingsTitle,
                         tint = BrightGold,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1013,7 +1066,7 @@ private fun _RoyalTopAppBar(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Share,
-                        contentDescription = "Invite Friends",
+                        contentDescription = localizedStrings.shareAppLabel,
                         tint = BrightGold,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1037,6 +1090,7 @@ private fun _RoyalTopAppBar(
 @Composable
 private fun _RoyalBottomNavigationBar(
     currentTab: MainTab,
+    localizedStrings: LocalizedUiStrings,
     onSelectTab: (MainTab) -> Unit
 ) {
     NavigationBar(
@@ -1052,27 +1106,27 @@ private fun _RoyalBottomNavigationBar(
             Triple(
                 MainTab.HOME_HISTORY,
                 Icons.Default.TempleHindu to Icons.Outlined.TempleHindu,
-                "गृह (फ़ीड)"
+                localizedStrings.tabHome
             ),
             Triple(
                 MainTab.REELS,
                 Icons.Default.PlayCircleFilled to Icons.Outlined.PlayCircleOutline,
-                "रील्स"
+                localizedStrings.homeModeReels
             ),
             Triple(
                 MainTab.DIRECTORY,
                 Icons.Default.Groups to Icons.Outlined.Groups,
-                "डायरेक्टरी"
+                localizedStrings.tabDirectory
             ),
             Triple(
                 MainTab.SECURE_CHAT,
                 Icons.AutoMirrored.Filled.Chat to Icons.AutoMirrored.Outlined.Chat,
-                "चैट"
+                localizedStrings.tabChat
             ),
             Triple(
                 MainTab.PROFILE_BIODATA,
                 Icons.Default.Badge to Icons.Outlined.Badge,
-                "प्रोफाइल"
+                localizedStrings.tabProfile
             )
         )
 
@@ -1091,7 +1145,9 @@ private fun _RoyalBottomNavigationBar(
                 label = {
                     Text(
                         text = label,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
                     )
                 },

@@ -70,6 +70,7 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
       aliceDb.collection("users").doc("alice").set({
         uid: "alice",
         fullName: "कुंवर एलिस सिंह",
+        gender: "MALE",
         email: "alice@example.com",
         phone: "+919800000001",
         district: "जयपुर",
@@ -114,12 +115,13 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
       })
     );
 
-    // Valid public member entry succeeds
+    // Valid public member entry with gender succeeds
     await assertSucceeds(
       aliceDb.collection("members").doc("alice").set({
         ownerUid: "alice",
         visibility: "PUBLIC",
         fullName: "ठाकुर एलिस",
+        gender: "MALE",
         district: "जयपुर",
         createdAt: now,
         updatedAt: now,
@@ -137,7 +139,7 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
     const aliceDb = testEnv.authenticatedContext("alice").firestore();
     const bobDb = testEnv.authenticatedContext("bob").firestore();
     const adminDb = testEnv
-      .authenticatedContext("super_uid", {
+      .authenticatedContext("6H9FiZlPbmd6PTg3RrJ54hljcSC2", {
         email: "GopalMalak71@gmail.com",
         email_verified: true,
       })
@@ -242,6 +244,56 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
           senderId: "alice",
           senderName: "एलिस",
           text: "जय माता जसमा!",
+          mediaType: "TEXT",
+          mediaUrl: "",
+          createdAt: now,
+        })
+    );
+    // Image message without text caption succeeds
+    await assertSucceeds(
+      aliceDb
+        .collection("chat_rooms")
+        .doc("dm_alice_bob")
+        .collection("messages")
+        .doc("m_img")
+        .set({
+          senderId: "alice",
+          senderName: "एलिस",
+          text: "",
+          mediaType: "IMAGE",
+          mediaUrl: "https://firebasestorage.googleapis.com/v0/b/demo/o/photo.jpg",
+          createdAt: now,
+        })
+    );
+    // Video message with caption succeeds
+    await assertSucceeds(
+      bobDb
+        .collection("chat_rooms")
+        .doc("dm_alice_bob")
+        .collection("messages")
+        .doc("m_vid")
+        .set({
+          senderId: "bob",
+          senderName: "बॉब",
+          text: "समाज कार्यक्रम वीडियो",
+          mediaType: "VIDEO",
+          mediaUrl: "https://firebasestorage.googleapis.com/v0/b/demo/o/clip.mp4",
+          createdAt: now,
+        })
+    );
+    // Empty message with no text and no mediaUrl fails
+    await assertFails(
+      aliceDb
+        .collection("chat_rooms")
+        .doc("dm_alice_bob")
+        .collection("messages")
+        .doc("m_empty")
+        .set({
+          senderId: "alice",
+          senderName: "एलिस",
+          text: "",
+          mediaType: "TEXT",
+          mediaUrl: "",
           createdAt: now,
         })
     );
@@ -293,7 +345,7 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
       })
       .firestore();
     const superAdminDb = testEnv
-      .authenticatedContext("super_admin", {
+      .authenticatedContext("6H9FiZlPbmd6PTg3RrJ54hljcSC2", {
         email: "GopalMalak71@gmail.com",
         email_verified: true,
       })
@@ -346,7 +398,7 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
     );
     await assertSucceeds(
       superAdminDb.collection("announcements").doc("ann_1").set({
-        ownerUid: "super_admin",
+        ownerUid: "6H9FiZlPbmd6PTg3RrJ54hljcSC2",
         visibility: "PUBLIC",
         headlineHindi: "माता जसमा जयंती महोत्सव",
         messageHindi: "सभी समाज बंधु सादर आमंत्रित हैं।",

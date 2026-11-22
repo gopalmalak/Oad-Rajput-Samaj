@@ -103,6 +103,7 @@ import coil.compose.AsyncImage
 import com.example.model.AdminRole
 import com.example.model.AreaType
 import com.example.model.LgdLocationRegistry
+import com.example.model.MemberGender
 import com.example.model.SamajMember
 import com.example.model.SubAdminCoordinatorRecord
 import com.example.model.UgcModerationQueueItem
@@ -470,10 +471,10 @@ private fun _AdminQuickMetricsBar(uiState: SamajUiState) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         val items = listOf(
-            Triple("उप-एडमिन", "${uiState.subAdminCoordinators.size} नियुक्त", EmeraldVerified),
-            Triple("UGC क्यू", "${uiState.ugcModerationQueue.size} रिपोर्ट", if (uiState.ugcModerationQueue.isNotEmpty()) AlertCrimson else EmeraldVerified),
-            Triple("मेंटेनेंस", if (uiState.maintenanceConfig.isMaintenanceModeEnabled) "सक्रिय (ON)" else "लाइव (OFF)", if (uiState.maintenanceConfig.isMaintenanceModeEnabled) AlertCrimson else EmeraldVerified),
-            Triple("पॉपअप बैनर", if (uiState.popupBannerConfig.isEnabled) "सक्रिय" else "बंद", SaffronPrimary)
+            Triple("कुल सदस्य", "${uiState.allIndiaTotalMembersCount}", RoyalMaroon),
+            Triple("पुरुष (Male)", "${uiState.allIndiaMaleCount}", Color(0xFF1565C0)),
+            Triple("महिला (Female)", "${uiState.allIndiaFemaleCount}", Color(0xFFAD1457)),
+            Triple("उप-एडमिन", "${uiState.subAdminCoordinators.size}", EmeraldVerified)
         )
 
         items.forEach { (label, value, tintColor) ->
@@ -491,13 +492,13 @@ private fun _AdminQuickMetricsBar(uiState: SamajUiState) {
                         text = value,
                         color = tintColor,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 11.5.sp,
+                        fontSize = 13.sp,
                         maxLines = 1
                     )
                     Text(
                         text = label,
                         color = TextMutedBrown,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         maxLines = 1
                     )
                 }
@@ -524,6 +525,7 @@ fun AdminGeographicalDirectoryConsoleCard(
     var selectedCityOrTown by remember { mutableStateOf<String?>(null) }
     var selectedVillage by remember { mutableStateOf<String?>(null) }
     var selectedWard by remember { mutableStateOf<String?>(null) }
+    var selectedGenderFilter by remember { mutableStateOf<MemberGender?>(null) }
     var onlyUnverified by remember { mutableStateOf(false) }
 
     val allStates = remember { LgdLocationRegistry.stateToDistrictsMap.keys.toList() }
@@ -560,10 +562,12 @@ fun AdminGeographicalDirectoryConsoleCard(
         } else emptyList()
     }
 
-    // Filter members based on cascading LGD hierarchy and search query
+    // Filter members based on Gender (Super Admin sees BOTH Male + Female), LGD hierarchy, and search query
     val filteredMembers = remember(
         uiState.allMembers,
+        uiState.adminUsersByUid,
         searchQuery,
+        selectedGenderFilter,
         selectedState,
         selectedDistrict,
         selectedAreaType,
@@ -574,13 +578,17 @@ fun AdminGeographicalDirectoryConsoleCard(
         onlyUnverified
     ) {
         uiState.allMembers.filter { member ->
+            val realPhoneForSearch = uiState.adminUsersByUid[member.uid]?.publicPhoneIfAllowed?.trim().orEmpty()
+                .ifBlank { member.publicPhoneIfAllowed }
             val q = searchQuery.trim().lowercase()
             val matchesQuery = q.isEmpty() ||
                 member.fullName.lowercase().contains(q) ||
                 member.gotraOrLineage.lowercase().contains(q) ||
-                member.publicPhoneIfAllowed.contains(q) ||
+                realPhoneForSearch.contains(q) ||
                 member.maskedPhoneHint.contains(q) ||
                 member.formattedLocation.lowercase().contains(q)
+
+            val matchesGender = selectedGenderFilter == null || member.gender == selectedGenderFilter
 
             val matchesState = selectedState == null ||
                 member.state.contains(selectedState!!.substringBefore(" ("), ignoreCase = true) ||
@@ -610,7 +618,7 @@ fun AdminGeographicalDirectoryConsoleCard(
 
             val matchesVerification = !onlyUnverified || !member.isVerifiedMember
 
-            matchesQuery && matchesState && matchesDistrict && matchesArea && matchesSub && matchesLocality && matchesVerification
+            matchesQuery && matchesGender && matchesState && matchesDistrict && matchesArea && matchesSub && matchesLocality && matchesVerification
         }
     }
 
@@ -711,6 +719,51 @@ fun AdminGeographicalDirectoryConsoleCard(
                     unfocusedBorderColor = HeritageGold.copy(alpha = 0.6f)
                 )
             )
+
+            // SUPER ADMIN GENDER FILTER CHIPS (All / Male / Female — Full Access to Both)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "लिंग फ़िल्टर (Super Admin — पुरुष व महिला दोनों डेटा):",
+                    color = TextDarkBrown,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedGenderFilter == null,
+                        onClick = { selectedGenderFilter = null },
+                        label = { Text("सभी (${uiState.allMembers.size})", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RoyalMaroon,
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).testTag("admin_gender_filter_all")
+                    )
+                    FilterChip(
+                        selected = selectedGenderFilter == MemberGender.MALE,
+                        onClick = { selectedGenderFilter = MemberGender.MALE },
+                        label = { Text("♂ पुरुष (${uiState.allIndiaMaleCount})", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFF1565C0),
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).testTag("admin_gender_filter_male")
+                    )
+                    FilterChip(
+                        selected = selectedGenderFilter == MemberGender.FEMALE,
+                        onClick = { selectedGenderFilter = MemberGender.FEMALE },
+                        label = { Text("♀ महिला (${uiState.allIndiaFemaleCount})", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFFAD1457),
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).testTag("admin_gender_filter_female")
+                    )
+                }
+            }
 
             // 5 CASCADING LGD GEOGRAPHICAL FILTERS
 
@@ -1053,10 +1106,11 @@ fun AdminGeographicalDirectoryConsoleCard(
                     )
                 )
 
-                if (selectedState != null || selectedDistrict != null || selectedAreaType != null || searchQuery.isNotEmpty() || onlyUnverified) {
+                if (selectedGenderFilter != null || selectedState != null || selectedDistrict != null || selectedAreaType != null || searchQuery.isNotEmpty() || onlyUnverified) {
                     OutlinedButton(
                         onClick = {
                             searchQuery = ""
+                            selectedGenderFilter = null
                             selectedState = null
                             selectedDistrict = null
                             selectedAreaType = null
@@ -1207,6 +1261,7 @@ private fun _AdminMemberDirectoryResultCard(
                             }
                         }
                         val gotraAndAge = listOfNotNull(
+                            member.gender.takeIf { it != MemberGender.UNSPECIFIED }?.shortLabel,
                             member.gotraOrLineage.takeIf { it.isNotBlank() }?.let { "गोत्र: $it" },
                             member.age.takeIf { it > 0 }?.let { "उम्र: $it वर्ष" }
                         ).joinToString(" • ").ifBlank { "पंजीकृत समाज सदस्य" }

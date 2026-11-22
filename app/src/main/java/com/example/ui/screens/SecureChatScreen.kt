@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.widget.MediaController
+import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,11 +23,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,12 +39,17 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +59,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,6 +67,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,15 +77,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
 import com.example.model.AdminRole
 import com.example.model.CallSession
 import com.example.model.CallType
+import com.example.model.ChatMediaType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
@@ -86,6 +113,7 @@ import com.example.ui.theme.SoftGoldCream
 import com.example.ui.theme.TextDarkBrown
 import com.example.ui.theme.TextMutedBrown
 import com.example.viewmodel.SamajUiState
+import java.io.File
 
 @Composable
 fun SecureChatScreen(
@@ -93,6 +121,7 @@ fun SecureChatScreen(
     onSelectSubTab: (Int) -> Unit,
     onOpenChatRoom: (String?) -> Unit,
     onSendMessage: (String) -> Unit,
+    onSendMediaMessage: (Uri, ChatMediaType, String) -> Unit = { _, _, _ -> },
     onStartDirectCall: (ChatRoom, CallType) -> Unit = { _, _ -> },
     onStartOrJoinGroupCall: (ChatRoom, CallType) -> Unit = { _, _ -> },
     onCreateRegionalGroup: (scopeType: String, stateName: String, districtName: String, title: String, subtitle: String) -> Unit = { _, _, _, _, _ -> },
@@ -105,9 +134,11 @@ fun SecureChatScreen(
         _ActiveChatConversationView(
             room = activeRoom,
             currentUserId = uiState.currentUser.uid,
+            isUploadingMedia = uiState.isUploadingChatMedia,
             liveGroupCall = liveGroupCall,
             onBack = { onOpenChatRoom(null) },
             onSendMessage = onSendMessage,
+            onSendMediaMessage = onSendMediaMessage,
             onStartVoiceCall = {
                 if (activeRoom.type == ChatRoomType.REGIONAL_GROUP) {
                     onStartOrJoinGroupCall(activeRoom, CallType.AUDIO)
@@ -551,9 +582,11 @@ private fun _ChatRoomItemCard(
 private fun _ActiveChatConversationView(
     room: ChatRoom,
     currentUserId: String,
+    isUploadingMedia: Boolean,
     liveGroupCall: CallSession?,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onSendMediaMessage: (Uri, ChatMediaType, String) -> Unit,
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit
 ) {
@@ -561,8 +594,193 @@ private fun _ActiveChatConversationView(
         onBack()
     }
 
+    val context = LocalContext.current
     var messageText by remember { mutableStateOf("") }
     var contactInfoNotice by remember { mutableStateOf<String?>(null) }
+    var previewImageUrl by remember { mutableStateOf<String?>(null) }
+    var playingVideoUrl by remember { mutableStateOf<String?>(null) }
+    var pendingCameraImageUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraAction by remember { mutableStateOf<String?>(null) } // "PHOTO" or "VIDEO"
+    var pendingCameraVideoUri by remember { mutableStateOf<Uri?>(null) }
+    val listState = rememberLazyListState()
+
+    // Auto-scroll to newest real-time message immediately on arrival
+    LaunchedEffect(room.messages.size) {
+        if (room.messages.isNotEmpty()) {
+            listState.animateScrollToItem(room.messages.lastIndex)
+        }
+    }
+
+    // Zero-permission Android Photo Picker for Gallery Images
+    val galleryImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val caption = messageText.trim()
+            messageText = ""
+            onSendMediaMessage(uri, ChatMediaType.IMAGE, caption)
+        }
+    }
+
+    // Zero-permission Android Photo Picker for Gallery Videos
+    val galleryVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val caption = messageText.trim()
+            messageText = ""
+            onSendMediaMessage(uri, ChatMediaType.VIDEO, caption)
+        }
+    }
+
+    // Camera Photo Capture via FileProvider
+    val cameraPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraImageUri
+        pendingCameraImageUri = null
+        if (success && uri != null) {
+            val caption = messageText.trim()
+            messageText = ""
+            onSendMediaMessage(uri, ChatMediaType.IMAGE, caption)
+        }
+    }
+
+    // Camera Video Capture via FileProvider
+    val cameraVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val uri = pendingCameraVideoUri
+        pendingCameraVideoUri = null
+        if (success && uri != null) {
+            val caption = messageText.trim()
+            messageText = ""
+            onSendMediaMessage(uri, ChatMediaType.VIDEO, caption)
+        }
+    }
+
+    fun launchCameraPhoto() {
+        val dir = File(context.cacheDir, "chat_media").apply { mkdirs() }
+        val file = File(dir, "cam_img_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        pendingCameraImageUri = uri
+        cameraPhotoLauncher.launch(uri)
+    }
+
+    fun launchCameraVideo() {
+        val dir = File(context.cacheDir, "chat_media").apply { mkdirs() }
+        val file = File(dir, "cam_vid_${System.currentTimeMillis()}.mp4")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        pendingCameraVideoUri = uri
+        cameraVideoLauncher.launch(uri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingCameraAction
+        pendingCameraAction = null
+        if (granted) {
+            if (action == "VIDEO") launchCameraVideo() else launchCameraPhoto()
+        } else {
+            Toast.makeText(context, "कैमरा अनुमति आवश्यक है — आप गैलरी से फ़ोटो/वीडियो भेज सकते हैं।", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestCameraAndCapture(kind: String) {
+        val hasCameraPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCameraPerm) {
+            if (kind == "VIDEO") launchCameraVideo() else launchCameraPhoto()
+        } else {
+            pendingCameraAction = kind
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    // Full-screen Image Preview Dialog
+    if (previewImageUrl != null) {
+        Dialog(
+            onDismissRequest = { previewImageUrl = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .clickable { previewImageUrl = null },
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = previewImageUrl,
+                    contentDescription = "Full Image",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                )
+                IconButton(
+                    onClick = { previewImageUrl = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+        }
+    }
+
+    // Full-screen In-App Video Player Dialog (Real Video Playback inside App)
+    if (playingVideoUrl != null) {
+        Dialog(
+            onDismissRequest = { playingVideoUrl = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            BackHandler { playingVideoUrl = null }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            val controller = MediaController(ctx)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setVideoURI(Uri.parse(playingVideoUrl))
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = false
+                                start()
+                            }
+                            setOnErrorListener { _, _, _ ->
+                                Toast.makeText(ctx, "वीडियो लोड करने में समस्या हुई।", Toast.LENGTH_SHORT).show()
+                                true
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = { playingVideoUrl = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .testTag("chat_video_player_close_btn")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close Video", tint = Color.White)
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -732,8 +950,9 @@ private fun _ActiveChatConversationView(
             }
         }
 
-        // 2. MESSAGES LIST
+        // 2. MESSAGES LIST (Auto-scrolls live on incoming messages)
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -750,7 +969,7 @@ private fun _ActiveChatConversationView(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "जय माता जसमा! बातचीत शुरू करने के लिए नीचे पहला संदेश भेजें।",
+                            text = "जय माता जसमा! बातचीत शुरू करने के लिए नीचे संदेश, फ़ोटो या वीडियो भेजें।",
                             color = TextMutedBrown,
                             fontSize = 13.sp
                         )
@@ -761,59 +980,176 @@ private fun _ActiveChatConversationView(
                     _ChatMessageBubble(
                         message = msg,
                         isMe = msg.senderId == currentUserId,
-                        isGroup = room.type == ChatRoomType.REGIONAL_GROUP
+                        isGroup = room.type == ChatRoomType.REGIONAL_GROUP,
+                        onOpenImage = { url -> previewImageUrl = url },
+                        onPlayVideo = { url -> playingVideoUrl = url }
                     )
                 }
             }
         }
 
-        // 3. MESSAGE INPUT COMPOSER BAR
+        // 3. MESSAGE & MEDIA (IMAGE / VIDEO / CAMERA) COMPOSER BAR
         Surface(
             color = CardPureWhite,
             shadowElevation = 6.dp,
             border = BorderStroke(1.dp, HeritageGold)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = messageText,
-                    onValueChange = { messageText = it },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_message_input"),
-                    placeholder = {
-                        Text("जय माता जसमा! संदेश लिखें...", fontSize = 13.5.sp)
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SaffronPrimary,
-                        unfocusedBorderColor = HeritageGold
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (isUploadingMedia) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = SaffronPrimary,
+                        trackColor = SoftGoldCream
                     )
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                IconButton(
-                    onClick = {
-                        if (messageText.isNotBlank()) {
-                            onSendMessage(messageText)
-                            messageText = ""
-                        }
-                    },
+                }
+                // Quick Media Action Chips (Gallery Photo, Gallery Video, Camera Photo)
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(SaffronPrimary)
-                        .testTag("chat_send_button")
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send Message",
-                        tint = Color.White
+                    Surface(
+                        onClick = {
+                            if (!isUploadingMedia) {
+                                galleryImagePicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = SoftGoldCream,
+                        border = BorderStroke(1.dp, HeritageGold),
+                        modifier = Modifier.testTag("chat_pick_image_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = "फ़ोटो भेजें",
+                                tint = SaffronPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "फ़ोटो",
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            if (!isUploadingMedia) {
+                                galleryVideoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = SoftGoldCream,
+                        border = BorderStroke(1.dp, HeritageGold),
+                        modifier = Modifier.testTag("chat_pick_video_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VideoLibrary,
+                                contentDescription = "वीडियो भेजें",
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "वीडियो",
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            if (!isUploadingMedia) {
+                                requestCameraAndCapture("PHOTO")
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = SoftGoldCream,
+                        border = BorderStroke(1.dp, HeritageGold),
+                        modifier = Modifier.testTag("chat_camera_photo_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoCamera,
+                                contentDescription = "कैमरा फ़ोटो",
+                                tint = DeepSaffron,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "कैमरा",
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = messageText,
+                        onValueChange = { messageText = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_message_input"),
+                        placeholder = {
+                            Text("जय माता जसमा! संदेश या कैप्शन लिखें...", fontSize = 13.sp)
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SaffronPrimary,
+                            unfocusedBorderColor = HeritageGold
+                        )
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    IconButton(
+                        onClick = {
+                            if (messageText.isNotBlank()) {
+                                onSendMessage(messageText)
+                                messageText = ""
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(SaffronPrimary)
+                            .testTag("chat_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send Message",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
         }
@@ -963,7 +1299,9 @@ private fun _CreateRegionalGroupDialog(
 private fun _ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
-    isGroup: Boolean
+    isGroup: Boolean,
+    onOpenImage: (String) -> Unit,
+    onPlayVideo: (String) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -977,10 +1315,11 @@ private fun _ChatMessageBubble(
                 bottomEnd = if (isMe) 4.dp else 16.dp
             ),
             color = if (isMe) SaffronPrimary else CardPureWhite,
-            border = BorderStroke(1.dp, HeritageGold)
+            border = BorderStroke(1.dp, HeritageGold),
+            modifier = Modifier.widthIn(max = 290.dp)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 if (isGroup && !isMe) {
                     Text(
@@ -988,14 +1327,84 @@ private fun _ChatMessageBubble(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = RoyalMaroon,
-                        modifier = Modifier.padding(bottom = 2.dp)
+                        modifier = Modifier.padding(bottom = 3.dp)
                     )
                 }
-                Text(
-                    text = message.text,
-                    fontSize = 14.5.sp,
-                    color = if (isMe) Color.White else TextDarkBrown
-                )
+
+                // REAL IMAGE MESSAGE PREVIEW (Clickable for Full-Screen Zoom)
+                if (message.mediaType == ChatMediaType.IMAGE && message.mediaUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = message.mediaUrl,
+                        contentDescription = "Shared Image",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 230.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, HeritageGold.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            .clickable { onOpenImage(message.mediaUrl) }
+                            .testTag("chat_image_bubble_${message.id}")
+                    )
+                    if (message.text.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                // REAL VIDEO MESSAGE CARD (Tap to Play Inside App)
+                if (message.mediaType == ChatMediaType.VIDEO && message.mediaUrl.isNotBlank()) {
+                    Surface(
+                        onClick = { onPlayVideo(message.mediaUrl) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = DeepMaroon,
+                        border = BorderStroke(1.2.dp, BrightGold),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .testTag("chat_video_bubble_${message.id}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(DeepMaroon, RoyalMaroon.copy(alpha = 0.92f))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayCircleFilled,
+                                    contentDescription = "वीडियो चलाएं",
+                                    tint = BrightGold,
+                                    modifier = Modifier.size(46.dp)
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "🎬 वीडियो चलाएं (Play Video)",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                    if (message.text.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                if (message.text.isNotBlank()) {
+                    Text(
+                        text = message.text,
+                        fontSize = 14.5.sp,
+                        color = if (isMe) Color.White else TextDarkBrown
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

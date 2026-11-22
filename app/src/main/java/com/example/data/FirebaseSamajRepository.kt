@@ -18,6 +18,7 @@ import com.example.model.CallIceCandidate
 import com.example.model.CallSession
 import com.example.model.CallStatus
 import com.example.model.CallType
+import com.example.model.ChatMediaType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
@@ -37,6 +38,7 @@ import com.example.model.LegalAidCategory
 import com.example.model.ManglikStatus
 import com.example.model.MatrimonyGender
 import com.example.model.MatrimonyProfile
+import com.example.model.MemberGender
 import com.example.model.SamajBusinessListing
 import com.example.model.SamajCalendarEvent
 import com.example.model.SamajJobListing
@@ -203,6 +205,65 @@ class FirebaseSamajRepository(context: Context) {
             Log.w("FirebaseSamajRepo", "Image data URI encode failed: ${e.message}")
             Result.failure(e)
         }
+    }
+
+    /**
+     * Uploads a real user-picked Image or Video for Direct Chats & State/District Regional Groups.
+     * - Images: Firebase Storage first, with compressed JPEG data URI fallback (< 220KB).
+     * - Videos: Real Firebase Storage upload (`video/mp4`) with strict size check (no fake/demo fallback).
+     */
+    suspend fun uploadChatMedia(
+        localUri: Uri,
+        mediaType: ChatMediaType,
+        roomId: String,
+        uid: String
+    ): Result<String> {
+        val safeRoom = roomId.replace(Regex("[^a-zA-Z0-9_.-]"), "_").ifBlank { "room" }
+        val safeUid = uid.ifBlank { "member" }
+
+        if (mediaType == ChatMediaType.IMAGE) {
+            return uploadMediaToStorage(localUri, "chat_media/$safeRoom", safeUid)
+        }
+
+        if (mediaType == ChatMediaType.VIDEO) {
+            return try {
+                val mimeType = appContext.contentResolver.getType(localUri)?.takeIf { it.startsWith("video/") }
+                    ?: "video/mp4"
+                val ext = when {
+                    mimeType.contains("webm", ignoreCase = true) -> "webm"
+                    mimeType.contains("3gpp", ignoreCase = true) -> "3gp"
+                    else -> "mp4"
+                }
+                val fileSizeBytes = runCatching {
+                    appContext.contentResolver.openAssetFileDescriptor(localUri, "r")?.use { it.length } ?: -1L
+                }.getOrDefault(-1L)
+                if (fileSizeBytes > 50L * 1024L * 1024L) {
+                    return Result.failure(IllegalArgumentException("वीडियो फ़ाइल 50 MB से छोटी होनी चाहिए।"))
+                }
+
+                val storageRef = FirebaseStorage.getInstance().reference
+                    .child("chat_media/$safeRoom/$safeUid/${UUID.randomUUID()}.$ext")
+                val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                    .setContentType(mimeType)
+                    .build()
+                storageRef.putFile(localUri, metadata).await()
+                val downloadUrl = storageRef.downloadUrl.await().toString()
+                if (downloadUrl.isNotBlank()) {
+                    Result.success(downloadUrl)
+                } else {
+                    Result.failure(IllegalStateException("वीडियो अपलोड लिंक प्राप्त नहीं हुआ।"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("FirebaseSamajRepo", "Video upload failed: ${e.message}")
+                Result.failure(
+                    IllegalStateException("वीडियो अपलोड नहीं हो सका (${e.localizedMessage ?: "नेटवर्क/स्टोरेज जाँचें"})।")
+                )
+            }
+        }
+
+        return Result.failure(IllegalArgumentException("अमान्य मीडिया प्रकार"))
     }
 
     private fun encodeCompressedImageDataUri(localUri: Uri): String? {
@@ -528,11 +589,18 @@ class FirebaseSamajRepository(context: Context) {
                 .ifBlank { extractPhoneFromSnapshot(existingUser) }
         )
 
+        val resolvedGender = when (member.gender) {
+            MemberGender.MALE -> "MALE"
+            MemberGender.FEMALE -> "FEMALE"
+            MemberGender.UNSPECIFIED -> existingUser?.getString("gender")?.trim().orEmpty()
+        }
+
         val privateData = mutableMapOf<String, Any>(
             "uid" to uid,
             "fullName" to member.fullName.ifBlank { "सदस्य" },
             "gotraOrLineage" to member.gotraOrLineage,
             "age" to member.age,
+            "gender" to resolvedGender,
             "education" to member.education,
             "areaType" to member.areaType.name,
             "state" to member.state,
@@ -572,6 +640,7 @@ class FirebaseSamajRepository(context: Context) {
             "fullName" to member.fullName.ifBlank { "सदस्य" },
             "gotraOrLineage" to member.gotraOrLineage,
             "age" to member.age,
+            "gender" to resolvedGender,
             "education" to member.education,
             "areaType" to member.areaType.name,
             "state" to member.state,
@@ -661,7 +730,8 @@ class FirebaseSamajRepository(context: Context) {
             referralCode = str("referralCode", "OAD-${fallbackUid.take(6).uppercase()}"),
             isVerifiedMember = boolVal("isVerifiedMember", false),
             avatarStyleId = intVal("avatarStyleId", 0),
-            photoStatusLabel = str("photoUrl").takeIf { it.isNotBlank() }
+            photoStatusLabel = str("photoUrl").takeIf { it.isNotBlank() },
+            gender = MemberGender.fromStoredValue(str("gender"))
         )
     }
 
@@ -676,7 +746,8 @@ class FirebaseSamajRepository(context: Context) {
                 snap.documents.map { doc ->
                     val likedBy = doc.strList("likedByUids")
                     val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    SocialPost(
+                    val sortKey = ts?.toDate()?.time ?: 0L
+                    sortKey to SocialPost(
                         id = doc.id,
                         authorId = doc.str("ownerUid"),
                         authorName = doc.str("authorName", "सदस्य"),
@@ -697,7 +768,8 @@ class FirebaseSamajRepository(context: Context) {
                         mediaUrl = doc.str("mediaUrl"),
                         comments = doc.parseComments()
                     )
-                }.sortedByDescending { it.id }
+                }.sortedWith(compareByDescending<Pair<Long, SocialPost>> { it.first }.thenByDescending { it.second.id })
+                    .map { it.second }
             }
             .catch { e ->
                 if (e is CancellationException) throw e
@@ -830,7 +902,9 @@ class FirebaseSamajRepository(context: Context) {
                 snap.documents.map { doc ->
                     val likedBy = doc.strList("likedByUids")
                     val views = doc.intVal("viewsCount", 0)
-                    SocialReel(
+                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val sortKey = ts?.toDate()?.time ?: 0L
+                    sortKey to SocialReel(
                         id = doc.id,
                         authorId = doc.str("ownerUid"),
                         authorName = doc.str("authorName", "सदस्य"),
@@ -849,7 +923,8 @@ class FirebaseSamajRepository(context: Context) {
                         mediaUrl = doc.str("mediaUrl"),
                         comments = doc.parseComments()
                     )
-                }.sortedByDescending { it.id }
+                }.sortedWith(compareByDescending<Pair<Long, SocialReel>> { it.first }.thenByDescending { it.second.id })
+                    .map { it.second }
             }
             .catch { e ->
                 if (e is CancellationException) throw e
@@ -2190,15 +2265,25 @@ class FirebaseSamajRepository(context: Context) {
             .map { snap ->
                 snap.documents.map { doc ->
                     val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val millis = ts?.toDate()?.time ?: doc.longVal("createdAtMillis", 0L)
+                    val mediaUrl = doc.str("mediaUrl")
+                    val inferredMediaType = when {
+                        doc.str("mediaType").isNotBlank() -> ChatMediaType.fromStoredValue(doc.str("mediaType"))
+                        mediaUrl.isNotBlank() -> ChatMediaType.IMAGE
+                        else -> ChatMediaType.TEXT
+                    }
                     ChatMessage(
                         id = doc.id,
                         senderId = doc.str("senderId"),
                         senderName = doc.str("senderName", "सदस्य"),
                         text = doc.str("text"),
                         timeLabel = formatTimestamp(ts),
-                        isRead = true
+                        isRead = true,
+                        mediaUrl = mediaUrl,
+                        mediaType = inferredMediaType,
+                        createdAtMillis = millis
                     )
-                }.sortedBy { it.id }
+                }.sortedWith(compareBy<ChatMessage> { it.createdAtMillis }.thenBy { it.id })
             }
             .catch { e ->
                 if (e is CancellationException) throw e
@@ -2235,16 +2320,39 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
-    suspend fun sendChatMessage(roomId: String, senderUid: String, senderName: String, text: String): Result<Unit> = try {
-        val msgId = "msg_${System.currentTimeMillis()}"
-        db.collection("chat_rooms").document(roomId).collection("messages").document(msgId).set(
-            mapOf(
-                "senderId" to senderUid,
-                "senderName" to senderName.ifBlank { "सदस्य" },
-                "text" to text,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+    suspend fun sendChatMessage(
+        roomId: String,
+        senderUid: String,
+        senderName: String,
+        text: String,
+        mediaUrl: String = "",
+        mediaType: ChatMediaType = ChatMediaType.TEXT
+    ): Result<Unit> = try {
+        val nowMillis = System.currentTimeMillis()
+        val msgId = "msg_$nowMillis"
+        val cleanText = text.trim()
+        val cleanMediaUrl = mediaUrl.trim()
+        val resolvedType = if (cleanMediaUrl.isNotBlank() && mediaType == ChatMediaType.TEXT) {
+            ChatMediaType.IMAGE
+        } else {
+            mediaType
+        }
+        val payload = mapOf(
+            "senderId" to senderUid,
+            "senderName" to senderName.ifBlank { "सदस्य" },
+            "text" to cleanText,
+            "mediaUrl" to cleanMediaUrl,
+            "mediaType" to resolvedType.name,
+            "createdAtMillis" to nowMillis,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("chat_rooms").document(roomId).collection("messages").document(msgId).set(payload).await()
+        // Touch parent room's updatedAt so all participants receive immediate real-time room activity updates
+        runCatching {
+            db.collection("chat_rooms").document(roomId).update(
+                mapOf("updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e

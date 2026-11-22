@@ -89,6 +89,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.model.AreaType
 import com.example.model.BloodGroup
 import com.example.model.LgdLocationRegistry
+import com.example.model.MemberGender
 import com.example.model.SamajMember
 import com.example.model.WorkType
 import com.example.ui.components.AccountDeletionAndPrivacyComplianceCard
@@ -136,7 +137,8 @@ fun ProfileBioDataScreen(
         allowWhatsApp: Boolean,
         avatarStyleId: Int,
         photoStatusLabel: String?,
-        phoneNumber: String
+        phoneNumber: String,
+        gender: MemberGender
     ) -> Unit,
     onOpenReferralSheet: () -> Unit,
     onPreviewOtpLoginScreen: () -> Unit,
@@ -580,7 +582,8 @@ private fun _ProfileSetupEditorForm(
         allowWhatsApp: Boolean,
         avatarStyleId: Int,
         photoStatusLabel: String?,
-        phoneNumber: String
+        phoneNumber: String,
+        gender: MemberGender
     ) -> Unit,
     onOpenPrivacyPolicy: () -> Unit = {},
     onDeleteAccountAndData: () -> Unit = {}
@@ -618,6 +621,10 @@ private fun _ProfileSetupEditorForm(
         mutableStateOf(if (currentUser.age > 0) currentUser.age.toString() else "")
     }
     var ageError by remember { mutableStateOf<String?>(null) }
+    var selectedGender by remember(currentUser.gender) {
+        mutableStateOf(currentUser.gender)
+    }
+    var genderError by remember { mutableStateOf<String?>(null) }
 
     // Dynamic Rural / Urban Location State (LGD Cascading + Manual Typing Fallback)
     var areaType by remember { mutableStateOf(currentUser.areaType) }
@@ -830,6 +837,74 @@ private fun _ProfileSetupEditorForm(
                         unfocusedBorderColor = HeritageGold
                     )
                 )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // EXPLICIT GENDER SELECTION (MALE / FEMALE) — REQUIRED FOR BIO-DATA PRIVACY FILTER
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "लिंग चुनें (Gender — Male / Female) *",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = RoyalMaroon,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        listOf(MemberGender.MALE, MemberGender.FEMALE).forEach { genderOption ->
+                            val isSelected = selectedGender == genderOption
+                            val accentBg = if (genderOption == MemberGender.MALE) Color(0xFF1565C0) else Color(0xFFAD1457)
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        selectedGender = genderOption
+                                        genderError = null
+                                    }
+                                    .testTag("profile_gender_${genderOption.name.lowercase()}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) accentBg else SoftGoldCream.copy(alpha = 0.65f),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.8.dp else 1.2.dp,
+                                    color = if (isSelected) DeepMaroon else HeritageGold
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = if (genderOption == MemberGender.MALE) "♂ पुरुष (Male)" else "♀ महिला (Female)",
+                                        color = if (isSelected) Color.White else RoyalMaroon,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (genderError != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = genderError ?: "",
+                            color = Color(0xFFC62828),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "🔒 प्राइवेसी नियम: पुरुष सदस्यों को केवल पुरुष बायो-डेटा और महिला सदस्यों को केवल महिला बायो-डेटा दिखते हैं।",
+                            color = TextMutedBrown,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -1564,7 +1639,12 @@ private fun _ProfileSetupEditorForm(
                         }
                         parsed
                     }
+                    if (selectedGender == MemberGender.UNSPECIFIED) {
+                        genderError = "कृपया बायो-डेटा प्राइवेसी के लिए पुरुष (Male) या महिला (Female) चुनें"
+                        return@Button
+                    }
                     ageError = null
+                    genderError = null
                     onSaveProfile(
                         fullName,
                         gotra,
@@ -1582,7 +1662,8 @@ private fun _ProfileSetupEditorForm(
                         allowWhatsApp,
                         avatarStyleId,
                         photoStatusLabel,
-                        phoneInput.trim()
+                        phoneInput.trim(),
+                        selectedGender
                     )
                 },
                 modifier = Modifier
@@ -2254,6 +2335,7 @@ private fun _DigitalBioDataView(
                                 )
                             )
                             val subtitleText = listOfNotNull(
+                                user.gender.takeIf { it != MemberGender.UNSPECIFIED }?.hindiLabel,
                                 user.gotraOrLineage.takeIf { it.isNotBlank() },
                                 user.age.takeIf { it > 0 }?.let { "आयु $it वर्ष" }
                             ).joinToString(" • ")
@@ -2272,6 +2354,10 @@ private fun _DigitalBioDataView(
                     Column(modifier = Modifier.padding(18.dp)) {
                         _BioSectionHeader("व्यक्तिगत एवं शैक्षणिक विवरण (Personal & Education)")
                         _BioDetailRow("पूरा नाम (Full Name)", user.fullName)
+                        _BioDetailRow("लिंग (Gender)", user.gender.hindiLabel)
+                        if (user.age > 0) {
+                            _BioDetailRow("आयु (Age)", "${user.age} वर्ष")
+                        }
                         _BioDetailRow("गोत्र / वंश (Lineage)", user.gotraOrLineage)
                         _BioDetailRow("शिक्षा (Qualification)", user.education)
 

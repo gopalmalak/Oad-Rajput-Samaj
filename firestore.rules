@@ -83,6 +83,7 @@ service cloud.firestore {
         && isOptionalString(data, 'villageOrWard', 120)
         && isOptionalString(data, 'designation', 160)
         && isOptionalString(data, 'workLocation', 160)
+        && isOptionalString(data, 'gender', 24)
         && isOptionalString(data, 'photoUrl', 500000)
         && isOptionalString(data, 'bloodGroup', 16)
         && isValidTimestamp(data.createdAt)
@@ -105,6 +106,7 @@ service cloud.firestore {
         && isOptionalString(data, 'designation', 160)
         && isOptionalString(data, 'workLocation', 160)
         && isOptionalString(data, 'publicPhoneIfAllowed', 32)
+        && isOptionalString(data, 'gender', 24)
         && isOptionalString(data, 'photoUrl', 500000)
         && !('email' in data)
         && isValidTimestamp(data.createdAt)
@@ -214,7 +216,10 @@ service cloud.firestore {
       return data.keys().hasAll(['senderId', 'senderName', 'text', 'createdAt'])
         && isValidId(data.senderId)
         && isNonEmptyString(data.senderName, 120)
-        && isNonEmptyString(data.text, 2000)
+        && data.text is string && data.text.size() <= 2000
+        && isOptionalString(data, 'mediaUrl', 600000)
+        && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['TEXT', 'IMAGE', 'VIDEO']))
+        && (data.text.size() > 0 || (('mediaUrl' in data) && data.mediaUrl is string && data.mediaUrl.size() > 0))
         && isValidTimestamp(data.createdAt);
     }
 

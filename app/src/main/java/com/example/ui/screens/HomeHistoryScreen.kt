@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.model.AppLanguage
 import com.example.model.HistoryChapter
 import com.example.model.LineageEraPart
 import com.example.model.RoyalKingRecord
@@ -81,7 +82,10 @@ import com.example.model.SamajServiceModule
 import com.example.model.SocialReel
 import com.example.model.SuryavanshKingNode
 import com.example.model.YugaHistoryRecord
+import com.example.ui.components.AllIndiaGenderCountOnlyCard
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.QuickLanguageSelectorPill
+import com.example.ui.components.RealtimeLiveStatusPill
 import com.example.ui.components.SamajEmptyStateCard
 import com.example.ui.components.SamajLoadingIndicator
 import com.example.ui.components.NonGovtEntityDisclaimerBanner
@@ -141,7 +145,9 @@ fun HomeHistoryScreen(
     onDeletePost: (postId: String) -> Unit = {},
     onEditReel: (reel: SocialReel, title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
     onDeleteReel: (reel: SocialReel) -> Unit = {},
-    onRefreshData: () -> Unit = {}
+    onRefreshData: () -> Unit = {},
+    onSelectLanguage: (AppLanguage) -> Unit = {},
+    onReconnectWebSocket: () -> Unit = {}
 ) {
     // Interactive local state for Stories, Upload Modal, Comments Bottom Sheet, and local block fallback
     var activeStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
@@ -175,48 +181,75 @@ fun HomeHistoryScreen(
             .fillMaxSize()
             .background(IvoryBackground)
     ) {
-        // 1. HOME SUITE SWITCHER BAR: सोशल फ़ीड (Posts) | रील्स (Vertical Reels) | इतिहास व १०३ वंशावली
+        // 1. HOME TOP QUICK BAR (Live WebSocket Status + Quick Language Switcher) & SUITE SWITCHER BAR
+        val strings = uiState.localizedStrings
         Surface(
             color = CardPureWhite,
             shadowElevation = 2.dp,
             border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f))
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(SoftGoldCream)
-                    .border(1.3.dp, HeritageGold, RoundedCornerShape(14.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val homeModes = listOf(
-                    0 to "📱 फ़ीड",
-                    1 to "🎬 रील्स",
-                    3 to "⭕ समाज स्टोरीज़",
-                    2 to "📜 इतिहास"
-                )
-                homeModes.forEach { (modeIdx, label) ->
-                    val isSelected = uiState.homeFeedMode == modeIdx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSelected) SaffronPrimary else Color.Transparent)
-                            .clickable { onSelectHomeFeedMode(modeIdx) }
-                            .padding(vertical = 8.dp, horizontal = 3.dp)
-                            .testTag("home_mode_tab_$modeIdx"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (isSelected) Color.White else RoyalMaroon,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.2.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RealtimeLiveStatusPill(
+                        wsSnapshot = uiState.wsSnapshot,
+                        strings = strings,
+                        onClickSync = {
+                            onReconnectWebSocket()
+                            onRefreshData()
+                        }
+                    )
+                    QuickLanguageSelectorPill(
+                        selectedLanguage = uiState.selectedLanguage,
+                        onSelectLanguage = onSelectLanguage,
+                        onDarkSurface = false
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SoftGoldCream)
+                        .border(1.3.dp, HeritageGold, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val homeModes = listOf(
+                        0 to "📱 ${strings.homeModeFeed}",
+                        1 to "🎬 ${strings.homeModeReels}",
+                        3 to "⭕ स्टोरीज़",
+                        2 to "📜 ${strings.homeModeHistory}"
+                    )
+                    homeModes.forEach { (modeIdx, label) ->
+                        val isSelected = uiState.homeFeedMode == modeIdx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) SaffronPrimary else Color.Transparent)
+                                .clickable { onSelectHomeFeedMode(modeIdx) }
+                                .padding(vertical = 8.dp, horizontal = 3.dp)
+                                .testTag("home_mode_tab_$modeIdx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSelected) Color.White else RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.2.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -280,6 +313,17 @@ fun HomeHistoryScreen(
                 item {
                     NonGovtEntityDisclaimerBanner(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                    )
+                }
+
+                // ALL INDIA MALE / FEMALE COUNT ONLY OVERVIEW (Zero individual PII / bio-data)
+                item {
+                    AllIndiaGenderCountOnlyCard(
+                        totalMembers = uiState.allIndiaTotalMembersCount,
+                        maleCount = uiState.allIndiaMaleCount,
+                        femaleCount = uiState.allIndiaFemaleCount,
+                        strings = uiState.localizedStrings,
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
 
