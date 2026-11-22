@@ -571,5 +571,43 @@ service cloud.firestore {
       allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
       allow create, update, delete: if isValidId(broadcastId) && isAdmin();
     }
+
+    // =========================================================================
+    // 8. REAL-TIME VOICE & VIDEO CALL SIGNALING (/calls/{callId})
+    // =========================================================================
+    match /calls/{callId} {
+      allow get, list: if isSignedIn() && (
+        existing().isGroupCall == true ||
+        request.auth.uid == existing().callerUid ||
+        request.auth.uid == existing().calleeUid ||
+        request.auth.uid in existing().participantUids ||
+        isAdmin()
+      );
+      allow create: if isValidId(callId)
+        && isSignedIn()
+        && incoming().callerUid == request.auth.uid
+        && incoming().status in ['RINGING', 'CONNECTING', 'CONNECTED']
+        && incoming().callType in ['AUDIO', 'VIDEO']
+        && incoming().participantUids is list;
+      allow update: if isValidId(callId)
+        && isSignedIn()
+        && (
+          existing().isGroupCall == true ||
+          request.auth.uid == existing().callerUid ||
+          request.auth.uid == existing().calleeUid ||
+          request.auth.uid in existing().participantUids ||
+          isAdmin()
+        )
+        && incoming().callerUid == existing().callerUid;
+      allow delete: if isValidId(callId) && (request.auth.uid == existing().callerUid || isAdmin());
+
+      match /candidates/{candidateId} {
+        allow get, list: if isSignedIn();
+        allow create: if isValidId(candidateId)
+          && isSignedIn()
+          && incoming().senderUid == request.auth.uid;
+        allow delete: if isValidId(candidateId) && (isOwner(existing().senderUid) || isAdmin());
+      }
+    }
   }
 }

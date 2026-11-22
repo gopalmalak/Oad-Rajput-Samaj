@@ -99,6 +99,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.model.AppMaintenanceConfig
 import com.example.model.AppOpenPopupBannerConfig
+import com.example.model.CallType
 import com.example.model.SamajServiceModule
 import com.example.ui.components.AdMobConfig
 import com.example.ui.components.AdminEmailPasswordLoginDialog
@@ -110,6 +111,8 @@ import com.example.ui.screens.DedicatedSamajStoriesScreen
 import com.example.ui.screens.DirectorySearchScreen
 import com.example.ui.screens.FullScreenStoryViewerDialog
 import com.example.ui.screens.HomeHistoryScreen
+import com.example.ui.screens.InAppCallScreen
+import com.example.ui.screens.IncomingCallOverlayDialog
 import com.example.ui.screens.IncomingEmergencyAlertDialog
 import com.example.ui.screens.LiveEmergencyTrackingScreen
 import com.example.ui.screens.LoginOtpScreen
@@ -364,7 +367,14 @@ fun OadRajputSamajAppRoot(
         }
     }
 
-    if (uiState.isShowingAdminDashboard) {
+    val activeCall = uiState.activeCallSession
+    if (activeCall != null) {
+        InAppCallScreen(
+            callSession = activeCall,
+            onAcceptCall = samajViewModel::acceptIncomingCall,
+            onEndOrDeclineCall = samajViewModel::endActiveCall
+        )
+    } else if (uiState.isShowingAdminDashboard) {
         BackHandler { samajViewModel.setShowAdminDashboard(false) }
         AdminDashboardScreen(
             uiState = uiState,
@@ -647,6 +657,8 @@ fun OadRajputSamajAppRoot(
                             onSelectVillage = samajViewModel::setDirectoryVillageFilter,
                             onClearAllFilters = samajViewModel::clearDirectoryFilters,
                             onStartSecretChat = samajViewModel::startOrOpenDirectChatWith,
+                            onStartVoiceCall = { member -> samajViewModel.startDirectCall(member, CallType.AUDIO) },
+                            onStartVideoCall = { member -> samajViewModel.startDirectCall(member, CallType.VIDEO) },
                             onInspectMemberBio = samajViewModel::showMemberBioModal,
                             onReportMember = { member, reason ->
                                 samajViewModel.reportUgcContent("MEMBER_PROFILE", member.uid, member.fullName, reason)
@@ -663,7 +675,11 @@ fun OadRajputSamajAppRoot(
                             uiState = uiState,
                             onSelectSubTab = samajViewModel::selectChatSubTab,
                             onOpenChatRoom = samajViewModel::openChatRoom,
-                            onSendMessage = samajViewModel::sendChatMessage
+                            onSendMessage = samajViewModel::sendChatMessage,
+                            onStartDirectCall = samajViewModel::startDirectCallFromChatRoom,
+                            onStartOrJoinGroupCall = samajViewModel::startOrJoinGroupCall,
+                            onCreateRegionalGroup = samajViewModel::createRegionalCommunityGroup,
+                            onDeleteRegionalGroup = samajViewModel::deleteRegionalCommunityGroup
                         )
                     }
 
@@ -692,6 +708,16 @@ fun OadRajputSamajAppRoot(
                 }
             }
         }
+    }
+
+    // GLOBAL INCOMING VOICE / LIVE VIDEO CALL OVERLAY POPUP
+    val incomingCall = uiState.incomingCallSession
+    if (incomingCall != null && uiState.activeCallSession == null) {
+        IncomingCallOverlayDialog(
+            callSession = incomingCall,
+            onAccept = samajViewModel::acceptIncomingCall,
+            onDecline = samajViewModel::declineIncomingCall
+        )
     }
 
     // GLOBAL INCOMING EMERGENCY ALERT POPUP (Displayed on User B's screen whenever User A dispatches an SOS signal)

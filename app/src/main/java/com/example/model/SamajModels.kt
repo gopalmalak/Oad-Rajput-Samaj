@@ -117,7 +117,13 @@ data class ChatRoom(
     val peerMember: SamajMember? = null,
     val memberCount: Int = 2,
     val isJoined: Boolean = true,
-    val messages: List<ChatMessage>
+    val messages: List<ChatMessage>,
+    val groupScope: String = "",
+    val stateName: String = "",
+    val districtName: String = "",
+    val createdByAdminName: String = "",
+    val isAutoJoined: Boolean = false,
+    val participantUids: List<String> = emptyList()
 ) {
     val lastMessagePreview: String
         get() = messages.lastOrNull()?.text ?: "जय माता जसमा जी की! संवाद शुरू करें..."

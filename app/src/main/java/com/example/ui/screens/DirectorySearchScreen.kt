@@ -24,14 +24,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,12 +108,22 @@ fun DirectorySearchScreen(
     onSelectVillage: (String?) -> Unit,
     onClearAllFilters: () -> Unit,
     onStartSecretChat: (SamajMember) -> Unit,
+    onStartVoiceCall: (SamajMember) -> Unit = {},
+    onStartVideoCall: (SamajMember) -> Unit = {},
     onInspectMemberBio: (SamajMember?) -> Unit,
     onReportMember: (SamajMember, String) -> Unit = { _, _ -> },
     onBlockMember: (SamajMember) -> Unit = {},
     onRefreshData: () -> Unit = {}
 ) {
     var locallyBlockedIds by remember { mutableStateOf(setOf<String>()) }
+    var filtersExpanded by remember { mutableStateOf(false) }
+    val activeFilterCount = listOfNotNull(
+        uiState.filterAreaType,
+        uiState.filterState,
+        uiState.filterDistrict,
+        uiState.filterTehsilOrCity,
+        uiState.filterVillage
+    ).size
     val members = uiState.filteredMembers.filterNot { it.uid in locallyBlockedIds }
 
     Column(
@@ -116,14 +131,14 @@ fun DirectorySearchScreen(
             .fillMaxSize()
             .background(IvoryBackground)
     ) {
-        // 1. FILTER & SEARCH CONTROL HEADER
+        // 1. COMPACT SEARCH & COLLAPSIBLE FILTER HEADER
         Surface(
             color = CardPureWhite,
-            shadowElevation = 4.dp,
+            shadowElevation = 3.dp,
             border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                // Search Bar + Reset Filter Button
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                // Search Bar + Filter Toggle + Refresh + Reset
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = uiState.searchQuery,
@@ -134,20 +149,23 @@ fun DirectorySearchScreen(
                         placeholder = {
                             Text(
                                 "नाम, गोत्र, पद या गाँव से खोजें...",
-                                fontSize = 13.sp
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Search,
                                 contentDescription = "Search",
-                                tint = SaffronPrimary
+                                tint = SaffronPrimary,
+                                modifier = Modifier.size(19.dp)
                             )
                         },
                         trailingIcon = {
                             if (uiState.searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { onSearchQueryChange("") }) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Clear")
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                                 }
                             }
                         },
@@ -160,6 +178,42 @@ fun DirectorySearchScreen(
                     )
 
                     Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        onClick = { filtersExpanded = !filtersExpanded },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (filtersExpanded || activeFilterCount > 0) SaffronPrimary else SoftGoldCream,
+                        border = BorderStroke(1.dp, if (filtersExpanded || activeFilterCount > 0) DeepMaroon else HeritageGold),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("directory_filter_toggle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "फ़िल्टर खोलें",
+                                tint = if (filtersExpanded || activeFilterCount > 0) Color.White else RoyalMaroon,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = if (activeFilterCount > 0) "फ़िल्टर ($activeFilterCount)" else "फ़िल्टर",
+                                color = if (filtersExpanded || activeFilterCount > 0) Color.White else RoyalMaroon,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                imageVector = if (filtersExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = if (filtersExpanded || activeFilterCount > 0) Color.White else RoyalMaroon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(5.dp))
                     IconButton(
                         onClick = onRefreshData,
                         modifier = Modifier
@@ -172,12 +226,13 @@ fun DirectorySearchScreen(
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "डायरेक्टरी रिफ्रेश करें",
-                            tint = RoyalMaroon
+                            tint = RoyalMaroon,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    if (uiState.filterAreaType != null || uiState.filterState != null || uiState.searchQuery.isNotEmpty()) {
-                        Spacer(modifier = Modifier.width(6.dp))
+                    if (activeFilterCount > 0 || uiState.searchQuery.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(5.dp))
                         IconButton(
                             onClick = onClearAllFilters,
                             modifier = Modifier
@@ -189,111 +244,114 @@ fun DirectorySearchScreen(
                             Icon(
                                 imageVector = Icons.Default.FilterAltOff,
                                 contentDescription = "Reset Filters",
-                                tint = RoyalMaroon
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                if (filtersExpanded) {
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                // Rural / Urban Filter Chips
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "क्षेत्र:",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = RoyalMaroon
-                    )
-                    FilterChip(
-                        selected = uiState.filterAreaType == null,
-                        onClick = { onSelectAreaType(null) },
-                        label = { Text("सभी (All)", fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SaffronPrimary,
-                            selectedLabelColor = Color.White
+                    // Rural / Urban Filter Chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "क्षेत्र:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = RoyalMaroon
                         )
-                    )
-                    FilterChip(
-                        selected = uiState.filterAreaType == AreaType.RURAL,
-                        onClick = { onSelectAreaType(AreaType.RURAL) },
-                        label = { Text("ग्रामीण (Rural)", fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SaffronPrimary,
-                            selectedLabelColor = Color.White
+                        FilterChip(
+                            selected = uiState.filterAreaType == null,
+                            onClick = { onSelectAreaType(null) },
+                            label = { Text("सभी", fontSize = 11.5.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SaffronPrimary,
+                                selectedLabelColor = Color.White
+                            )
                         )
-                    )
-                    FilterChip(
-                        selected = uiState.filterAreaType == AreaType.URBAN,
-                        onClick = { onSelectAreaType(AreaType.URBAN) },
-                        label = { Text("शहरी (Urban)", fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SaffronPrimary,
-                            selectedLabelColor = Color.White
+                        FilterChip(
+                            selected = uiState.filterAreaType == AreaType.RURAL,
+                            onClick = { onSelectAreaType(AreaType.RURAL) },
+                            label = { Text("ग्रामीण", fontSize = 11.5.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SaffronPrimary,
+                                selectedLabelColor = Color.White
+                            )
                         )
-                    )
-                }
+                        FilterChip(
+                            selected = uiState.filterAreaType == AreaType.URBAN,
+                            onClick = { onSelectAreaType(AreaType.URBAN) },
+                            label = { Text("शहरी", fontSize = 11.5.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SaffronPrimary,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                // Row 1 Cascading Dropdowns: State & District
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    _CascadingFilterSelector(
-                        label = "राज्य (State)",
-                        selectedValue = uiState.filterState,
-                        options = availableStates,
-                        enabled = true,
-                        onSelect = onSelectState,
-                        modifier = Modifier.weight(1f)
-                    )
-                    _CascadingFilterSelector(
-                        label = "जिला (District)",
-                        selectedValue = uiState.filterDistrict,
-                        options = availableDistricts,
-                        enabled = uiState.filterState != null,
-                        onSelect = onSelectDistrict,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                    // Row 1 Cascading Dropdowns: State & District
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        _CascadingFilterSelector(
+                            label = "राज्य (State)",
+                            selectedValue = uiState.filterState,
+                            options = availableStates,
+                            enabled = true,
+                            onSelect = onSelectState,
+                            modifier = Modifier.weight(1f)
+                        )
+                        _CascadingFilterSelector(
+                            label = "जिला (District)",
+                            selectedValue = uiState.filterDistrict,
+                            options = availableDistricts,
+                            enabled = uiState.filterState != null,
+                            onSelect = onSelectDistrict,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                // Row 2 Cascading Dropdowns: Tehsil/Block/City & Village/Ward
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    _CascadingFilterSelector(
-                        label = if (uiState.filterAreaType == AreaType.URBAN) {
-                            "शहर / नगर (City)"
-                        } else {
-                            "तहसील / शहर (Tehsil/City)"
-                        },
-                        selectedValue = uiState.filterTehsilOrCity,
-                        options = availableTehsilsOrCities,
-                        enabled = uiState.filterDistrict != null,
-                        onSelect = onSelectTehsilOrCity,
-                        modifier = Modifier.weight(1f)
-                    )
-                    _CascadingFilterSelector(
-                        label = if (uiState.filterAreaType == AreaType.URBAN) {
-                            "वार्ड (Ward)"
-                        } else {
-                            "गाँव / वार्ड (Village)"
-                        },
-                        selectedValue = uiState.filterVillage,
-                        options = availableVillages,
-                        enabled = uiState.filterTehsilOrCity != null || availableVillages.isNotEmpty(),
-                        onSelect = onSelectVillage,
-                        modifier = Modifier.weight(1f)
-                    )
+                    // Row 2 Cascading Dropdowns: Tehsil/Block/City & Village/Ward
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        _CascadingFilterSelector(
+                            label = if (uiState.filterAreaType == AreaType.URBAN) {
+                                "शहर / नगर (City)"
+                            } else {
+                                "तहसील / शहर (Tehsil/City)"
+                            },
+                            selectedValue = uiState.filterTehsilOrCity,
+                            options = availableTehsilsOrCities,
+                            enabled = uiState.filterDistrict != null,
+                            onSelect = onSelectTehsilOrCity,
+                            modifier = Modifier.weight(1f)
+                        )
+                        _CascadingFilterSelector(
+                            label = if (uiState.filterAreaType == AreaType.URBAN) {
+                                "वार्ड (Ward)"
+                            } else {
+                                "गाँव / वार्ड (Village)"
+                            },
+                            selectedValue = uiState.filterVillage,
+                            options = availableVillages,
+                            enabled = uiState.filterTehsilOrCity != null || availableVillages.isNotEmpty(),
+                            onSelect = onSelectVillage,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -303,8 +361,8 @@ fun DirectorySearchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("directory_member_list"),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 80.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 80.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // LIVE STATS BANNER (Section 4.4 of PRD: सांख्यिकी)
             item {
@@ -347,6 +405,8 @@ fun DirectorySearchScreen(
                         member = member,
                         isCurrentUser = member.uid == uiState.currentUser.uid,
                         onStartSecretChat = { onStartSecretChat(member) },
+                        onStartVoiceCall = { onStartVoiceCall(member) },
+                        onStartVideoCall = { onStartVideoCall(member) },
                         onViewBioCard = { onInspectMemberBio(member) },
                         onReportMember = { reason -> onReportMember(member, reason) },
                         onBlockMember = {
@@ -433,6 +493,38 @@ fun DirectorySearchScreen(
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
+                    if (m.uid != uiState.currentUser.uid) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onStartVoiceCall(m) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("member_modal_voice_call_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = PrivacyGreen),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = "वॉइस कॉल", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("वॉइस कॉल", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = { onStartVideoCall(m) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("member_modal_video_call_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = "वीडियो कॉल", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("वीडियो कॉल", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { onInspectMemberBio(null) },
@@ -725,6 +817,8 @@ private fun _DirectoryMemberCard(
     member: SamajMember,
     isCurrentUser: Boolean,
     onStartSecretChat: () -> Unit,
+    onStartVoiceCall: () -> Unit = {},
+    onStartVideoCall: () -> Unit = {},
     onViewBioCard: () -> Unit,
     onReportMember: (String) -> Unit = {},
     onBlockMember: () -> Unit = {}
@@ -732,171 +826,234 @@ private fun _DirectoryMemberCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onViewBioCard() },
-        shape = RoundedCornerShape(16.dp),
+            .clickable { onViewBioCard() }
+            .testTag("directory_member_row_${member.uid}"),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = CardPureWhite),
-        border = BorderStroke(1.3.dp, HeritageGold),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.7f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 RoyalMemberAvatar(
                     initials = member.avatarInitials,
-                    size = 52.dp,
+                    size = 42.dp,
                     isVerified = member.isVerifiedMember,
                     avatarStyleId = member.avatarStyleId,
                     photoUrl = member.photoStatusLabel
                 )
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
+                    // Row 1: Name + Compact Area Pill + Menu
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = if (isCurrentUser) "${member.fullName} (आप)" else member.fullName,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                color = RoyalMaroon,
-                                fontWeight = FontWeight.ExtraBold
-                            ),
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                color = SoftGoldCream,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, HeritageGold)
-                            ) {
-                                Text(
-                                    text = if (member.areaType == AreaType.RURAL) "ग्रामीण" else "शहरी",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = DeepSaffron,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (!isCurrentUser) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                UgcThreeDotsMenuButton(
-                                    targetContentLabel = "सदस्य प्रोफाइल: ${member.fullName}",
-                                    targetUserName = member.fullName,
-                                    onReportSubmitted = onReportMember,
-                                    onBlockUserConfirmed = onBlockMember,
-                                    iconTint = RoyalMaroon,
-                                    testTagPrefix = "member_card_ugc_menu_${member.uid}"
-                                )
-                            }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = SoftGoldCream,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(0.8.dp, HeritageGold)
+                        ) {
+                            Text(
+                                text = if (member.areaType == AreaType.RURAL) "ग्रामीण" else "शहरी",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepSaffron,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                        if (!isCurrentUser) {
+                            UgcThreeDotsMenuButton(
+                                targetContentLabel = "सदस्य प्रोफाइल: ${member.fullName}",
+                                targetUserName = member.fullName,
+                                onReportSubmitted = onReportMember,
+                                onBlockUserConfirmed = onBlockMember,
+                                iconTint = RoyalMaroon,
+                                testTagPrefix = "member_card_ugc_menu_${member.uid}"
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(3.dp))
+                    // Row 2: Gotra • Age (if > 0) • Designation
+                    val summaryLine = buildList {
+                        if (member.gotraOrLineage.isNotBlank()) add(member.gotraOrLineage)
+                        if (member.age > 0) add("${member.age} वर्ष")
+                        if (member.designation.isNotBlank()) add(member.designation)
+                    }.joinToString(" • ").ifBlank { member.education.ifBlank { "समाज सदस्य" } }
                     Text(
-                        text = "${member.gotraOrLineage} • ${member.education}",
-                        fontSize = 12.sp,
+                        text = summaryLine,
+                        fontSize = 11.5.sp,
                         color = DeepSaffron,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Work,
-                            contentDescription = null,
-                            tint = RoyalMaroon,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "${member.designation} (${member.workType.shortHindi}) • ${member.workLocation}",
-                            fontSize = 12.8.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = TextDarkBrown
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Row 3: Location + Phone/Privacy
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.LocationOn,
                             contentDescription = null,
                             tint = TextMutedBrown,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = member.formattedLocation.ifBlank { "स्थान अद्यतन नहीं" },
+                            fontSize = 11.sp,
+                            color = TextMutedBrown,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Phone Privacy",
+                            tint = PrivacyGreen,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
                         Text(
-                            text = member.formattedLocation,
-                            fontSize = 12.2.sp,
-                            color = TextMutedBrown
+                            text = if (member.allowDirectCall && member.publicPhoneIfAllowed.isNotBlank()) {
+                                member.publicPhoneIfAllowed
+                            } else {
+                                member.maskedPhoneHint.ifBlank { "गोपनीय" }
+                            },
+                            fontSize = 10.5.sp,
+                            color = PrivacyGreen,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 10.dp),
-                color = HeritageGold.copy(alpha = 0.45f)
-            )
-
+            // Compact Quick Action Bar (Bio-Data + Chat + In-App Voice Call + Live Video Call)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "Hidden Phone",
-                        tint = PrivacyGreen,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (member.maskedPhoneHint.isNotBlank()) {
-                            "नंबर गोपनीय (${member.maskedPhoneHint})"
-                        } else {
-                            "नंबर गोपनीय"
-                        },
-                        fontSize = 11.5.sp,
-                        color = PrivacyGreen,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onViewBioCard,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, HeritageGold)
+                Surface(
+                    onClick = onViewBioCard,
+                    shape = RoundedCornerShape(8.dp),
+                    color = SoftGoldCream,
+                    border = BorderStroke(0.8.dp, HeritageGold)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Badge,
-                            contentDescription = "Bio-Data",
+                            contentDescription = "बायो-डाटा",
                             tint = RoyalMaroon,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("बायो-डाटा", fontSize = 12.sp, color = RoyalMaroon)
+                        Text(
+                            text = "बायो-डाटा",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = RoyalMaroon
+                        )
                     }
+                }
 
-                    if (!isCurrentUser) {
-                        Button(
-                            onClick = onStartSecretChat,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                if (!isCurrentUser) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        onClick = onStartSecretChat,
+                        shape = RoundedCornerShape(8.dp),
+                        color = SaffronPrimary,
+                        modifier = Modifier.testTag("directory_chat_btn_${member.uid}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Chat,
-                                contentDescription = "Secret Chat",
-                                modifier = Modifier.size(16.dp)
+                                contentDescription = "चैट",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = "गुप्त चैट",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                text = "चैट",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        onClick = onStartVoiceCall,
+                        shape = RoundedCornerShape(8.dp),
+                        color = PrivacyGreen,
+                        modifier = Modifier.testTag("directory_voice_call_btn_${member.uid}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Call,
+                                contentDescription = "वॉइस कॉल",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "कॉल",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        onClick = onStartVideoCall,
+                        shape = RoundedCornerShape(8.dp),
+                        color = RoyalMaroon,
+                        modifier = Modifier.testTag("directory_video_call_btn_${member.uid}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "वीडियो कॉल",
+                                tint = BrightGold,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "वीडियो",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
                         }
                     }

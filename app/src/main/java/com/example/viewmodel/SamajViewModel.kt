@@ -17,6 +17,9 @@ import com.example.model.BloodDonorRecord
 import com.example.model.BloodGroup
 import com.example.model.BloodSosRequest
 import com.example.model.BroadcastTargetScope
+import com.example.model.CallSession
+import com.example.model.CallStatus
+import com.example.model.CallType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
@@ -341,10 +344,13 @@ data class SamajUiState(
     val searchQuery: String = "",
     val selectedMemberBioModal: SamajMember? = null,
 
-    // Chat State
+    // Chat & Real-Time In-App Call State
     val chatRooms: List<ChatRoom> = emptyList(),
     val selectedChatSubTab: Int = 0,
     val activeChatRoomId: String? = null,
+    val activeCallSession: CallSession? = null,
+    val incomingCallSession: CallSession? = null,
+    val liveGroupCallsByRoomId: Map<String, CallSession> = emptyMap(),
 
     // Profile & Bio-Data Editor State
     val selectedProfileTab: Int = 0,
@@ -495,6 +501,12 @@ class SamajViewModel : ViewModel() {
 
     @Transient
     private var activeChatMessagesJob: Job? = null
+
+    @Transient
+    private var activeCallJob: Job? = null
+
+    @Transient
+    private var lastAutoJoinKey: String? = null
 
     @Transient
     private var activeSyncedUid: String? = null
@@ -677,6 +689,14 @@ class SamajViewModel : ViewModel() {
                         state.copy(isLoadingProfile = false)
                     }
                 }
+                if (profile != null && (profile.state.isNotBlank() || profile.district.isNotBlank())) {
+                    triggerAutoJoinRegionalGroups(
+                        uid = uid,
+                        stateName = profile.state,
+                        districtName = profile.district,
+                        force = false
+                    )
+                }
             }
         }
 
@@ -802,15 +822,58 @@ class SamajViewModel : ViewModel() {
             repo.observeLegalAdvisors().collect { list -> _uiState.update { it.copy(legalAdvisors = list) } }
         }
 
-        // 6. Chat Rooms
+        // 6. Chat Rooms (Direct Messages + Auto-Joined State & District Groups)
         activeListenerJobs += launchSafeSync {
             repo.observeChatRooms(uid).collect { rooms ->
                 _uiState.update { state ->
+                    val uState = state.currentUser.state
+                    val uDistrict = state.currentUser.district
                     val merged = rooms.map { liveRoom ->
                         val existingMsgs = state.chatRooms.find { it.chatId == liveRoom.chatId }?.messages.orEmpty()
-                        liveRoom.copy(messages = existingMsgs)
-                    }
+                        val isRegionalAutoJoined = if (liveRoom.type == ChatRoomType.REGIONAL_GROUP) {
+                            val stateMatched = liveRoom.groupScope.equals("STATE", ignoreCase = true) &&
+                                (matchesUserRegion(uState, liveRoom.stateName) || matchesUserRegion(uState, liveRoom.title))
+                            val distMatched = liveRoom.groupScope.equals("DISTRICT", ignoreCase = true) &&
+                                (matchesUserRegion(uDistrict, liveRoom.districtName) || matchesUserRegion(uDistrict, liveRoom.title))
+                            stateMatched || distMatched || (uid in liveRoom.participantUids)
+                        } else {
+                            false
+                        }
+                        liveRoom.copy(
+                            messages = existingMsgs,
+                            isAutoJoined = isRegionalAutoJoined
+                        )
+                    }.sortedWith(
+                        compareByDescending<ChatRoom> { it.type == ChatRoomType.REGIONAL_GROUP && it.isAutoJoined }
+                            .thenByDescending { it.groupScope.equals("DISTRICT", ignoreCase = true) }
+                            .thenByDescending { it.groupScope.equals("STATE", ignoreCase = true) }
+                    )
                     state.copy(chatRooms = merged)
+                }
+                val u = _uiState.value.currentUser
+                if (u.state.isNotBlank() || u.district.isNotBlank()) {
+                    triggerAutoJoinRegionalGroups(uid = uid, stateName = u.state, districtName = u.district, force = false)
+                }
+            }
+        }
+
+        // 6B. Real-Time In-App Voice & Video Call Signaling (Incoming Direct Calls + Live Group Calls)
+        activeListenerJobs += launchSafeSync {
+            repo.observeIncomingAndLiveCalls(uid).collect { liveCalls ->
+                val groupCallsMap = liveCalls
+                    .filter { it.isGroupCall && it.roomId.isNotBlank() && (it.status == CallStatus.CONNECTED || it.status == CallStatus.RINGING) }
+                    .associateBy { it.roomId }
+                val directIncoming = liveCalls.firstOrNull {
+                    !it.isGroupCall &&
+                        it.calleeUid == uid &&
+                        it.callerUid != uid &&
+                        it.status == CallStatus.RINGING
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        liveGroupCallsByRoomId = groupCallsMap,
+                        incomingCallSession = if (state.activeCallSession == null) directIncoming else null
+                    )
                 }
             }
         }
@@ -931,6 +994,9 @@ class SamajViewModel : ViewModel() {
         activeListenerJobs.clear()
         activeChatMessagesJob?.cancel()
         activeChatMessagesJob = null
+        activeCallJob?.cancel()
+        activeCallJob = null
+        lastAutoJoinKey = null
         activeSyncedUid = null
     }
 
@@ -2278,6 +2344,397 @@ class SamajViewModel : ViewModel() {
     }
 
     // ========================================================================
+    // STATE & DISTRICT ADMIN GROUPS + AUTOMATIC REGIONAL GROUP AUTO-JOIN
+    // ========================================================================
+    private fun normalizeRegionForMatch(raw: String): String =
+        raw.trim().lowercase().replace("(", " ").replace(")", " ").replace(Regex("\\s+"), " ").trim()
+
+    private fun matchesUserRegion(userVal: String, groupVal: String): Boolean {
+        val u = normalizeRegionForMatch(userVal)
+        val g = normalizeRegionForMatch(groupVal)
+        if (u.isBlank() || g.isBlank()) return false
+        if (u == g || u.contains(g) || g.contains(u)) return true
+        val uTokens = u.split(" ").filter { it.length >= 2 }
+        val gTokens = g.split(" ").filter { it.length >= 2 }
+        return uTokens.any { ut -> gTokens.any { gt -> ut == gt } }
+    }
+
+    private fun triggerAutoJoinRegionalGroups(
+        uid: String,
+        stateName: String,
+        districtName: String,
+        force: Boolean = false
+    ) {
+        val cleanState = stateName.trim()
+        val cleanDistrict = districtName.trim()
+        if (uid.isBlank() || (cleanState.isBlank() && cleanDistrict.isBlank())) return
+        val key = "$uid|${normalizeRegionForMatch(cleanState)}|${normalizeRegionForMatch(cleanDistrict)}"
+        if (!force && lastAutoJoinKey == key) return
+        lastAutoJoinKey = key
+        val repo = firebaseRepo ?: return
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            val currentGroups = _uiState.value.chatRooms.filter { it.type == ChatRoomType.REGIONAL_GROUP }
+            repo.ensureAutoJoinStateAndDistrictGroups(
+                uid = uid,
+                userState = cleanState,
+                userDistrict = cleanDistrict,
+                existingGroupRooms = currentGroups
+            )
+        }
+    }
+
+    fun createRegionalCommunityGroup(
+        scopeType: String,
+        stateName: String,
+        districtName: String,
+        title: String,
+        subtitle: String
+    ) {
+        val state = _uiState.value
+        val canCreate = state.isAdminLoggedIn ||
+            state.adminRole == AdminRole.SUPER_ADMIN ||
+            state.adminRole == AdminRole.STATE_ADMIN ||
+            state.adminRole == AdminRole.DISTRICT_ADMIN
+        if (!canCreate) {
+            _uiState.update {
+                it.copy(statusBannerMessage = "⚠️ केवल प्रदेश एडमिन, ज़िला एडमिन या सुपर एडमिन ही नया राज्य/ज़िला ग्रुप बना सकते हैं।")
+            }
+            return
+        }
+        val cleanScope = if (scopeType.equals("STATE", ignoreCase = true)) "STATE" else "DISTRICT"
+        val cleanState = stateName.trim()
+        val cleanDistrict = if (cleanScope == "DISTRICT") districtName.trim() else ""
+        if (cleanState.isBlank() || (cleanScope == "DISTRICT" && cleanDistrict.isBlank())) {
+            _uiState.update {
+                it.copy(statusBannerMessage = "कृपया ग्रुप बनाने के लिए मान्य राज्य और ज़िला दर्ज करें।")
+            }
+            return
+        }
+        val repo = firebaseRepo
+        val uid = state.firebaseAuthUid ?: state.currentUser.uid
+        if (repo == null || uid.isBlank()) {
+            _uiState.update { it.copy(statusBannerMessage = "कृपया पहले साइन-इन करें।") }
+            return
+        }
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            val roleHindi = when (state.adminRole) {
+                AdminRole.SUPER_ADMIN -> "सुपर एडमिन"
+                AdminRole.STATE_ADMIN -> "प्रदेश एडमिन"
+                AdminRole.DISTRICT_ADMIN -> "ज़िला एडमिन"
+                else -> "समाज एडमिन"
+            }
+            val adminDisplay = state.currentUser.fullName.ifBlank { roleHindi }
+            repo.createRegionalGroup(
+                adminUid = uid,
+                adminName = adminDisplay,
+                scopeType = cleanScope,
+                stateName = cleanState,
+                districtName = cleanDistrict,
+                customTitle = title,
+                subtitle = subtitle
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = if (cleanScope == "STATE") {
+                            "✅ '$cleanState' प्रदेश समाज ग्रुप बन गया! इस राज्य के सदस्य स्वतः जुड़ जाएंगे।"
+                        } else {
+                            "✅ '$cleanDistrict' ज़िला समाज ग्रुप बन गया! इस ज़िले के सदस्य स्वतः जुड़ जाएंगे।"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "ग्रुप बनाने में त्रुटि: ${err.localizedMessage ?: "Firestore अनुमति जाँचें"}")
+                }
+            }
+        }
+    }
+
+    fun deleteRegionalCommunityGroup(roomId: String) {
+        val state = _uiState.value
+        if (!state.isAdminLoggedIn && state.adminRole == AdminRole.NONE) return
+        val repo = firebaseRepo ?: return
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            repo.deleteRegionalGroup(roomId).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        activeChatRoomId = if (it.activeChatRoomId == roomId) null else it.activeChatRoomId,
+                        statusBannerMessage = "🗑️ क्षेत्रीय समाज ग्रुप हटा दिया गया।"
+                    )
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // REAL-TIME IN-APP VOICE CALL & LIVE VIDEO CALL (FIRESTORE SIGNALING)
+    // ========================================================================
+    fun startDirectCall(member: SamajMember, callType: CallType) {
+        val state = _uiState.value
+        val myUid = state.firebaseAuthUid ?: state.currentUser.uid
+        if (myUid.isBlank()) {
+            _uiState.update { it.copy(statusBannerMessage = "कॉल शुरू करने के लिए कृपया साइन-इन करें।") }
+            return
+        }
+        if (member.uid == myUid) {
+            _uiState.update { it.copy(statusBannerMessage = "आप स्वयं को कॉल नहीं कर सकते।") }
+            return
+        }
+        val repo = firebaseRepo
+        if (repo == null) {
+            _uiState.update { it.copy(statusBannerMessage = "लाइव कॉल सेवा अभी तैयार नहीं है। कृपया पुनः प्रयास करें।") }
+            return
+        }
+        val sortedIds = listOf(myUid, member.uid).sorted()
+        val dmRoomId = "dm_${sortedIds[0]}_${sortedIds[1]}".replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val draftSession = CallSession(
+            callId = "call_${System.currentTimeMillis()}_${myUid.take(6)}",
+            roomId = dmRoomId,
+            isGroupCall = false,
+            callType = callType,
+            callerUid = myUid,
+            callerName = myName,
+            callerPhotoUrl = state.currentUser.photoStatusLabel,
+            calleeUid = member.uid,
+            calleeName = member.fullName.ifBlank { "समाज सदस्य" },
+            calleePhotoUrl = member.photoStatusLabel,
+            participantUids = listOf(myUid, member.uid),
+            activeParticipantUids = listOf(myUid),
+            activeParticipantNames = listOf(myName),
+            status = CallStatus.RINGING,
+            isIncoming = false
+        )
+        _uiState.update {
+            it.copy(
+                activeCallSession = draftSession,
+                incomingCallSession = null,
+                selectedMemberBioModal = null
+            )
+        }
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            repo.initiateCall(draftSession).onSuccess { liveSession ->
+                _uiState.update { it.copy(activeCallSession = liveSession) }
+                observeLiveActiveCall(liveSession.callId, myUid)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        activeCallSession = null,
+                        statusBannerMessage = "कॉल कनेक्ट नहीं हो सकी: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun startDirectCallFromChatRoom(room: ChatRoom, callType: CallType) {
+        val peer = room.peerMember
+        if (peer != null) {
+            startDirectCall(peer, callType)
+            return
+        }
+        val myUid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        val otherUid = room.participantUids.firstOrNull { it != myUid }
+        if (otherUid.isNullOrBlank()) {
+            _uiState.update { it.copy(statusBannerMessage = "सदस्य विवरण उपलब्ध नहीं है — कॉल शुरू नहीं हो सकी।") }
+            return
+        }
+        val matchedMember = _uiState.value.allMembers.find { it.uid == otherUid }
+            ?: SamajMember(
+                uid = otherUid,
+                fullName = room.title,
+                gotraOrLineage = "",
+                age = 0,
+                education = "",
+                areaType = AreaType.RURAL,
+                state = room.stateName,
+                district = room.districtName,
+                tehsilOrCity = "",
+                villageOrWard = "",
+                workType = WorkType.OTHER,
+                designation = "",
+                workLocation = "",
+                allowDirectCall = false,
+                allowWhatsApp = false
+            )
+        startDirectCall(matchedMember, callType)
+    }
+
+    fun startOrJoinGroupCall(room: ChatRoom, callType: CallType) {
+        val state = _uiState.value
+        val myUid = state.firebaseAuthUid ?: state.currentUser.uid
+        val repo = firebaseRepo
+        if (myUid.isBlank() || repo == null) {
+            _uiState.update { it.copy(statusBannerMessage = "ग्रुप कॉल के लिए कृपया साइन-इन करें।") }
+            return
+        }
+        val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val existingLiveCall = state.liveGroupCallsByRoomId[room.chatId]
+        if (existingLiveCall != null) {
+            val joinedLocal = existingLiveCall.copy(
+                status = CallStatus.CONNECTING,
+                isIncoming = false
+            )
+            _uiState.update { it.copy(activeCallSession = joinedLocal, incomingCallSession = null) }
+            viewModelScope.launch(safeSyncExceptionHandler) {
+                repo.acceptOrJoinCall(existingLiveCall.callId, myUid, myName, existingLiveCall.callType)
+                    .onSuccess {
+                        observeLiveActiveCall(existingLiveCall.callId, myUid)
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(
+                                activeCallSession = null,
+                                statusBannerMessage = "ग्रुप कॉल से जुड़ने में त्रुटि: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
+                            )
+                        }
+                    }
+            }
+            return
+        }
+
+        val participants = (room.participantUids + myUid).distinct()
+        val draftGroupCall = CallSession(
+            callId = "gcall_${room.chatId.take(28)}_${System.currentTimeMillis()}",
+            roomId = room.chatId,
+            isGroupCall = true,
+            callType = callType,
+            callerUid = myUid,
+            callerName = myName,
+            callerPhotoUrl = state.currentUser.photoStatusLabel,
+            calleeUid = "",
+            calleeName = room.title,
+            groupTitle = room.title,
+            participantUids = participants,
+            activeParticipantUids = listOf(myUid),
+            activeParticipantNames = listOf(myName),
+            status = CallStatus.CONNECTING,
+            isIncoming = false
+        )
+        _uiState.update { it.copy(activeCallSession = draftGroupCall, incomingCallSession = null) }
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            repo.initiateCall(draftGroupCall).onSuccess { liveSession ->
+                _uiState.update { it.copy(activeCallSession = liveSession) }
+                observeLiveActiveCall(liveSession.callId, myUid)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        activeCallSession = null,
+                        statusBannerMessage = "ग्रुप कॉल शुरू नहीं हो सकी: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun acceptIncomingCall() {
+        val state = _uiState.value
+        val session = state.incomingCallSession ?: state.activeCallSession ?: return
+        val myUid = state.firebaseAuthUid ?: state.currentUser.uid
+        val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val repo = firebaseRepo ?: return
+
+        _uiState.update {
+            it.copy(
+                activeCallSession = session.copy(status = CallStatus.CONNECTING),
+                incomingCallSession = null
+            )
+        }
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            repo.acceptOrJoinCall(session.callId, myUid, myName, session.callType)
+                .onSuccess {
+                    observeLiveActiveCall(session.callId, myUid)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            activeCallSession = null,
+                            statusBannerMessage = "कॉल उठाने में त्रुटि: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun declineIncomingCall() {
+        val state = _uiState.value
+        val session = state.incomingCallSession ?: return
+        val myUid = state.firebaseAuthUid ?: state.currentUser.uid
+        val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val repo = firebaseRepo
+        _uiState.update { it.copy(incomingCallSession = null) }
+        if (repo != null && myUid.isNotBlank()) {
+            viewModelScope.launch(safeSyncExceptionHandler) {
+                repo.endOrDeclineCall(
+                    callId = session.callId,
+                    uid = myUid,
+                    userName = myName,
+                    isGroupCall = session.isGroupCall,
+                    targetStatus = CallStatus.DECLINED
+                )
+            }
+        }
+    }
+
+    fun endActiveCall() {
+        val state = _uiState.value
+        val session = state.activeCallSession ?: return
+        val myUid = state.firebaseAuthUid ?: state.currentUser.uid
+        val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val repo = firebaseRepo
+        activeCallJob?.cancel()
+        activeCallJob = null
+        _uiState.update { it.copy(activeCallSession = null, incomingCallSession = null) }
+        if (repo != null && myUid.isNotBlank()) {
+            val targetStatus = if (session.isIncoming && session.status == CallStatus.RINGING) {
+                CallStatus.DECLINED
+            } else {
+                CallStatus.ENDED
+            }
+            viewModelScope.launch(safeSyncExceptionHandler) {
+                repo.endOrDeclineCall(
+                    callId = session.callId,
+                    uid = myUid,
+                    userName = myName,
+                    isGroupCall = session.isGroupCall,
+                    targetStatus = targetStatus
+                )
+            }
+        }
+    }
+
+    private fun observeLiveActiveCall(callId: String, currentUid: String) {
+        val repo = firebaseRepo ?: return
+        activeCallJob?.cancel()
+        activeCallJob = launchSafeSync {
+            repo.observeActiveCall(callId, currentUid).collect { liveCall ->
+                if (liveCall == null) {
+                    _uiState.update { it.copy(activeCallSession = null) }
+                    return@collect
+                }
+                _uiState.update { it.copy(activeCallSession = liveCall) }
+                if (liveCall.status == CallStatus.ENDED || liveCall.status == CallStatus.DECLINED || liveCall.status == CallStatus.MISSED) {
+                    delay(1200L)
+                    _uiState.update { state ->
+                        if (state.activeCallSession?.callId == callId) {
+                            state.copy(
+                                activeCallSession = null,
+                                statusBannerMessage = when (liveCall.status) {
+                                    CallStatus.DECLINED -> "कॉल अस्वीकार कर दी गई।"
+                                    CallStatus.MISSED -> "कॉल का उत्तर नहीं मिला।"
+                                    else -> "कॉल समाप्त हुई।"
+                                }
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================================================
     // PROFILE & BIO-DATA SETUP / UPDATE
     // ========================================================================
     fun selectProfileTab(tabIndex: Int) {
@@ -2433,6 +2890,14 @@ class SamajViewModel : ViewModel() {
                     isActiveDonor = _uiState.value.isCurrentUserActiveDonor,
                     allowBloodCall = _uiState.value.currentUserAllowBloodCall
                 )
+                if (cleanState.isNotBlank() || cleanDistrict.isNotBlank()) {
+                    triggerAutoJoinRegionalGroups(
+                        uid = uid,
+                        stateName = cleanState,
+                        districtName = cleanDistrict,
+                        force = true
+                    )
+                }
             }
         }
     }

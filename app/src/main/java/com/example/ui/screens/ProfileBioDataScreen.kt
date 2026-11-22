@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
@@ -79,6 +80,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -597,6 +599,10 @@ private fun _ProfileSetupEditorForm(
     var fullName by remember { mutableStateOf(currentUser.fullName) }
     var gotra by remember { mutableStateOf(currentUser.gotraOrLineage) }
     var education by remember { mutableStateOf(currentUser.education) }
+    var ageText by remember(currentUser.age) {
+        mutableStateOf(if (currentUser.age > 0) currentUser.age.toString() else "")
+    }
+    var ageError by remember { mutableStateOf<String?>(null) }
 
     // Dynamic Rural / Urban Location State (LGD Cascading + Manual Typing Fallback)
     var areaType by remember { mutableStateOf(currentUser.areaType) }
@@ -845,6 +851,47 @@ private fun _ProfileSetupEditorForm(
                         )
                     )
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Numeric Age Input Field (Persisted to Firestore & Reflected Live Everywhere)
+                OutlinedTextField(
+                    value = ageText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        ageText = digits
+                        val parsed = digits.toIntOrNull()
+                        ageError = when {
+                            digits.isBlank() -> null
+                            parsed == null || parsed !in 1..120 -> "कृपया मान्य आयु (1 से 120 वर्ष) दर्ज करें"
+                            else -> null
+                        }
+                    },
+                    label = { Text("आयु / उम्र (Age - वर्ष)") },
+                    placeholder = { Text("उदा. 28") },
+                    isError = ageError != null,
+                    supportingText = {
+                        if (ageError != null) {
+                            Text(text = ageError ?: "", color = Color(0xFFC62828), fontSize = 11.5.sp)
+                        } else {
+                            Text(
+                                text = "सहेजने पर यह आयु आपकी प्रोफाइल, बायो-डाटा कार्ड, डिजिटल ID और डायरेक्टरी में लाइव अपडेट होगी।",
+                                fontSize = 11.sp,
+                                color = TextMutedBrown
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_age_input"),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronPrimary,
+                        unfocusedBorderColor = HeritageGold
+                    )
+                )
             }
         }
 
@@ -1462,10 +1509,22 @@ private fun _ProfileSetupEditorForm(
         item {
             Button(
                 onClick = {
+                    val trimmedAge = ageText.trim()
+                    val resolvedAge = if (trimmedAge.isBlank()) {
+                        0
+                    } else {
+                        val parsed = trimmedAge.toIntOrNull()
+                        if (parsed == null || parsed !in 1..120) {
+                            ageError = "कृपया मान्य आयु (1 से 120 वर्ष) दर्ज करें"
+                            return@Button
+                        }
+                        parsed
+                    }
+                    ageError = null
                     onSaveProfile(
                         fullName,
                         gotra,
-                        currentUser.age,
+                        resolvedAge,
                         education,
                         areaType,
                         selectedState,

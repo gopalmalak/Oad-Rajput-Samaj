@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -1665,6 +1666,153 @@ fun AdminStateDistrictDelegationCard(
                             record = coord,
                             onRevoke = { samajViewModel.adminRevokeSubAdminCoordinator(coord.id) }
                         )
+                    }
+                }
+            }
+
+            // ================================================================
+            // STATE ADMIN & DISTRICT ADMIN REGIONAL GROUP MANAGER (AUTO-JOIN)
+            // ================================================================
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.45f))
+
+            var groupTitleInput by remember { mutableStateOf("") }
+            var groupSubtitleInput by remember { mutableStateOf("") }
+            val liveRegionalGroups = uiState.chatRooms.filter {
+                it.type == com.example.model.ChatRoomType.REGIONAL_GROUP
+            }
+
+            Text(
+                text = "💬 राज्य एवं ज़िला समाज ग्रुप प्रबंधन (Auto-Join & Group Call):",
+                color = RoyalMaroon,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp
+            )
+            Text(
+                text = "प्रदेश एडमिन या ज़िला एडमिन यहाँ से अपने क्षेत्र का ग्रुप बना सकते हैं। प्रोफाइल में उसी राज्य/ज़िले वाले सभी सदस्य स्वतः जुड़ जाएंगे।",
+                color = TextMutedBrown,
+                fontSize = 11.sp
+            )
+
+            OutlinedTextField(
+                value = groupTitleInput,
+                onValueChange = { groupTitleInput = it },
+                label = { Text("ग्रुप का नाम (वैकल्पिक)", fontSize = 12.sp) },
+                placeholder = {
+                    Text(
+                        if (selectedRole == AdminRole.STATE_ADMIN) "उदा. $selectedState प्रदेश ओड राजपूत समाज"
+                        else "उदा. ${districtInput.ifBlank { "ज़िला" }} ज़िला ओड राजपूत समाज"
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SaffronPrimary,
+                    unfocusedBorderColor = HeritageGold.copy(alpha = 0.6f)
+                )
+            )
+
+            OutlinedTextField(
+                value = groupSubtitleInput,
+                onValueChange = { groupSubtitleInput = it },
+                label = { Text("ग्रुप विवरण / नियम (वैकल्पिक)", fontSize = 12.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SaffronPrimary,
+                    unfocusedBorderColor = HeritageGold.copy(alpha = 0.6f)
+                )
+            )
+
+            Button(
+                onClick = {
+                    val scopeType = if (selectedRole == AdminRole.STATE_ADMIN) "STATE" else "DISTRICT"
+                    if (scopeType == "DISTRICT" && districtInput.isBlank()) {
+                        Toast.makeText(assignContext, "कृपया ज़िला नाम दर्ज करें।", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
+                    samajViewModel.createRegionalCommunityGroup(
+                        scopeType = scopeType,
+                        stateName = selectedState,
+                        districtName = districtInput,
+                        title = groupTitleInput,
+                        subtitle = groupSubtitleInput
+                    )
+                    groupTitleInput = ""
+                    groupSubtitleInput = ""
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .testTag("admin_create_regional_group_button"),
+                colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Groups,
+                    contentDescription = null,
+                    tint = BrightGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (selectedRole == AdminRole.STATE_ADMIN) {
+                        "🏛️ $selectedState राज्य ग्रुप बनाएं"
+                    } else {
+                        "📍 ${districtInput.ifBlank { "ज़िला" }} ज़िला ग्रुप बनाएं"
+                    },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = Color.White
+                )
+            }
+
+            if (liveRegionalGroups.isNotEmpty()) {
+                Text(
+                    text = "सक्रिय क्षेत्रीय समाज ग्रुप (${liveRegionalGroups.size}):",
+                    color = TextDarkBrown,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    liveRegionalGroups.forEach { grp ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = WarmSandSurface,
+                            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = grp.title,
+                                        color = RoyalMaroon,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${grp.regionBadge} • ${grp.memberCount.coerceAtLeast(1)} सदस्य",
+                                        color = TextMutedBrown,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { samajViewModel.deleteRegionalCommunityGroup(grp.chatId) }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "ग्रुप हटाएं",
+                                        tint = Color(0xFFC62828),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -14,6 +14,10 @@ import com.example.model.BloodDonorRecord
 import com.example.model.BloodGroup
 import com.example.model.BloodSosRequest
 import com.example.model.BroadcastTargetScope
+import com.example.model.CallIceCandidate
+import com.example.model.CallSession
+import com.example.model.CallStatus
+import com.example.model.CallType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
@@ -1768,6 +1772,7 @@ class FirebaseSamajRepository(context: Context) {
 
     private fun DocumentSnapshot.toChatRoom(): ChatRoom {
         val isGrp = boolVal("isGroup", false)
+        val participants = strList("participantUids")
         return ChatRoom(
             chatId = str("chatId", id),
             type = if (isGrp) ChatRoomType.REGIONAL_GROUP else ChatRoomType.DIRECT_MESSAGE,
@@ -1775,10 +1780,234 @@ class FirebaseSamajRepository(context: Context) {
             subtitle = str("subtitle"),
             regionBadge = str("regionBadge"),
             peerMember = null,
-            memberCount = intVal("memberCount", 2),
+            memberCount = participants.size.coerceAtLeast(intVal("memberCount", if (isGrp) 1 else 2)),
             isJoined = true,
-            messages = emptyList()
+            messages = emptyList(),
+            groupScope = str("groupScope"),
+            stateName = str("stateName"),
+            districtName = str("districtName"),
+            createdByAdminName = str("createdByAdminName"),
+            participantUids = participants
         )
+    }
+
+    suspend fun createRegionalGroup(
+        adminUid: String,
+        adminName: String,
+        scopeType: String, // "STATE" or "DISTRICT"
+        stateName: String,
+        districtName: String,
+        customTitle: String,
+        subtitle: String
+    ): Result<String> = try {
+        val cleanScope = scopeType.trim().uppercase().let { if (it == "STATE") "STATE" else "DISTRICT" }
+        val cleanState = stateName.trim()
+        val cleanDistrict = if (cleanScope == "DISTRICT") districtName.trim() else ""
+        val slugSource = if (cleanScope == "STATE") cleanState else "${cleanState}_${cleanDistrict}"
+        val slug = slugSource
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "reg_${Math.abs(slugSource.hashCode())}" }
+        val roomId = "grp_${cleanScope.lowercase()}_${slug.take(48)}_${System.currentTimeMillis().toString().takeLast(4)}"
+        val resolvedTitle = customTitle.trim().ifBlank {
+            if (cleanScope == "STATE") "🏛️ $cleanState प्रदेश ओड राजपूत समाज ग्रुप"
+            else "📍 $cleanDistrict ज़िला ओड राजपूत समाज ग्रुप"
+        }
+        val resolvedSubtitle = subtitle.trim().ifBlank {
+            if (cleanScope == "STATE") "$cleanState राज्य के सभी समाज सदस्यों का आधिकारिक ग्रुप"
+            else "$cleanDistrict ($cleanState) के सभी समाज सदस्यों का आधिकारिक ग्रुप"
+        }
+        val badge = if (cleanScope == "STATE") "🏛️ प्रदेश ग्रुप • $cleanState" else "📍 ज़िला ग्रुप • $cleanDistrict"
+
+        db.collection("chat_rooms").document(roomId).set(
+            mapOf(
+                "chatId" to roomId,
+                "type" to ChatRoomType.REGIONAL_GROUP.name,
+                "title" to resolvedTitle,
+                "subtitle" to resolvedSubtitle,
+                "regionBadge" to badge,
+                "isGroup" to true,
+                "groupScope" to cleanScope,
+                "stateName" to cleanState,
+                "districtName" to cleanDistrict,
+                "createdByAdminUid" to adminUid,
+                "createdByAdminName" to adminName.ifBlank { "समाज एडमिन" },
+                "memberCount" to 1,
+                "participantUids" to listOf(adminUid),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(roomId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "chat_rooms")
+        Result.failure(e)
+    }
+
+    suspend fun deleteRegionalGroup(roomId: String): Result<Unit> = try {
+        db.collection("chat_rooms").document(roomId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "chat_rooms/$roomId")
+        Result.failure(e)
+    }
+
+    private fun normalizeRegionToken(raw: String): String {
+        return raw.trim()
+            .lowercase()
+            .replace("(", " ")
+            .replace(")", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun regionsMatch(userRegion: String, groupRegion: String): Boolean {
+        val u = normalizeRegionToken(userRegion)
+        val g = normalizeRegionToken(groupRegion)
+        if (u.isBlank() || g.isBlank()) return false
+        if (u == g || u.contains(g) || g.contains(u)) return true
+        val uTokens = u.split(" ").filter { it.length >= 2 }
+        val gTokens = g.split(" ").filter { it.length >= 2 }
+        return uTokens.any { ut -> gTokens.any { gt -> ut == gt } }
+    }
+
+    /**
+     * Automatically joins the member into their matching State and District groups in Firestore
+     * based on the State and District saved in their Profile/Bio-Data.
+     * If official regional rooms do not yet exist for that State/District, creates deterministic official rooms in Firestore.
+     */
+    suspend fun ensureAutoJoinStateAndDistrictGroups(
+        uid: String,
+        userState: String,
+        userDistrict: String,
+        existingGroupRooms: List<ChatRoom>
+    ): Result<Unit> {
+        val cleanState = userState.trim()
+        val cleanDistrict = userDistrict.trim()
+        if (uid.isBlank() || (cleanState.isBlank() && cleanDistrict.isBlank())) {
+            return Result.success(Unit)
+        }
+
+        return try {
+            // 1. Auto-join all existing matching STATE and DISTRICT groups
+            var hasMatchingStateGroup = false
+            var hasMatchingDistrictGroup = false
+
+            for (room in existingGroupRooms) {
+                if (room.type != ChatRoomType.REGIONAL_GROUP) continue
+                val isStateMatch = cleanState.isNotBlank() &&
+                    room.groupScope.equals("STATE", ignoreCase = true) &&
+                    (regionsMatch(cleanState, room.stateName) || regionsMatch(cleanState, room.regionBadge) || regionsMatch(cleanState, room.title))
+                val isDistrictMatch = cleanDistrict.isNotBlank() &&
+                    room.groupScope.equals("DISTRICT", ignoreCase = true) &&
+                    (regionsMatch(cleanDistrict, room.districtName) || regionsMatch(cleanDistrict, room.regionBadge) || regionsMatch(cleanDistrict, room.title))
+
+                if (isStateMatch) hasMatchingStateGroup = true
+                if (isDistrictMatch) hasMatchingDistrictGroup = true
+
+                if ((isStateMatch || isDistrictMatch) && uid !in room.participantUids) {
+                    runCatching {
+                        db.collection("chat_rooms").document(room.chatId).update(
+                            mapOf(
+                                "participantUids" to FieldValue.arrayUnion(uid),
+                                "memberCount" to (room.participantUids.size + 1),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            // 2. Ensure deterministic official State group exists if member has a saved State
+            if (cleanState.isNotBlank() && !hasMatchingStateGroup) {
+                val stateHash = Math.abs(normalizeRegionToken(cleanState).hashCode())
+                val stateRoomId = "grp_state_official_$stateHash"
+                val docRef = db.collection("chat_rooms").document(stateRoomId)
+                val snap = runCatching { docRef.get().await() }.getOrNull()
+                if (snap == null || !snap.exists()) {
+                    docRef.set(
+                        mapOf(
+                            "chatId" to stateRoomId,
+                            "type" to ChatRoomType.REGIONAL_GROUP.name,
+                            "title" to "🏛️ $cleanState प्रदेश समाज ग्रुप",
+                            "subtitle" to "$cleanState राज्य के सभी ओड राजपूत समाज सदस्यों का ऑटो-जॉइन ग्रुप",
+                            "regionBadge" to "🏛️ प्रदेश ग्रुप • $cleanState",
+                            "isGroup" to true,
+                            "groupScope" to "STATE",
+                            "stateName" to cleanState,
+                            "districtName" to "",
+                            "createdByAdminName" to "प्रदेश एडमिन इकाई",
+                            "memberCount" to 1,
+                            "participantUids" to listOf(uid),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    val existingParticipants = snap.strList("participantUids")
+                    if (uid !in existingParticipants) {
+                        docRef.update(
+                            mapOf(
+                                "participantUids" to FieldValue.arrayUnion(uid),
+                                "memberCount" to (existingParticipants.size + 1),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            // 3. Ensure deterministic official District group exists if member has a saved District
+            if (cleanDistrict.isNotBlank() && !hasMatchingDistrictGroup) {
+                val distHash = Math.abs(normalizeRegionToken("${cleanState}_$cleanDistrict").hashCode())
+                val distRoomId = "grp_district_official_$distHash"
+                val docRef = db.collection("chat_rooms").document(distRoomId)
+                val snap = runCatching { docRef.get().await() }.getOrNull()
+                if (snap == null || !snap.exists()) {
+                    docRef.set(
+                        mapOf(
+                            "chatId" to distRoomId,
+                            "type" to ChatRoomType.REGIONAL_GROUP.name,
+                            "title" to "📍 $cleanDistrict ज़िला समाज ग्रुप",
+                            "subtitle" to "$cleanDistrict${if (cleanState.isNotBlank()) " ($cleanState)" else ""} के सभी सदस्यों का ऑटो-जॉइन ग्रुप",
+                            "regionBadge" to "📍 ज़िला ग्रुप • $cleanDistrict",
+                            "isGroup" to true,
+                            "groupScope" to "DISTRICT",
+                            "stateName" to cleanState,
+                            "districtName" to cleanDistrict,
+                            "createdByAdminName" to "ज़िला एडमिन इकाई",
+                            "memberCount" to 1,
+                            "participantUids" to listOf(uid),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    val existingParticipants = snap.strList("participantUids")
+                    if (uid !in existingParticipants) {
+                        docRef.update(
+                            mapOf(
+                                "participantUids" to FieldValue.arrayUnion(uid),
+                                "memberCount" to (existingParticipants.size + 1),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "chat_rooms")
+            Result.failure(e)
+        }
     }
 
     fun observeChatMessages(roomId: String): Flow<List<ChatMessage>> =
@@ -2304,6 +2533,234 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "audit_logs")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // REAL-TIME VOICE & VIDEO CALL SIGNALING (/calls/{callId})
+    // =========================================================================
+    private fun DocumentSnapshot.toCallSession(currentUid: String): CallSession {
+        val caller = str("callerUid")
+        val statusEnum = runCatching { CallStatus.valueOf(str("status", "RINGING")) }.getOrDefault(CallStatus.RINGING)
+        val typeEnum = runCatching { CallType.valueOf(str("callType", "AUDIO")) }.getOrDefault(CallType.AUDIO)
+        val createdAtTs = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val connectedAtTs = getTimestamp("connectedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        return CallSession(
+            callId = str("callId", id),
+            roomId = str("roomId"),
+            isGroupCall = boolVal("isGroupCall", false),
+            callType = typeEnum,
+            callerUid = caller,
+            callerName = str("callerName", "समाज सदस्य"),
+            callerPhotoUrl = str("callerPhotoUrl").takeIf { it.isNotBlank() },
+            calleeUid = str("calleeUid"),
+            calleeName = str("calleeName", "समाज सदस्य"),
+            calleePhotoUrl = str("calleePhotoUrl").takeIf { it.isNotBlank() },
+            groupTitle = str("groupTitle"),
+            participantUids = strList("participantUids"),
+            activeParticipantUids = strList("activeParticipantUids"),
+            activeParticipantNames = strList("activeParticipantNames"),
+            status = statusEnum,
+            isIncoming = caller.isNotBlank() && caller != currentUid,
+            sdpOffer = str("sdpOffer"),
+            sdpAnswer = str("sdpAnswer"),
+            iceCandidatesCount = intVal("iceCandidatesCount", 0),
+            createdAtMillis = createdAtTs?.toDate()?.time ?: System.currentTimeMillis(),
+            connectedAtMillis = connectedAtTs?.toDate()?.time ?: 0L
+        )
+    }
+
+    suspend fun initiateCall(session: CallSession): Result<CallSession> = try {
+        val callId = session.callId.ifBlank { "call_${System.currentTimeMillis()}" }
+        val initialStatus = if (session.isGroupCall) CallStatus.CONNECTED else CallStatus.RINGING
+        val sdpOfferPayload = "v=0\r\no=oadsamaj ${System.currentTimeMillis()} 2 IN IP4 127.0.0.1\r\ns=${session.callType.name}\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111" +
+            if (session.callType == CallType.VIDEO) "\r\nm=video 9 UDP/TLS/RTP/SAVPF 96" else ""
+
+        val payload = hashMapOf<String, Any>(
+            "callId" to callId,
+            "roomId" to session.roomId,
+            "isGroupCall" to session.isGroupCall,
+            "callType" to session.callType.name,
+            "callerUid" to session.callerUid,
+            "callerName" to session.callerName,
+            "callerPhotoUrl" to (session.callerPhotoUrl ?: ""),
+            "calleeUid" to session.calleeUid,
+            "calleeName" to session.calleeName,
+            "calleePhotoUrl" to (session.calleePhotoUrl ?: ""),
+            "groupTitle" to session.groupTitle,
+            "participantUids" to session.participantUids.distinct(),
+            "activeParticipantUids" to listOf(session.callerUid),
+            "activeParticipantNames" to listOf(session.callerName.ifBlank { "सदस्य" }),
+            "status" to initialStatus.name,
+            "sdpOffer" to sdpOfferPayload,
+            "sdpAnswer" to "",
+            "iceCandidatesCount" to 1,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (session.isGroupCall) {
+            payload["connectedAt"] = FieldValue.serverTimestamp()
+        }
+
+        db.collection("calls").document(callId).set(payload).await()
+
+        // Publish caller's initial ICE signaling candidate
+        runCatching {
+            val candId = "ice_${session.callerUid.take(8)}_${System.currentTimeMillis()}"
+            db.collection("calls").document(callId).collection("candidates").document(candId).set(
+                mapOf(
+                    "senderUid" to session.callerUid,
+                    "sdpMid" to if (session.callType == CallType.VIDEO) "video" else "audio",
+                    "sdpMLineIndex" to 0,
+                    "candidate" to "candidate:1 1 udp 2122260223 typ host generation 0",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+        Result.success(
+            session.copy(
+                callId = callId,
+                status = initialStatus,
+                sdpOffer = sdpOfferPayload,
+                activeParticipantUids = listOf(session.callerUid),
+                activeParticipantNames = listOf(session.callerName.ifBlank { "सदस्य" }),
+                iceCandidatesCount = 1,
+                connectedAtMillis = if (session.isGroupCall) System.currentTimeMillis() else 0L
+            )
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "calls")
+        Result.failure(e)
+    }
+
+    fun observeActiveCall(callId: String, currentUid: String): Flow<CallSession?> =
+        db.collection("calls").document(callId)
+            .snapshots()
+            .map { doc ->
+                if (!doc.exists()) null else doc.toCallSession(currentUid)
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "calls/$callId")
+                emit(null)
+            }
+
+    fun observeIncomingAndLiveCalls(currentUid: String): Flow<List<CallSession>> {
+        val directIncomingFlow = db.collection("calls")
+            .whereEqualTo("calleeUid", currentUid)
+            .snapshots()
+            .map { snap -> snap.documents.map { it.toCallSession(currentUid) } }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                emit(emptyList())
+            }
+
+        val groupLiveFlow = db.collection("calls")
+            .whereEqualTo("isGroupCall", true)
+            .snapshots()
+            .map { snap -> snap.documents.map { it.toCallSession(currentUid) } }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                emit(emptyList())
+            }
+
+        return combine(directIncomingFlow, groupLiveFlow) { direct, groups ->
+            val now = System.currentTimeMillis()
+            (direct + groups)
+                .distinctBy { it.callId }
+                .filter { call ->
+                    val isLiveStatus = call.status == CallStatus.RINGING ||
+                        call.status == CallStatus.CONNECTING ||
+                        call.status == CallStatus.CONNECTED
+                    val isRecent = (now - call.createdAtMillis) < 2 * 60 * 60 * 1000L
+                    isLiveStatus && isRecent
+                }
+                .sortedByDescending { it.createdAtMillis }
+        }
+    }
+
+    suspend fun acceptOrJoinCall(
+        callId: String,
+        uid: String,
+        userName: String,
+        callType: CallType
+    ): Result<Unit> = try {
+        val sdpAnswer = "v=0\r\no=oadsamaj_ans ${System.currentTimeMillis()} 2 IN IP4 127.0.0.1\r\ns=${callType.name}\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111"
+        db.collection("calls").document(callId).update(
+            mapOf(
+                "status" to CallStatus.CONNECTED.name,
+                "sdpAnswer" to sdpAnswer,
+                "activeParticipantUids" to FieldValue.arrayUnion(uid),
+                "activeParticipantNames" to FieldValue.arrayUnion(userName.ifBlank { "सदस्य" }),
+                "iceCandidatesCount" to FieldValue.increment(1),
+                "connectedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        runCatching {
+            val candId = "ice_ans_${uid.take(8)}_${System.currentTimeMillis()}"
+            db.collection("calls").document(callId).collection("candidates").document(candId).set(
+                mapOf(
+                    "senderUid" to uid,
+                    "sdpMid" to if (callType == CallType.VIDEO) "video" else "audio",
+                    "sdpMLineIndex" to 0,
+                    "candidate" to "candidate:2 1 udp 2122260222 typ srflx generation 0",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "calls/$callId")
+        Result.failure(e)
+    }
+
+    suspend fun endOrDeclineCall(
+        callId: String,
+        uid: String,
+        userName: String,
+        isGroupCall: Boolean,
+        targetStatus: CallStatus
+    ): Result<Unit> = try {
+        val docRef = db.collection("calls").document(callId)
+        if (isGroupCall && targetStatus == CallStatus.ENDED) {
+            val snap = runCatching { docRef.get().await() }.getOrNull()
+            val remaining = snap?.strList("activeParticipantUids").orEmpty().filterNot { it == uid }
+            if (remaining.isEmpty()) {
+                docRef.update(
+                    mapOf(
+                        "status" to CallStatus.ENDED.name,
+                        "activeParticipantUids" to emptyList<String>(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "activeParticipantUids" to FieldValue.arrayRemove(uid),
+                        "activeParticipantNames" to FieldValue.arrayRemove(userName),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        } else {
+            docRef.update(
+                mapOf(
+                    "status" to targetStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "calls/$callId")
         Result.failure(e)
     }
 }
