@@ -203,8 +203,9 @@ fun ProfileBioDataScreen(
                         RoyalMemberAvatar(
                             initials = uiState.currentUser.avatarInitials,
                             size = 54.dp,
-                            isVerified = true,
-                            avatarStyleId = uiState.currentUser.avatarStyleId
+                            isVerified = uiState.currentUser.isVerifiedMember,
+                            avatarStyleId = uiState.currentUser.avatarStyleId,
+                            photoUrl = uiState.currentUser.photoStatusLabel
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -586,8 +587,9 @@ private fun _ProfileSetupEditorForm(
     ) { uri ->
         if (uri != null) {
             avatarStyleId = 4
-            photoStatusLabel = "गैलरी फोटो संलग्न (Gallery Photo Attached)"
-            onUpdateProfilePhoto(4, photoStatusLabel!!)
+            val uriString = uri.toString()
+            photoStatusLabel = uriString
+            onUpdateProfilePhoto(4, uriString)
         }
     }
 
@@ -696,8 +698,9 @@ private fun _ProfileSetupEditorForm(
                         RoyalMemberAvatar(
                             initials = fullName.trim().firstOrNull()?.toString() ?: "ओ",
                             size = 104.dp,
-                            isVerified = true,
-                            avatarStyleId = avatarStyleId
+                            isVerified = currentUser.isVerifiedMember,
+                            avatarStyleId = avatarStyleId,
+                            photoUrl = photoStatusLabel
                         )
 
                         // Camera / Plus Floating Action Badge
@@ -2111,10 +2114,17 @@ private fun _DigitalBioDataView(
                             RoyalMemberAvatar(
                                 initials = user.avatarInitials,
                                 size = 80.dp,
-                                avatarStyleId = user.avatarStyleId
+                                isVerified = user.isVerifiedMember,
+                                avatarStyleId = user.avatarStyleId,
+                                photoUrl = user.photoStatusLabel
                             )
 
-                            if (user.photoStatusLabel != null) {
+                            val hasRealPhoto = !user.photoStatusLabel.isNullOrBlank() && (
+                                user.photoStatusLabel.startsWith("http", ignoreCase = true) ||
+                                    user.photoStatusLabel.startsWith("content://", ignoreCase = true) ||
+                                    user.photoStatusLabel.startsWith("file://", ignoreCase = true)
+                                )
+                            if (hasRealPhoto) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Surface(
                                     color = Color.Black.copy(alpha = 0.28f),
@@ -2122,7 +2132,7 @@ private fun _DigitalBioDataView(
                                     border = BorderStroke(1.dp, BrightGold)
                                 ) {
                                     Text(
-                                        text = "✓ ${user.photoStatusLabel}",
+                                        text = "✓ प्रोफ़ाइल फोटो सत्यापित",
                                         color = SoftGoldCream,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
@@ -2133,18 +2143,24 @@ private fun _DigitalBioDataView(
 
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = user.fullName,
+                                text = user.fullName.ifBlank { "समाज सदस्य" },
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             )
-                            Text(
-                                text = "${user.gotraOrLineage} • आयु ${user.age} वर्ष",
-                                color = SoftGoldCream,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            val subtitleText = listOfNotNull(
+                                user.gotraOrLineage.takeIf { it.isNotBlank() },
+                                user.age.takeIf { it > 0 }?.let { "आयु $it वर्ष" }
+                            ).joinToString(" • ")
+                            if (subtitleText.isNotBlank()) {
+                                Text(
+                                    text = subtitleText,
+                                    color = SoftGoldCream,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
 

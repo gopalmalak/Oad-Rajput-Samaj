@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
@@ -96,12 +97,16 @@ fun UgcThreeDotsMenuButton(
     modifier: Modifier = Modifier,
     iconTint: Color = RoyalMaroon,
     containerColor: Color = Color.Transparent,
-    testTagPrefix: String = "ugc_context_menu"
+    testTagPrefix: String = "ugc_context_menu",
+    canEditDelete: Boolean = false,
+    onEditClick: (() -> Unit)? = null,
+    onDeleteClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var showBlockConfirmDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
 
     Box(modifier = modifier) {
         IconButton(
@@ -114,7 +119,7 @@ fun UgcThreeDotsMenuButton(
         ) {
             Icon(
                 imageVector = Icons.Default.MoreVert,
-                contentDescription = "रिपोर्ट या ब्लॉक विकल्प (More Options)",
+                contentDescription = "विकल्प (More Options)",
                 tint = iconTint,
                 modifier = Modifier.size(20.dp)
             )
@@ -127,6 +132,74 @@ fun UgcThreeDotsMenuButton(
                 .background(CardPureWhite)
                 .border(1.2.dp, HeritageGold, RoundedCornerShape(12.dp))
         ) {
+            if (canEditDelete && onEditClick != null) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = "✏️ संपादित करें (Edit)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp,
+                                color = RoyalMaroon
+                            )
+                            Text(
+                                text = "शीर्षक, कैप्शन या विवरण अपडेट करें",
+                                fontSize = 10.5.sp,
+                                color = TextMutedBrown
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit Content",
+                            tint = SaffronPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onEditClick()
+                    },
+                    modifier = Modifier.testTag("${testTagPrefix}_edit_item")
+                )
+                HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
+            }
+
+            if (canEditDelete && onDeleteClick != null) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = "🗑️ हटाएं (Delete)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp,
+                                color = AlertCrimson
+                            )
+                            Text(
+                                text = "यह सामग्री Firestore व ऐप से स्थायी रूप से हट जाएगी",
+                                fontSize = 10.5.sp,
+                                color = TextMutedBrown
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.DeleteForever,
+                            contentDescription = "Delete Content",
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        showDeleteConfirmDialog = true
+                    },
+                    modifier = Modifier.testTag("${testTagPrefix}_delete_item")
+                )
+                HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
+            }
+
             DropdownMenuItem(
                 text = {
                     Column {
@@ -190,6 +263,75 @@ fun UgcThreeDotsMenuButton(
                 },
                 modifier = Modifier.testTag("${testTagPrefix}_block_item")
             )
+        }
+    }
+
+    if (showDeleteConfirmDialog && onDeleteClick != null) {
+        Dialog(onDismissRequest = { showDeleteConfirmDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = CardPureWhite,
+                border = BorderStroke(2.dp, HeritageGold),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteForever,
+                            contentDescription = null,
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "सामग्री हटाएं (Delete)?",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            color = RoyalMaroon
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "क्या आप '$targetContentLabel' को स्थायी रूप से हटाना चाहते हैं? यह क्रिया पूर्ववत नहीं की जा सकती।",
+                        fontSize = 13.sp,
+                        color = TextDarkBrown,
+                        lineHeight = 19.sp
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showDeleteConfirmDialog = false },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, HeritageGold)
+                        ) {
+                            Text("रद्द करें", color = RoyalMaroon, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                showDeleteConfirmDialog = false
+                                onDeleteClick()
+                            },
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("${testTagPrefix}_confirm_delete_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteForever,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("हाँ, हटाएं", fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
         }
     }
 

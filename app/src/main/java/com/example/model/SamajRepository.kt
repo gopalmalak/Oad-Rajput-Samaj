@@ -140,18 +140,22 @@ object SamajRepository {
         _isCurrentUserActiveDonorFlow.value = isAvailable
         _currentUserAllowBloodCallFlow.value = allowCall
 
+        val existingCount = _bloodDonorsFlow.value.firstOrNull {
+            it.isCurrentUser || it.memberId == user.uid
+        }?.totalDonationsCount ?: 0
+
         val updatedDonorRecord = BloodDonorRecord(
-            id = "donor_current",
-            donorName = "${user.fullName} (आप)",
+            id = user.uid.ifBlank { "donor_current" },
+            donorName = user.fullName.ifBlank { "सदस्य" },
             bloodGroup = bloodGroup,
             age = user.age,
             state = user.state,
             district = user.district,
-            cityOrVillage = "${user.tehsilOrCity} (${user.villageOrWard})",
+            cityOrVillage = listOf(user.tehsilOrCity, user.villageOrWard).filter { it.isNotBlank() }.joinToString(", "),
             isAvailableNow = isAvailable,
-            lastDonatedLabel = "सत्यापित सक्रिय रक्तदाता (${bloodGroup.label})",
-            emergencyPhone = user.publicPhoneIfAllowed.ifBlank { "+91-98290-11210" },
-            totalDonationsCount = 6,
+            lastDonatedLabel = if (isAvailable) "उपलब्ध रक्तदाता (${bloodGroup.label})" else "अस्थायी रूप से अनुपलब्ध",
+            emergencyPhone = if (allowCall) user.publicPhoneIfAllowed else "",
+            totalDonationsCount = existingCount,
             isCurrentUser = true,
             memberId = user.uid,
             tehsil = user.tehsilOrCity,
@@ -389,14 +393,14 @@ object SamajRepository {
                     id = o.optString("id"),
                     donorName = o.optString("donorName"),
                     bloodGroup = BloodGroup.fromLabel(o.optString("bloodGroup", "O_POS")),
-                    age = o.optInt("age", 28),
+                    age = o.optInt("age", 0),
                     state = o.optString("state"),
                     district = o.optString("district"),
                     cityOrVillage = o.optString("cityOrVillage"),
                     isAvailableNow = o.optBoolean("isAvailableNow", true),
                     lastDonatedLabel = o.optString("lastDonatedLabel"),
                     emergencyPhone = o.optString("emergencyPhone"),
-                    totalDonationsCount = o.optInt("totalDonationsCount", 4),
+                    totalDonationsCount = o.optInt("totalDonationsCount", 0),
                     isCurrentUser = o.optBoolean("isCurrentUser", false),
                     memberId = o.optString("memberId", o.optString("id")),
                     tehsil = o.optString("tehsil", o.optString("cityOrVillage")),

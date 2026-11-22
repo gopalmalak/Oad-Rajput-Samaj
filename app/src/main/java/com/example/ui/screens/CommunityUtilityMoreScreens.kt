@@ -802,14 +802,22 @@ private fun _BloodDonorCard(
                             modifier = Modifier.size(15.dp)
                         )
                     }
+                    val donorMetaParts = buildList {
+                        if (donor.age > 0) add("आयु: ${donor.age} वर्ष")
+                        if (donor.totalDonationsCount > 0) {
+                            add("${donor.totalDonationsCount} बार रक्तदान")
+                        } else {
+                            add("पंजीकृत रक्तदाता")
+                        }
+                    }
                     Text(
-                        text = "आयु: ${donor.age} वर्ष • ${donor.totalDonationsCount} बार रक्तदान",
+                        text = donorMetaParts.joinToString(" • "),
                         fontSize = 11.5.sp,
                         color = DeepSaffron,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "📍 तहसील/शहर: ${donor.tehsil} • जिला: ${donor.district} (${donor.state})",
+                        text = "📍 तहसील/शहर: ${donor.tehsil.ifBlank { "-" }} • जिला: ${donor.district.ifBlank { "-" }} (${donor.state.ifBlank { "-" }})",
                         fontSize = 12.sp,
                         color = TextDarkBrown,
                         fontWeight = FontWeight.Medium
@@ -829,8 +837,13 @@ private fun _BloodDonorCard(
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, PrivacyGreen.copy(alpha = 0.4f))
                 ) {
+                    val availabilityText = if (donor.lastDonatedLabel.isNotBlank()) {
+                        "🟢 उपलब्ध रक्तदाता • पिछला दान: ${donor.lastDonatedLabel}"
+                    } else {
+                        "🟢 उपलब्ध रक्तदाता"
+                    }
                     Text(
-                        text = "🟢 उपलब्ध रक्तदाता • पिछला दान: ${donor.lastDonatedLabel}",
+                        text = availabilityText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = PrivacyGreen,
@@ -949,12 +962,12 @@ private fun _PostBloodSosDialog(
 ) {
     var patientName by remember { mutableStateOf("") }
     var hospitalName by remember { mutableStateOf("") }
-    var district by remember { mutableStateOf("जयपुर") }
-    var stateName by remember { mutableStateOf("राजस्थान") }
+    var district by remember { mutableStateOf("") }
+    var stateName by remember { mutableStateOf("") }
     var selectedBg by remember { mutableStateOf(BloodGroup.O_POS) }
-    var unitsText by remember { mutableStateOf("2") }
-    var urgencyNote by remember { mutableStateOf("आपातकालीन सर्जरी हेतु तुरंत रक्त की आवश्यकता है") }
-    var contactPhone by remember { mutableStateOf("+91 98290 ") }
+    var unitsText by remember { mutableStateOf("1") }
+    var urgencyNote by remember { mutableStateOf("") }
+    var contactPhone by remember { mutableStateOf("") }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(

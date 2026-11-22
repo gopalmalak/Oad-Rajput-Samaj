@@ -23,7 +23,8 @@ data class SocialStory(
     val isOwnStory: Boolean = false,
     val isViewed: Boolean = false,
     val visualThemeId: Int = 0,
-    val useMaaJasmaPhoto: Boolean = false
+    val useMaaJasmaPhoto: Boolean = false,
+    val mediaUrl: String = ""
 )
 
 data class SocialPost(
@@ -40,10 +41,11 @@ data class SocialPost(
     val captionHindi: String,
     val likesCount: Int,
     val isLiked: Boolean = false,
-    val sharesCount: Int = 18,
-    val viewsCount: Int = 420,
+    val sharesCount: Int = 0,
+    val viewsCount: Int = 0,
     val visualThemeId: Int = 0,
     val useMaaJasmaPhoto: Boolean = false,
+    val mediaUrl: String = "",
     val comments: List<SocialComment> = emptyList()
 )
 
@@ -57,12 +59,13 @@ data class SocialReel(
     val captionHindi: String,
     val audioTrackName: String,
     val viewsCount: Int,
-    val viewsLabel: String, // e.g., "1.2K व्यूज"
+    val viewsLabel: String, // e.g., "0 व्यूज"
     val likesCount: Int,
     val isLiked: Boolean = false,
-    val sharesCount: Int = 64,
+    val sharesCount: Int = 0,
     val visualThemeId: Int = 0,
     val useMaaJasmaPhoto: Boolean = false,
+    val mediaUrl: String = "",
     val comments: List<SocialComment> = emptyList()
 )
 

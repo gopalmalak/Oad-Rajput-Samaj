@@ -460,9 +460,21 @@ class FirebaseSamajRepository(context: Context) {
                 emit(emptyList())
             }
 
+    fun observeAllUsersForAdmin(): Flow<List<SamajMember>> =
+        db.collection("users")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.map { it.toSamajMember(fallbackUid = it.id) }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "users")
+                emit(emptyList())
+            }
+
     private fun DocumentSnapshot.toSamajMember(fallbackUid: String): SamajMember {
-        val phoneVal = str("publicPhoneIfAllowed").ifBlank { str("phone") }
-        val masked = if (phoneVal.length >= 4) "+91 ••••• ••${phoneVal.takeLast(3)}" else "सुरक्षित (Private)"
+        val phoneVal = str("phone").ifBlank { str("publicPhoneIfAllowed") }.trim()
+        val masked = if (phoneVal.length >= 4) "+91 ••••• ••${phoneVal.takeLast(3)}" else ""
         return SamajMember(
             uid = str("uid").ifBlank { str("ownerUid").ifBlank { fallbackUid } },
             fullName = str("fullName", "सदस्य"),
@@ -482,7 +494,7 @@ class FirebaseSamajRepository(context: Context) {
             maskedPhoneHint = masked,
             publicPhoneIfAllowed = phoneVal,
             referralCode = str("referralCode", "OAD-${fallbackUid.take(6).uppercase()}"),
-            isVerifiedMember = boolVal("isVerifiedMember", true),
+            isVerifiedMember = boolVal("isVerifiedMember", false),
             avatarStyleId = intVal("avatarStyleId", 0),
             photoStatusLabel = str("photoUrl").takeIf { it.isNotBlank() }
         )
@@ -517,6 +529,7 @@ class FirebaseSamajRepository(context: Context) {
                         viewsCount = doc.intVal("viewsCount", 0),
                         visualThemeId = doc.intVal("visualThemeId", 0),
                         useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
+                        mediaUrl = doc.str("mediaUrl"),
                         comments = doc.parseComments()
                     )
                 }.sortedByDescending { it.id }
@@ -529,6 +542,7 @@ class FirebaseSamajRepository(context: Context) {
 
     suspend fun createPost(uid: String, post: SocialPost, mediaUrl: String = ""): Result<Unit> = try {
         val docId = post.id.ifBlank { "post_${System.currentTimeMillis()}" }
+        val resolvedMediaUrl = mediaUrl.ifBlank { post.mediaUrl }
         val data = mapOf(
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
@@ -540,7 +554,7 @@ class FirebaseSamajRepository(context: Context) {
             "bannerTitleHindi" to post.bannerTitleHindi,
             "bannerSubtitleHindi" to post.bannerSubtitleHindi,
             "captionHindi" to post.captionHindi.ifBlank { post.bannerTitleHindi.ifBlank { "समाज अपडेट" } },
-            "mediaUrl" to mediaUrl,
+            "mediaUrl" to resolvedMediaUrl,
             "likesCount" to 0,
             "sharesCount" to 0,
             "viewsCount" to 1,
@@ -557,6 +571,31 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "posts")
+        Result.failure(e)
+    }
+
+    suspend fun updatePost(
+        postId: String,
+        titleHindi: String,
+        subtitleHindi: String,
+        captionHindi: String,
+        categoryTag: String? = null
+    ): Result<Unit> = try {
+        val updates = mutableMapOf<String, Any>(
+            "bannerTitleHindi" to titleHindi.trim(),
+            "bannerSubtitleHindi" to subtitleHindi.trim(),
+            "captionHindi" to captionHindi.trim(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (!categoryTag.isNullOrBlank()) {
+            updates["categoryTag"] = categoryTag.trim()
+        }
+        db.collection("posts").document(postId).update(updates).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "posts/$postId")
         Result.failure(e)
     }
 
@@ -635,6 +674,7 @@ class FirebaseSamajRepository(context: Context) {
                         sharesCount = doc.intVal("sharesCount", 0),
                         visualThemeId = doc.intVal("visualThemeId", 0),
                         useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
+                        mediaUrl = doc.str("mediaUrl"),
                         comments = doc.parseComments()
                     )
                 }.sortedByDescending { it.id }
@@ -647,6 +687,7 @@ class FirebaseSamajRepository(context: Context) {
 
     suspend fun createReel(uid: String, reel: SocialReel, mediaUrl: String = ""): Result<Unit> = try {
         val docId = reel.id.ifBlank { "reel_${System.currentTimeMillis()}" }
+        val resolvedMediaUrl = mediaUrl.ifBlank { reel.mediaUrl }
         val data = mapOf(
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
@@ -656,7 +697,7 @@ class FirebaseSamajRepository(context: Context) {
             "reelTitleHindi" to reel.reelTitleHindi.ifBlank { "समाज रील" },
             "captionHindi" to reel.captionHindi,
             "audioTrackName" to reel.audioTrackName,
-            "mediaUrl" to mediaUrl,
+            "mediaUrl" to resolvedMediaUrl,
             "likesCount" to 0,
             "viewsCount" to 1,
             "sharesCount" to 0,
@@ -673,6 +714,28 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "reels")
+        Result.failure(e)
+    }
+
+    suspend fun updateReel(
+        reelId: String,
+        titleHindi: String,
+        captionHindi: String,
+        audioTrackName: String
+    ): Result<Unit> = try {
+        db.collection("reels").document(reelId).update(
+            mapOf(
+                "reelTitleHindi" to titleHindi.trim(),
+                "captionHindi" to captionHindi.trim(),
+                "audioTrackName" to audioTrackName.trim(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "reels/$reelId")
         Result.failure(e)
     }
 
@@ -748,7 +811,8 @@ class FirebaseSamajRepository(context: Context) {
                         isOwnStory = doc.str("ownerUid") == currentUid,
                         isViewed = false,
                         visualThemeId = doc.intVal("visualThemeId", 0),
-                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false)
+                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
+                        mediaUrl = doc.str("mediaUrl")
                     )
                 }.sortedByDescending { it.id }
             }
@@ -760,6 +824,7 @@ class FirebaseSamajRepository(context: Context) {
 
     suspend fun createStory(uid: String, story: SocialStory, mediaUrl: String = ""): Result<Unit> = try {
         val docId = story.id.ifBlank { "story_${System.currentTimeMillis()}" }
+        val resolvedMediaUrl = mediaUrl.ifBlank { story.mediaUrl }
         val data = mapOf(
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
@@ -769,7 +834,7 @@ class FirebaseSamajRepository(context: Context) {
             "titleHindi" to story.titleHindi.ifBlank { "समाज स्टोरी" },
             "subtitleHindi" to story.subtitleHindi,
             "badgeText" to story.badgeText,
-            "mediaUrl" to mediaUrl,
+            "mediaUrl" to resolvedMediaUrl,
             "viewsCount" to 1,
             "visualThemeId" to story.visualThemeId,
             "useMaaJasmaPhoto" to story.useMaaJasmaPhoto,
@@ -1220,7 +1285,7 @@ class FirebaseSamajRepository(context: Context) {
                         id = doc.id,
                         donorName = doc.str("donorName"),
                         bloodGroup = BloodGroup.fromLabel(doc.str("bloodGroup", "O+")),
-                        age = doc.intVal("age", 25),
+                        age = doc.intVal("age", 0),
                         state = doc.str("state"),
                         district = doc.str("district"),
                         cityOrVillage = doc.str("cityOrVillage"),
@@ -1929,11 +1994,11 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 8, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.7", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 9, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.8", isForceUpdateActive = false)
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 8,
+                    currentClientVersionCode = 9,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.7"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.8"),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -1942,7 +2007,7 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 8, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.7", isForceUpdateActive = false))
+                emit(AppVersionControlConfig(currentClientVersionCode = 9, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.8", isForceUpdateActive = false))
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {

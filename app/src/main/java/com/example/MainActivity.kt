@@ -1,13 +1,19 @@
 package com.example
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,6 +45,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TempleHindu
@@ -188,7 +195,7 @@ fun OadRajputSamajAppRoot(
         mutableStateOf("🚩 कुलदेवी महाआरती व दर्शन")
     }
     var liveStreamUseMaaJasmaBg by remember { mutableStateOf(true) }
-    var liveViewerCount by remember { mutableIntStateOf(156) }
+    var liveViewerCount by remember { mutableIntStateOf(0) }
 
     // Ensure FirebaseApp is initialized before accessing Firebase.auth
     val isFirebaseReady = remember(context) {
@@ -294,6 +301,35 @@ fun OadRajputSamajAppRoot(
         return
     }
 
+    var hasRequestedRuntimePermissions by remember { mutableStateOf(false) }
+    val startupPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val locationGranted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (locationGranted) {
+            runCatching {
+                val lm = context.getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
+                val providers = listOf(
+                    android.location.LocationManager.GPS_PROVIDER,
+                    android.location.LocationManager.NETWORK_PROVIDER,
+                    android.location.LocationManager.PASSIVE_PROVIDER
+                )
+                for (provider in providers) {
+                    val loc = runCatching { lm?.getLastKnownLocation(provider) }.getOrNull()
+                    if (loc != null) {
+                        samajViewModel.updateLiveUserGpsLocation(
+                            latitude = loc.latitude,
+                            longitude = loc.longitude,
+                            landmarkHindi = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                        )
+                        break
+                    }
+                }
+            }
+        }
+    }
+
     key(signedInUser.uid) {
         LaunchedEffect(signedInUser.uid) {
             try {
@@ -305,6 +341,25 @@ fun OadRajputSamajAppRoot(
                 )
             } catch (t: Throwable) {
                 android.util.Log.w("MainActivity", "Live Firestore sync warning: ${t.message}")
+            }
+            if (!hasRequestedRuntimePermissions) {
+                hasRequestedRuntimePermissions = true
+                val missingPermissions = buildList {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    if (!hasLocation) {
+                        add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }
+                }
+                if (missingPermissions.isNotEmpty()) {
+                    runCatching { startupPermissionsLauncher.launch(missingPermissions.toTypedArray()) }
+                }
             }
         }
     }
@@ -355,6 +410,7 @@ fun OadRajputSamajAppRoot(
                 _RoyalTopAppBar(
                     currentTab = uiState.currentTab,
                     isAdminLoggedIn = uiState.isAdminLoggedIn,
+                    onRefreshData = { samajViewModel.forceRefreshAllData(context) },
                     onOpenAdminDashboard = { samajViewModel.setShowAdminDashboard(true) },
                     onOpenCreateContent = { showCreateContentSheet = true },
                     onSignOutClick = { samajViewModel.signOutUser() },
@@ -468,7 +524,18 @@ fun OadRajputSamajAppRoot(
                                 liveViewerCount = liveViewerCount,
                                 onOpenLiveStreamRoom = {
                                     isLiveStreamRoomOpen = true
-                                }
+                                },
+                                onEditPost = { postId, title, subtitle, caption ->
+                                    samajViewModel.editFeedPost(postId, title, subtitle, caption)
+                                },
+                                onDeletePost = samajViewModel::deleteFeedPost,
+                                onEditReel = { reel, title, caption, audioTrack ->
+                                    samajViewModel.editReel(reel.id, title, caption, audioTrack)
+                                },
+                                onDeleteReel = { reel ->
+                                    samajViewModel.deleteReel(reel.id)
+                                },
+                                onRefreshData = { samajViewModel.forceRefreshAllData(context) }
                             )
                         }
                     }
@@ -505,6 +572,14 @@ fun OadRajputSamajAppRoot(
                                 },
                                 onOpenStoriesOption = {
                                     showDedicatedStoriesInReelsTab = true
+                                },
+                                currentUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
+                                isAdmin = uiState.isAdminLoggedIn,
+                                onEditReel = { reel, title, caption, audioTrack ->
+                                    samajViewModel.editReel(reel.id, title, caption, audioTrack)
+                                },
+                                onDeleteReel = { reel ->
+                                    samajViewModel.deleteReel(reel.id)
                                 }
                             )
                         }
@@ -578,7 +653,8 @@ fun OadRajputSamajAppRoot(
                             },
                             onBlockMember = { member ->
                                 samajViewModel.blockUserAndHideContent(member.uid, member.fullName)
-                            }
+                            },
+                            onRefreshData = { samajViewModel.forceRefreshAllData(context) }
                         )
                     }
 
@@ -638,7 +714,7 @@ fun OadRajputSamajAppRoot(
             releaseNotesHindi = uiState.versionControlConfig.releaseNotesHindi,
             playStoreUrl = uiState.versionControlConfig.playStoreUrl,
             onSimulateUpdateToLatest = {
-                samajViewModel.setSimulatedClientVersionCode(102)
+                samajViewModel.setSimulatedClientVersionCode(9)
             }
         )
     }
@@ -779,6 +855,7 @@ fun OadRajputSamajAppRoot(
 private fun _RoyalTopAppBar(
     currentTab: MainTab,
     isAdminLoggedIn: Boolean,
+    onRefreshData: () -> Unit,
     onOpenAdminDashboard: () -> Unit,
     onOpenCreateContent: () -> Unit,
     onSignOutClick: () -> Unit,
@@ -842,6 +919,22 @@ private fun _RoyalTopAppBar(
                             color = BrightGold
                         )
                     }
+                }
+
+                // Live Data Refresh Button
+                IconButton(
+                    onClick = onRefreshData,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                        .testTag("top_refresh_data_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "लाइव डेटा रिफ्रेश करें",
+                        tint = BrightGold,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
 
                 // Compact "+" icon in the top header bar (especially useful in Reels tab where bottom FAB is removed)

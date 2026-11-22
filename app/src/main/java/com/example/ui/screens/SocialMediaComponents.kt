@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.SocialComment
 import com.example.model.SocialPost
@@ -1165,8 +1166,14 @@ fun SocialTimelinePostCard(
     onSharePost: () -> Unit,
     onOpenReelsPlayer: () -> Unit,
     onReportPost: (reason: String) -> Unit = {},
-    onBlockPostAuthor: () -> Unit = {}
+    onBlockPostAuthor: () -> Unit = {},
+    canEditDelete: Boolean = false,
+    onEditPost: ((title: String, subtitle: String, caption: String) -> Unit)? = null,
+    onDeletePost: (() -> Unit)? = null,
+    authorPhotoUrl: String? = null
 ) {
+    var showEditPostDialog by remember { mutableStateOf(false) }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1188,7 +1195,8 @@ fun SocialTimelinePostCard(
                 RoyalMemberAvatar(
                     initials = post.authorName.firstOrNull()?.toString() ?: "ओ",
                     size = 46.dp,
-                    avatarStyleId = post.avatarStyleId
+                    avatarStyleId = post.avatarStyleId,
+                    photoUrl = authorPhotoUrl
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -1237,7 +1245,10 @@ fun SocialTimelinePostCard(
                     onReportSubmitted = onReportPost,
                     onBlockUserConfirmed = onBlockPostAuthor,
                     iconTint = RoyalMaroon,
-                    testTagPrefix = "post_ugc_menu_${post.id}"
+                    testTagPrefix = "post_ugc_menu_${post.id}",
+                    canEditDelete = canEditDelete,
+                    onEditClick = if (onEditPost != null) ({ showEditPostDialog = true }) else null,
+                    onDeleteClick = onDeletePost
                 )
             }
 
@@ -1308,7 +1319,45 @@ fun SocialTimelinePostCard(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    if (post.useMaaJasmaPhoto) {
+                    val hasRealPostMedia = post.mediaUrl.trim().let {
+                        it.startsWith("http://", ignoreCase = true) ||
+                            it.startsWith("https://", ignoreCase = true) ||
+                            it.startsWith("content://", ignoreCase = true) ||
+                            it.startsWith("file://", ignoreCase = true)
+                    }
+
+                    if (hasRealPostMedia) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AsyncImage(
+                                model = post.mediaUrl,
+                                contentDescription = post.bannerTitleHindi,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(250.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(1.2.dp, BrightGold.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            )
+                            if (post.bannerTitleHindi.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = post.bannerTitleHindi,
+                                    color = BrightGold,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 16.sp
+                                )
+                            }
+                            if (post.bannerSubtitleHindi.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = post.bannerSubtitleHindi,
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp
+                                )
+                            }
+                        }
+                    } else if (post.useMaaJasmaPhoto) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -1346,13 +1395,6 @@ fun SocialTimelinePostCard(
                                 modifier = Modifier.padding(16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = BrightGold,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = post.bannerTitleHindi,
                                     color = BrightGold,
@@ -1526,6 +1568,80 @@ fun SocialTimelinePostCard(
             }
         }
     }
+
+    if (showEditPostDialog && onEditPost != null) {
+        var editedTitle by remember(post.id) { mutableStateOf(post.bannerTitleHindi) }
+        var editedSubtitle by remember(post.id) { mutableStateOf(post.bannerSubtitleHindi) }
+        var editedCaption by remember(post.id) { mutableStateOf(post.captionHindi) }
+
+        Dialog(onDismissRequest = { showEditPostDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = CardPureWhite,
+                border = BorderStroke(1.5.dp, HeritageGold),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "✏️ पोस्ट संपादित करें (Edit Post)",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        color = RoyalMaroon
+                    )
+                    OutlinedTextField(
+                        value = editedTitle,
+                        onValueChange = { editedTitle = it },
+                        label = { Text("शीर्षक (Title)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    OutlinedTextField(
+                        value = editedSubtitle,
+                        onValueChange = { editedSubtitle = it },
+                        label = { Text("उप-शीर्षक (Subtitle)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    OutlinedTextField(
+                        value = editedCaption,
+                        onValueChange = { editedCaption = it },
+                        label = { Text("कैप्शन / विवरण (Caption)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 4,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showEditPostDialog = false },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("रद्द करें", color = RoyalMaroon)
+                        }
+                        Button(
+                            onClick = {
+                                showEditPostDialog = false
+                                onEditPost(editedTitle, editedSubtitle, editedCaption)
+                            },
+                            modifier = Modifier.weight(1.2f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                        ) {
+                            Text("सहेजें (Save)", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -1543,7 +1659,11 @@ fun VerticalReelsPlayerSection(
     modifier: Modifier = Modifier,
     onReportReel: (SocialReel, String) -> Unit = { _, _ -> },
     onBlockReelAuthor: (SocialReel) -> Unit = {},
-    onOpenStoriesOption: (() -> Unit)? = null
+    onOpenStoriesOption: (() -> Unit)? = null,
+    currentUserUid: String = "",
+    isAdmin: Boolean = false,
+    onEditReel: ((reel: SocialReel, title: String, caption: String, audioTrack: String) -> Unit)? = null,
+    onDeleteReel: ((SocialReel) -> Unit)? = null
 ) {
     var locallyBlockedAuthorIds by remember { mutableStateOf(setOf<String>()) }
     val visibleReels = remember(reels, locallyBlockedAuthorIds) {
@@ -1558,8 +1678,8 @@ fun VerticalReelsPlayerSection(
             contentAlignment = Alignment.Center
         ) {
             com.example.ui.components.SamajEmptyStateCard(
-                titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
-                subtitleHindi = "समाज रील्स में पहला वीडियो साझा करने के लिए ऊपर '+' बटन दबाएं।"
+                titleHindi = "कोई रिकॉर्ड उपलब्ध नहीं है",
+                subtitleHindi = "समाज रील्स में पहला वीडियो/फोटो साझा करने के लिए ऊपर '+' बटन दबाएं।"
             )
         }
         return
@@ -1579,6 +1699,7 @@ fun VerticalReelsPlayerSection(
                 .testTag("vertical_reels_pager")
         ) { pageIndex ->
             val reel = visibleReels[pageIndex]
+            val canManageReel = isAdmin || (currentUserUid.isNotBlank() && reel.authorId == currentUserUid)
             _SingleReelFullScreenPage(
                 reel = reel,
                 pageIndex = pageIndex,
@@ -1593,7 +1714,12 @@ fun VerticalReelsPlayerSection(
                     locallyBlockedAuthorIds = locallyBlockedAuthorIds + reel.authorId
                     onBlockReelAuthor(reel)
                 },
-                onOpenStoriesOption = onOpenStoriesOption
+                onOpenStoriesOption = onOpenStoriesOption,
+                canEditDelete = canManageReel,
+                onEditReel = if (onEditReel != null) { title, caption, audio ->
+                    onEditReel(reel, title, caption, audio)
+                } else null,
+                onDeleteReel = if (onDeleteReel != null) ({ onDeleteReel(reel) }) else null
             )
         }
     }
@@ -1611,8 +1737,20 @@ private fun _SingleReelFullScreenPage(
     onShareReel: () -> Unit,
     onReportReel: (String) -> Unit = {},
     onBlockReelAuthor: () -> Unit = {},
-    onOpenStoriesOption: (() -> Unit)? = null
+    onOpenStoriesOption: (() -> Unit)? = null,
+    canEditDelete: Boolean = false,
+    onEditReel: ((title: String, caption: String, audioTrack: String) -> Unit)? = null,
+    onDeleteReel: (() -> Unit)? = null
 ) {
+    var showEditReelDialog by remember { mutableStateOf(false) }
+
+    val hasRealReelMedia = reel.mediaUrl.trim().let {
+        it.startsWith("http://", ignoreCase = true) ||
+            it.startsWith("https://", ignoreCase = true) ||
+            it.startsWith("content://", ignoreCase = true) ||
+            it.startsWith("file://", ignoreCase = true)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1627,6 +1765,28 @@ private fun _SingleReelFullScreenPage(
                 )
             )
     ) {
+        if (hasRealReelMedia) {
+            AsyncImage(
+                model = reel.mediaUrl,
+                contentDescription = reel.reelTitleHindi,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+            )
+        }
+
         // TOP REELS HEADER BADGE + DEDICATED "⭕ समाज स्टोरीज़" OPTION NEXT TO REELS + UGC MENU
         Row(
             modifier = Modifier
@@ -1697,62 +1857,125 @@ private fun _SingleReelFullScreenPage(
                     onBlockUserConfirmed = onBlockReelAuthor,
                     iconTint = BrightGold,
                     containerColor = Color.Black.copy(alpha = 0.5f),
-                    testTagPrefix = "reel_ugc_menu_${reel.id}"
+                    testTagPrefix = "reel_ugc_menu_${reel.id}",
+                    canEditDelete = canEditDelete,
+                    onEditClick = if (onEditReel != null) ({ showEditReelDialog = true }) else null,
+                    onDeleteClick = onDeleteReel
                 )
             }
         }
 
-        // CENTER VISUAL REEL ARTWORK STAGE
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.Center)
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 86.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (reel.useMaaJasmaPhoto) {
-                MaaJasmaDivinePortraitFrame(
-                    frameWidth = 185.dp,
-                    frameHeight = 236.dp,
-                    showCaptionBanner = true
-                )
-            } else {
+        // CENTER VISUAL REEL ARTWORK STAGE (only when no real uploaded mediaUrl)
+        if (!hasRealReelMedia) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 86.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (reel.useMaaJasmaPhoto) {
+                    MaaJasmaDivinePortraitFrame(
+                        frameWidth = 185.dp,
+                        frameHeight = 236.dp,
+                        showCaptionBanner = true
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
                 Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.08f),
-                    border = BorderStroke(2.5.dp, BrightGold),
-                    modifier = Modifier.size(138.dp)
+                    color = Color.Black.copy(alpha = 0.42f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.2.dp, HeritageGold.copy(alpha = 0.7f))
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.WbSunny,
-                            contentDescription = null,
-                            tint = BrightGold,
-                            modifier = Modifier.size(72.dp)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = reel.reelTitleHindi,
+                            color = BrightGold,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(16.dp))
+        if (showEditReelDialog && onEditReel != null) {
+            var editedTitle by remember(reel.id) { mutableStateOf(reel.reelTitleHindi) }
+            var editedCaption by remember(reel.id) { mutableStateOf(reel.captionHindi) }
+            var editedAudio by remember(reel.id) { mutableStateOf(reel.audioTrackName) }
 
-            Surface(
-                color = Color.Black.copy(alpha = 0.42f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.2.dp, HeritageGold.copy(alpha = 0.7f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            Dialog(onDismissRequest = { showEditReelDialog = false }) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = CardPureWhite,
+                    border = BorderStroke(1.5.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = reel.reelTitleHindi,
-                        color = BrightGold,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 17.sp,
-                        textAlign = TextAlign.Center
-                    )
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "✏️ रील संपादित करें (Edit Reel)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            color = RoyalMaroon
+                        )
+                        OutlinedTextField(
+                            value = editedTitle,
+                            onValueChange = { editedTitle = it },
+                            label = { Text("रील शीर्षक (Title)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        OutlinedTextField(
+                            value = editedCaption,
+                            onValueChange = { editedCaption = it },
+                            label = { Text("कैप्शन (Caption)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 4,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        OutlinedTextField(
+                            value = editedAudio,
+                            onValueChange = { editedAudio = it },
+                            label = { Text("ऑडियो ट्रैक (Audio Track)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showEditReelDialog = false },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("रद्द करें", color = RoyalMaroon)
+                            }
+                            Button(
+                                onClick = {
+                                    showEditReelDialog = false
+                                    onEditReel(editedTitle, editedCaption, editedAudio)
+                                },
+                                modifier = Modifier.weight(1.2f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                            ) {
+                                Text("सहेजें (Save)", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }

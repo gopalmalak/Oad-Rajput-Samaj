@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.R
 import kotlinx.coroutines.delay
 import com.example.model.SamajMember
@@ -137,14 +138,16 @@ fun CreateContentBottomSheet(
         caption: String,
         categoryTag: String,
         visualThemeId: Int,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String?
     ) -> Unit,
     onPublishReel: (
         title: String,
         caption: String,
         audioTrack: String,
         visualThemeId: Int,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String?
     ) -> Unit,
     onPublishStory: (
         title: String,
@@ -277,8 +280,8 @@ fun CreateContentBottomSheet(
                 0 -> {
                     _CreateFeedPostForm(
                         currentUser = currentUser,
-                        onSubmit = { title, subtitle, caption, category, visualTheme, useMaaJasma ->
-                            onPublishFeedPost(title, subtitle, caption, category, visualTheme, useMaaJasma)
+                        onSubmit = { title, subtitle, caption, category, visualTheme, useMaaJasma, mediaUri ->
+                            onPublishFeedPost(title, subtitle, caption, category, visualTheme, useMaaJasma, mediaUri)
                             onDismiss()
                         },
                         onCancel = onDismiss
@@ -287,8 +290,8 @@ fun CreateContentBottomSheet(
                 1 -> {
                     _CreateReelForm(
                         currentUser = currentUser,
-                        onSubmit = { title, caption, audio, visualTheme, useMaaJasma ->
-                            onPublishReel(title, caption, audio, visualTheme, useMaaJasma)
+                        onSubmit = { title, caption, audio, visualTheme, useMaaJasma, mediaUri ->
+                            onPublishReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri)
                             onDismiss()
                         },
                         onCancel = onDismiss
@@ -332,7 +335,8 @@ private fun _CreateFeedPostForm(
         caption: String,
         categoryTag: String,
         visualThemeId: Int,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String?
     ) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -340,14 +344,15 @@ private fun _CreateFeedPostForm(
     var caption by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("समाज समाचार एवं एकता") }
     var visualThemeId by remember { mutableIntStateOf(0) }
-    var useMaaJasmaPhoto by remember { mutableStateOf(true) }
-    var customGalleryPhotoPicked by remember { mutableStateOf(false) }
+    var useMaaJasmaPhoto by remember { mutableStateOf(false) }
+    var selectedMediaUri by remember { mutableStateOf<String?>(null) }
+    val customGalleryPhotoPicked = !selectedMediaUri.isNullOrBlank()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            customGalleryPhotoPicked = true
+            selectedMediaUri = uri.toString()
             useMaaJasmaPhoto = false
             visualThemeId = 1
         }
@@ -377,8 +382,9 @@ private fun _CreateFeedPostForm(
                 RoyalMemberAvatar(
                     initials = currentUser.avatarInitials,
                     size = 44.dp,
-                    isVerified = true,
-                    avatarStyleId = currentUser.avatarStyleId
+                    isVerified = currentUser.isVerifiedMember,
+                    avatarStyleId = currentUser.avatarStyleId,
+                    photoUrl = currentUser.photoStatusLabel
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -500,7 +506,7 @@ private fun _CreateFeedPostForm(
                         .clickable {
                             useMaaJasmaPhoto = true
                             visualThemeId = 0
-                            customGalleryPhotoPicked = false
+                            selectedMediaUri = null
                         }
                         .testTag("choose_maa_jasma_photo"),
                     shape = RoundedCornerShape(12.dp),
@@ -539,7 +545,7 @@ private fun _CreateFeedPostForm(
                         .clickable {
                             useMaaJasmaPhoto = false
                             visualThemeId = 1
-                            customGalleryPhotoPicked = false
+                            selectedMediaUri = null
                         }
                         .testTag("choose_suryavansh_theme"),
                     shape = RoundedCornerShape(12.dp),
@@ -605,12 +611,23 @@ private fun _CreateFeedPostForm(
                                 .background(if (customGalleryPhotoPicked) PrivacyGreen.copy(alpha = 0.15f) else SoftGoldCream),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (customGalleryPhotoPicked) Icons.Default.CheckCircle else Icons.Default.AddAPhoto,
-                                contentDescription = null,
-                                tint = if (customGalleryPhotoPicked) PrivacyGreen else SaffronPrimary,
-                                modifier = Modifier.size(26.dp)
-                            )
+                            if (selectedMediaUri != null) {
+                                AsyncImage(
+                                    model = selectedMediaUri,
+                                    contentDescription = "चुनी गई पोस्ट फोटो",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.AddAPhoto,
+                                    contentDescription = null,
+                                    tint = SaffronPrimary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
@@ -619,6 +636,40 @@ private fun _CreateFeedPostForm(
                             fontSize = 11.5.sp,
                             color = if (customGalleryPhotoPicked) PrivacyGreen else RoyalMaroon,
                             textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            if (selectedMediaUri != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(170.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.5.dp, PrivacyGreen, RoundedCornerShape(14.dp))
+                ) {
+                    AsyncImage(
+                        model = selectedMediaUri,
+                        contentDescription = "पोस्ट फोटो पूर्वावलोकन",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .clickable { selectedMediaUri = null }
+                    ) {
+                        Text(
+                            text = "✕ हटाएं",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -653,9 +704,9 @@ private fun _CreateFeedPostForm(
             Button(
                 onClick = {
                     val cleanTitle = title.trim().ifBlank { "ओड राजपूत समाज संदेश" }
-                    val cleanSub = "${currentUser.district} से समाज बंधुओं के लिए साझा किया गया"
+                    val cleanSub = "${currentUser.district.ifBlank { "समाज" }} से साझा किया गया"
                     val cleanCaption = caption.trim().ifBlank { "॥ जय सती शिरोमणि माता जसमा ओडन ॥ समाज एकता एवं प्रगति की मंगलकामना।" }
-                    onSubmit(cleanTitle, cleanSub, cleanCaption, selectedCategory, visualThemeId, useMaaJasmaPhoto)
+                    onSubmit(cleanTitle, cleanSub, cleanCaption, selectedCategory, visualThemeId, useMaaJasmaPhoto, selectedMediaUri)
                 },
                 enabled = acceptedGuidelines,
                 modifier = Modifier
@@ -684,7 +735,8 @@ private fun _CreateReelForm(
         caption: String,
         audioTrack: String,
         visualThemeId: Int,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String?
     ) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -693,7 +745,17 @@ private fun _CreateReelForm(
     var selectedAudioTrack by remember { mutableStateOf("🎵 माता जसमा भजन एवं राजपूती गौरव धुन • मूल ऑडियो") }
     var simulatedDuration by remember { mutableStateOf("30 सेकंड") }
     var visualThemeId by remember { mutableIntStateOf(0) }
-    var useMaaJasmaPhoto by remember { mutableStateOf(true) }
+    var useMaaJasmaPhoto by remember { mutableStateOf(false) }
+    var selectedReelMediaUri by remember { mutableStateOf<String?>(null) }
+
+    val reelMediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedReelMediaUri = uri.toString()
+            useMaaJasmaPhoto = false
+        }
+    }
 
     val audioOptions = listOf(
         "🎵 माता जसमा भजन एवं राजपूती गौरव धुन • मूल ऑडियो",
@@ -873,6 +935,85 @@ private fun _CreateReelForm(
             testTag = "community_guidelines_reel_checkbox"
         )
 
+        // Reel Gallery Media Picker (Zero-permission Photo Picker)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    reelMediaPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                }
+                .testTag("choose_reel_gallery_media"),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (selectedReelMediaUri != null) SoftGoldCream else CardPureWhite
+            ),
+            border = BorderStroke(
+                width = if (selectedReelMediaUri != null) 1.8.dp else 1.2.dp,
+                color = if (selectedReelMediaUri != null) PrivacyGreen else HeritageGold
+            )
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (selectedReelMediaUri != null) Icons.Default.CheckCircle else Icons.Default.PhotoLibrary,
+                        contentDescription = null,
+                        tint = if (selectedReelMediaUri != null) PrivacyGreen else SaffronPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (selectedReelMediaUri != null) "रील मीडिया चुना गया ✓ (बदलने हेतु टैप करें)" else "गैलरी से रील फोटो / वीडियो चुनें",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = if (selectedReelMediaUri != null) PrivacyGreen else RoyalMaroon
+                        )
+                        Text(
+                            text = "चुना गया मीडिया Firebase Storage में अपलोड होकर रील्स फ़ीड में लाइव दिखेगा",
+                            fontSize = 11.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+                if (selectedReelMediaUri != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    ) {
+                        AsyncImage(
+                            model = selectedReelMediaUri,
+                            contentDescription = "रील मीडिया पूर्वावलोकन",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .clickable { selectedReelMediaUri = null }
+                        ) {
+                            Text(
+                                text = "✕ हटाएं",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Action Buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -892,7 +1033,7 @@ private fun _CreateReelForm(
                 onClick = {
                     val cleanTitle = reelTitle.trim().ifBlank { "ओड राजपूत समाज गौरव रील" }
                     val cleanCaption = reelCaption.trim().ifBlank { "सती शिरोमणि माता जसमा ओडन एवं सूर्यवंशी क्षत्रिय गौरव। #MaaJasma #OadRajput" }
-                    onSubmit(cleanTitle, cleanCaption, selectedAudioTrack, visualThemeId, useMaaJasmaPhoto)
+                    onSubmit(cleanTitle, cleanCaption, selectedAudioTrack, visualThemeId, useMaaJasmaPhoto, selectedReelMediaUri)
                 },
                 enabled = acceptedGuidelines,
                 modifier = Modifier

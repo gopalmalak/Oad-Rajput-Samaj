@@ -552,8 +552,9 @@ fun RoyalSamajDigitalIdBadge(
                         RoyalMemberAvatar(
                             initials = member.avatarInitials,
                             size = 76.dp,
-                            isVerified = true,
-                            avatarStyleId = member.avatarStyleId
+                            isVerified = member.isVerifiedMember,
+                            avatarStyleId = member.avatarStyleId,
+                            photoUrl = member.photoStatusLabel
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -611,7 +612,11 @@ fun RoyalSamajDigitalIdBadge(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             _IdFieldLine("सदस्यता क्र.:", meta.membershipIdNumber)
-                            _IdFieldLine("आयु / शिक्षा:", "${member.age} वर्ष • ${member.education}")
+                            val ageEducationLabel = buildList {
+                                if (member.age > 0) add("${member.age} वर्ष")
+                                if (member.education.isNotBlank()) add(member.education)
+                            }.joinToString(" • ").ifBlank { "-" }
+                            _IdFieldLine("आयु / शिक्षा:", ageEducationLabel)
                             _IdFieldLine("ग्राम / वार्ड:", "${member.villageOrWard} (${member.tehsilOrCity})")
                             _IdFieldLine("जिला व राज्य:", "${member.district}, ${member.state}")
                             _IdFieldLine("कार्यस्थल:", member.workLocation)

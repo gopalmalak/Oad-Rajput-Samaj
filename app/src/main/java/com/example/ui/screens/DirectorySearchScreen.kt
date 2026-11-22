@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
@@ -104,7 +105,8 @@ fun DirectorySearchScreen(
     onStartSecretChat: (SamajMember) -> Unit,
     onInspectMemberBio: (SamajMember?) -> Unit,
     onReportMember: (SamajMember, String) -> Unit = { _, _ -> },
-    onBlockMember: (SamajMember) -> Unit = {}
+    onBlockMember: (SamajMember) -> Unit = {},
+    onRefreshData: () -> Unit = {}
 ) {
     var locallyBlockedIds by remember { mutableStateOf(setOf<String>()) }
     val members = uiState.filteredMembers.filterNot { it.uid in locallyBlockedIds }
@@ -157,11 +159,29 @@ fun DirectorySearchScreen(
                         )
                     )
 
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(
+                        onClick = onRefreshData,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SoftGoldCream)
+                            .border(1.dp, HeritageGold, RoundedCornerShape(10.dp))
+                            .testTag("directory_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "डायरेक्टरी रिफ्रेश करें",
+                            tint = RoyalMaroon
+                        )
+                    }
+
                     if (uiState.filterAreaType != null || uiState.filterState != null || uiState.searchQuery.isNotEmpty()) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         IconButton(
                             onClick = onClearAllFilters,
                             modifier = Modifier
+                                .size(48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(SoftGoldCream)
                                 .border(1.dp, HeritageGold, RoundedCornerShape(10.dp))
@@ -358,7 +378,9 @@ fun DirectorySearchScreen(
                         RoyalMemberAvatar(
                             initials = m.avatarInitials,
                             size = 56.dp,
-                            avatarStyleId = m.avatarStyleId
+                            isVerified = m.isVerifiedMember,
+                            avatarStyleId = m.avatarStyleId,
+                            photoUrl = m.photoStatusLabel
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -369,8 +391,12 @@ fun DirectorySearchScreen(
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             )
+                            val modalSubtitle = buildList {
+                                if (m.gotraOrLineage.isNotBlank()) add(m.gotraOrLineage)
+                                if (m.age > 0) add("आयु ${m.age} वर्ष")
+                            }.joinToString(" • ").ifBlank { "समाज सदस्य" }
                             Text(
-                                text = "${m.gotraOrLineage} • आयु ${m.age} वर्ष",
+                                text = modalSubtitle,
                                 fontSize = 12.5.sp,
                                 color = DeepSaffron,
                                 fontWeight = FontWeight.SemiBold
@@ -717,7 +743,9 @@ private fun _DirectoryMemberCard(
                 RoyalMemberAvatar(
                     initials = member.avatarInitials,
                     size = 52.dp,
-                    avatarStyleId = member.avatarStyleId
+                    isVerified = member.isVerifiedMember,
+                    avatarStyleId = member.avatarStyleId,
+                    photoUrl = member.photoStatusLabel
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -824,7 +852,11 @@ private fun _DirectoryMemberCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "नंबर गोपनीय (${member.maskedPhoneHint})",
+                        text = if (member.maskedPhoneHint.isNotBlank()) {
+                            "नंबर गोपनीय (${member.maskedPhoneHint})"
+                        } else {
+                            "नंबर गोपनीय"
+                        },
                         fontSize = 11.5.sp,
                         color = PrivacyGreen,
                         fontWeight = FontWeight.SemiBold

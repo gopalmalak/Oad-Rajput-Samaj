@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -266,7 +267,8 @@ fun RoyalMemberAvatar(
     initials: String,
     size: Dp = 52.dp,
     isVerified: Boolean = true,
-    avatarStyleId: Int = 0
+    avatarStyleId: Int = 0,
+    photoUrl: String? = null
 ) {
     val bgColors = when (avatarStyleId) {
         1 -> listOf(Color(0xFFB71C1C), Color(0xFFFF6F00), Color(0xFFFFCA28)) // Kesariya Royal Safa
@@ -274,6 +276,13 @@ fun RoyalMemberAvatar(
         3 -> listOf(Color(0xFF1B5E20), Color(0xFF2E7D32), Color(0xFFFFD54F)) // Emerald Rajputana Crest
         4 -> listOf(Color(0xFF4A148C), Color(0xFF8E24AA), Color(0xFFFFD54F)) // Custom Gallery Portrait
         else -> listOf(RoyalMaroon, DeepSaffron, KesariyaSaffron)
+    }
+
+    val validPhotoUrl = photoUrl?.trim()?.takeIf {
+        it.startsWith("http://", ignoreCase = true) ||
+            it.startsWith("https://", ignoreCase = true) ||
+            it.startsWith("content://", ignoreCase = true) ||
+            it.startsWith("file://", ignoreCase = true)
     }
 
     Box(contentAlignment = Alignment.BottomEnd) {
@@ -285,7 +294,16 @@ fun RoyalMemberAvatar(
                 .border(2.2.dp, HeritageGold, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (avatarStyleId in 1..4) {
+            if (validPhotoUrl != null) {
+                AsyncImage(
+                    model = validPhotoUrl,
+                    contentDescription = "सदस्य प्रोफ़ाइल फोटो",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                )
+            } else if (avatarStyleId in 1..4) {
                 // Draw a stylized royal portrait silhouette + turban/crest inside the avatar
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = this.size.width

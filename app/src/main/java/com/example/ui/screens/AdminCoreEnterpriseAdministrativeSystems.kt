@@ -3,6 +3,10 @@ package com.example.ui.screens
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1883,36 +1887,54 @@ private fun _AdminAppOpenPopupBannerManagerCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Presets Quick-Selector
-            Text(
-                text = "त्वरित छवि चयन (Preset Announcement Images):",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = RoyalMaroon
-            )
-            Spacer(modifier = Modifier.height(6.dp))
+            // Gallery Photo Picker + Preview
+            val popupGalleryLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia()
+            ) { uri ->
+                if (uri != null) {
+                    imageUrlInput = uri.toString()
+                }
+            }
 
-            Row(
+            Button(
+                onClick = {
+                    popupGalleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .height(44.dp)
             ) {
-                AdminEnterpriseSampleRepository.popupBannerPresetImages.forEach { (label, presetUrl) ->
-                    val isSelected = imageUrlInput == presetUrl
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { imageUrlInput = presetUrl },
-                        label = { Text(label, fontSize = 11.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = RoyalMaroon,
-                            selectedLabelColor = BrightGold,
-                            containerColor = WarmSandSurface,
-                            labelColor = TextDarkBrown
-                        ),
-                        border = BorderStroke(1.dp, if (isSelected) BrightGold else HeritageGold.copy(alpha = 0.5f))
+                Icon(imageVector = Icons.Default.Image, contentDescription = null, tint = BrightGold, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (imageUrlInput.isNotBlank()) "गैलरी से बैनर फोटो बदलें (Change Image)" else "गैलरी से बैनर फोटो चुनें (Upload Banner)",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+
+            if (imageUrlInput.isNotBlank() && (
+                    imageUrlInput.startsWith("http", ignoreCase = true) ||
+                        imageUrlInput.startsWith("content://", ignoreCase = true) ||
+                        imageUrlInput.startsWith("file://", ignoreCase = true)
                     )
-                }
+            ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                AsyncImage(
+                    model = imageUrlInput,
+                    contentDescription = "पॉपअप बैनर पूर्वावलोकन",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(155.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.2.dp, HeritageGold, RoundedCornerShape(12.dp))
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -2405,7 +2427,7 @@ private fun _AdminMultiLevelDelegationCard(
                     value = inchargePhone,
                     onValueChange = { inchargePhone = it.filter { c -> c.isDigit() }.take(10) },
                     label = { Text("मोबाइल नंबर (10 अंक)", fontSize = 11.sp) },
-                    placeholder = { Text("9829012345") },
+                    placeholder = { Text("10 अंकों का मोबाइल नंबर") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier
                         .weight(1f)
@@ -2415,8 +2437,15 @@ private fun _AdminMultiLevelDelegationCard(
                 )
             }
 
+            val delegationContext = LocalContext.current
             Button(
                 onClick = {
+                    val cleanName = inchargeName.trim()
+                    val cleanPhone = inchargePhone.trim()
+                    if (cleanName.isBlank() || cleanPhone.length < 10) {
+                        Toast.makeText(delegationContext, "कृपया प्रभारी का नाम व 10 अंकों का वास्तविक मोबाइल नंबर दर्ज करें।", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
                     val assignedDistrict = if (selectedRoleLevel == AdminRole.STATE_ADMIN) {
                         "समस्त जिले ($selectedState)"
                     } else {
@@ -2428,8 +2457,8 @@ private fun _AdminMultiLevelDelegationCard(
                         "जिला प्रभारी एवं समाज समन्वयक ($selectedDistrict)"
                     }
                     samajViewModel.adminAssignSubAdminCoordinator(
-                        leaderNameHindi = inchargeName.ifBlank { "ठाकुर समाज समन्वयक ($selectedDistrict)" },
-                        mobileNumber = inchargePhone.ifBlank { "9829011223" },
+                        leaderNameHindi = cleanName,
+                        mobileNumber = cleanPhone,
                         stateHindi = selectedState,
                         districtHindi = assignedDistrict,
                         roleTitleHindi = assignedTitle,

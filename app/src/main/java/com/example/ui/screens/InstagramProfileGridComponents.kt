@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.SamajMember
 import com.example.model.SocialPost
@@ -391,7 +392,18 @@ private fun _SquarePostGridItem(
         border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (post.useMaaJasmaPhoto) {
+            val hasRealMedia = post.mediaUrl.startsWith("http://") ||
+                post.mediaUrl.startsWith("https://") ||
+                post.mediaUrl.startsWith("content://") ||
+                post.mediaUrl.startsWith("file://")
+            if (hasRealMedia) {
+                AsyncImage(
+                    model = post.mediaUrl,
+                    contentDescription = post.bannerTitleHindi,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (post.useMaaJasmaPhoto) {
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                     contentDescription = post.bannerTitleHindi,
@@ -526,7 +538,18 @@ private fun _VerticalReelGridItem(
         border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (reel.useMaaJasmaPhoto) {
+            val hasRealReelMedia = reel.mediaUrl.startsWith("http://") ||
+                reel.mediaUrl.startsWith("https://") ||
+                reel.mediaUrl.startsWith("content://") ||
+                reel.mediaUrl.startsWith("file://")
+            if (hasRealReelMedia) {
+                AsyncImage(
+                    model = reel.mediaUrl,
+                    contentDescription = reel.reelTitleHindi,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (reel.useMaaJasmaPhoto) {
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                     contentDescription = reel.reelTitleHindi,
@@ -762,7 +785,20 @@ private fun _SinglePostDetailDialog(
                     border = BorderStroke(1.5.dp, HeritageGold),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (post.useMaaJasmaPhoto) {
+                    val hasRealPostPhoto = post.mediaUrl.startsWith("http://") ||
+                        post.mediaUrl.startsWith("https://") ||
+                        post.mediaUrl.startsWith("content://") ||
+                        post.mediaUrl.startsWith("file://")
+                    if (hasRealPostPhoto) {
+                        AsyncImage(
+                            model = post.mediaUrl,
+                            contentDescription = post.bannerTitleHindi,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                        )
+                    } else if (post.useMaaJasmaPhoto) {
                         Image(
                             painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                             contentDescription = post.bannerTitleHindi,
@@ -980,8 +1016,19 @@ private fun _SingleReelDetailDialog(
                 .height(580.dp)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Background Murti / Theme
-                if (reel.useMaaJasmaPhoto) {
+                // Background Media / Murti / Theme
+                val hasRealReelMedia = reel.mediaUrl.startsWith("http://") ||
+                    reel.mediaUrl.startsWith("https://") ||
+                    reel.mediaUrl.startsWith("content://") ||
+                    reel.mediaUrl.startsWith("file://")
+                if (hasRealReelMedia) {
+                    AsyncImage(
+                        model = reel.mediaUrl,
+                        contentDescription = reel.reelTitleHindi,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (reel.useMaaJasmaPhoto) {
                     Image(
                         painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                         contentDescription = reel.reelTitleHindi,

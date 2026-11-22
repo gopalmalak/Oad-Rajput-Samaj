@@ -57,11 +57,13 @@ import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShareLocation
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
@@ -1935,11 +1937,100 @@ fun NearbyEmergencyCommunityRadarSection(
     onUpdateDistressReason: (String) -> Unit,
     onDispatchEmergencySignal: (NearbyEmergencyHelper, String) -> Unit,
     onOpenLiveTrackingScreen: () -> Unit,
-    onEndTrackingSession: () -> Unit
+    onEndTrackingSession: () -> Unit,
+    onLiveLocationUpdated: (latitude: Double, longitude: Double, landmarkHindi: String) -> Unit = { _, _, _ -> },
+    onRefreshData: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var customDistressInput by remember(uiState.selectedDistressReasonHindi) {
         mutableStateOf(uiState.selectedDistressReasonHindi)
+    }
+    var locationSearchQuery by remember { mutableStateOf("") }
+    var hasLocationPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasNotificationPermission by remember {
+        mutableStateOf(
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+    var gpsStatusNote by remember { mutableStateOf("") }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        runCatching {
+            val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            hasLocationPermission = granted
+            if (granted) {
+                val coords = readLastKnownDeviceLocation(context)
+                if (coords != null) {
+                    val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                    onLiveLocationUpdated(coords.first, coords.second, label)
+                    gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
+                } else {
+                    gpsStatusNote = "लोकेशन अनुमति मिल गई है — GPS सिग्नल की प्रतीक्षा है।"
+                }
+            } else {
+                gpsStatusNote = "लोकेशन अनुमति अस्वीकृत है। कृपया लोकेशन अनुमति दें।"
+            }
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted
+    }
+
+    LaunchedEffect(hasLocationPermission) {
+        if (hasLocationPermission) {
+            runCatching {
+                val coords = readLastKnownDeviceLocation(context)
+                if (coords != null) {
+                    val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                    onLiveLocationUpdated(coords.first, coords.second, label)
+                    gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
+                }
+            }
+        }
+    }
+
+    val normalizedQuery = locationSearchQuery.trim().lowercase()
+    val filteredHelpers = remember(uiState.nearbyEmergencyHelpers, normalizedQuery) {
+        if (normalizedQuery.isBlank()) {
+            uiState.nearbyEmergencyHelpers
+        } else {
+            uiState.nearbyEmergencyHelpers.filter { helper ->
+                helper.helperNameHindi.lowercase().contains(normalizedQuery) ||
+                    helper.currentLandmarkHindi.lowercase().contains(normalizedQuery) ||
+                    helper.designationHindi.lowercase().contains(normalizedQuery) ||
+                    helper.bloodGroupLabel.lowercase().contains(normalizedQuery)
+            }
+        }
+    }
+    val searchedRealMembers = remember(uiState.allMembers, normalizedQuery) {
+        if (normalizedQuery.isBlank()) {
+            emptyList()
+        } else {
+            uiState.allMembers.filter { member ->
+                member.fullName.lowercase().contains(normalizedQuery) ||
+                    member.villageOrWard.lowercase().contains(normalizedQuery) ||
+                    member.tehsilOrCity.lowercase().contains(normalizedQuery) ||
+                    member.district.lowercase().contains(normalizedQuery) ||
+                    member.state.lowercase().contains(normalizedQuery) ||
+                    member.workLocation.lowercase().contains(normalizedQuery) ||
+                    member.gotraOrLineage.lowercase().contains(normalizedQuery)
+            }
+        }
     }
 
     LazyColumn(
@@ -1949,6 +2040,195 @@ fun NearbyEmergencyCommunityRadarSection(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. RUNTIME PERMISSIONS (GPS LOCATION + NOTIFICATIONS) & REAL LOCATION SEARCH CARD
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                border = BorderStroke(1.5.dp, HeritageGold),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "📍 लाइव लोकेशन, नोटिफिकेशन व क्षेत्र खोज",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RoyalMaroon,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                if (hasLocationPermission) {
+                                    runCatching {
+                                        val coords = readLastKnownDeviceLocation(context)
+                                        if (coords != null) {
+                                            val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                                            onLiveLocationUpdated(coords.first, coords.second, label)
+                                            gpsStatusNote = String.format(Locale.US, "लाइव GPS अपडेटेड: %.4f, %.4f", coords.first, coords.second)
+                                        }
+                                    }
+                                }
+                                onRefreshData()
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SoftGoldCream)
+                                .border(1.dp, HeritageGold, RoundedCornerShape(10.dp))
+                                .testTag("radar_refresh_gps_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "रडार व GPS रिफ्रेश करें",
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (hasLocationPermission) {
+                                    runCatching {
+                                        val coords = readLastKnownDeviceLocation(context)
+                                        if (coords != null) {
+                                            val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                                            onLiveLocationUpdated(coords.first, coords.second, label)
+                                            gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
+                                        } else {
+                                            gpsStatusNote = "कृपया फ़ोन का GPS / Location चालू करें।"
+                                        }
+                                    }
+                                } else {
+                                    locationPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("radar_request_location_permission_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (hasLocationPermission) PrivacyGreen else NavRouteBlue
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (hasLocationPermission) "GPS सक्रिय ✓" else "लोकेशन अनुमति दें",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!hasNotificationPermission) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .testTag("radar_request_notification_permission_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (hasNotificationPermission) PrivacyGreen else EmergencyRed
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = if (hasNotificationPermission) PrivacyGreen else EmergencyRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (hasNotificationPermission) "अलर्ट चालू ✓" else "नोटिफिकेशन अनुमति",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (hasNotificationPermission) PrivacyGreen else EmergencyRed,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    val activeLatLng = uiState.liveUserLocationLatLng
+                    val gpsSummary = when {
+                        gpsStatusNote.isNotBlank() -> gpsStatusNote
+                        activeLatLng != null -> String.format(
+                            Locale.US,
+                            "लाइव GPS: %.4f, %.4f (%s)",
+                            activeLatLng.latitude,
+                            activeLatLng.longitude,
+                            activeLatLng.landmarkHindi
+                        )
+                        hasLocationPermission -> "GPS अनुमति प्राप्त — ताज़ा लोकेशन के लिए 'GPS सक्रिय' दबाएं"
+                        else -> "रियल-टाइम लोकेशन के लिए ऊपर 'लोकेशन अनुमति दें' बटन दबाएं"
+                    }
+                    Text(
+                        text = "🛰️ $gpsSummary",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (hasLocationPermission) PrivacyGreen else TextMutedBrown
+                    )
+
+                    OutlinedTextField(
+                        value = locationSearchQuery,
+                        onValueChange = { locationSearchQuery = it },
+                        placeholder = {
+                            Text("गाँव, तहसील, जिला, राज्य या सदस्य नाम खोजें...", fontSize = 12.sp)
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = "लोकेशन खोजें", tint = SaffronPrimary)
+                        },
+                        trailingIcon = {
+                            if (locationSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { locationSearchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "साफ़ करें")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("radar_location_search_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SaffronPrimary,
+                            unfocusedBorderColor = HeritageGold
+                        )
+                    )
+                }
+            }
+        }
         // 1. ACTIVE TWO-WAY TRACKING SESSION BANNER (IF ACTIVE)
         val activeSession = uiState.activeEmergencyTrackingSession
         if (activeSession != null) {
@@ -2202,13 +2482,13 @@ fun NearbyEmergencyCommunityRadarSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "नज़दीकी उपलब्ध समाज रक्षक (${uiState.nearbyEmergencyHelpers.size} Nearby Helpers)",
+                    text = "नज़दीकी उपलब्ध समाज रक्षक (${filteredHelpers.size})",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = RoyalMaroon
                 )
                 Text(
-                    text = "टू-वे GPS कनेक्टेड",
+                    text = if (hasLocationPermission) "GPS सक्रिय" else "डायरेक्टरी सिंक",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = NavRouteBlue
@@ -2217,18 +2497,136 @@ fun NearbyEmergencyCommunityRadarSection(
         }
 
         // 5. NEARBY HELPER CARDS WITH "आपातकालीन कॉल व लाइव लोकेशन भेजें"
-        items(uiState.nearbyEmergencyHelpers, key = { it.id }) { helper ->
-            NearbyEmergencyHelperCard(
-                helper = helper,
-                onDispatchSignal = {
-                    onDispatchEmergencySignal(helper, customDistressInput)
-                },
-                onDirectCall = {
-                    val cleanPhone = helper.contactPhone.filter { it.isDigit() || it == '+' }
-                    val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanPhone"))
-                    runCatching { context.startActivity(dialIntent) }
+        if (filteredHelpers.isEmpty() && searchedRealMembers.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                    border = BorderStroke(1.2.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = if (normalizedQuery.isNotBlank()) {
+                                "खोजे गए स्थान \"$locationSearchQuery\" में कोई रिकॉर्ड उपलब्ध नहीं है"
+                            } else {
+                                "अभी कोई सक्रिय नज़दीकी रक्षक उपलब्ध नहीं है"
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = RoyalMaroon,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "आप ऊपर किसी भी गाँव, तहसील, जिला या राज्य का नाम लिखकर पंजीकृत समाज सदस्यों को खोज सकते हैं।",
+                            fontSize = 11.5.sp,
+                            color = TextMutedBrown,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
-            )
+            }
+        } else {
+            items(filteredHelpers, key = { it.id }) { helper ->
+                NearbyEmergencyHelperCard(
+                    helper = helper,
+                    onDispatchSignal = {
+                        onDispatchEmergencySignal(helper, customDistressInput)
+                    },
+                    onDirectCall = {
+                        val cleanPhone = helper.contactPhone.filter { it.isDigit() || it == '+' }
+                        if (cleanPhone.isNotBlank()) {
+                            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanPhone"))
+                            runCatching { context.startActivity(dialIntent) }
+                        }
+                    }
+                )
+            }
+        }
+
+        // 6. REAL REGISTERED MEMBERS MATCHING LOCATION SEARCH (DIRECT FROM FIRESTORE)
+        if (searchedRealMembers.isNotEmpty()) {
+            item {
+                Text(
+                    text = "📍 खोजे गए क्षेत्र के पंजीकृत समाज सदस्य (${searchedRealMembers.size})",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = RoyalMaroon
+                )
+            }
+            items(searchedRealMembers, key = { "radar_member_${it.uid}" }) { member ->
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                    border = BorderStroke(1.2.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RoyalMemberAvatar(
+                            initials = member.avatarInitials,
+                            size = 46.dp,
+                            isVerified = member.isVerifiedMember,
+                            avatarStyleId = member.avatarStyleId,
+                            photoUrl = member.photoStatusLabel
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = member.fullName,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = RoyalMaroon
+                            )
+                            Text(
+                                text = "📍 ${member.formattedLocation}",
+                                fontSize = 11.5.sp,
+                                color = TextDarkBrown
+                            )
+                            if (member.designation.isNotBlank()) {
+                                Text(
+                                    text = member.designation,
+                                    fontSize = 11.sp,
+                                    color = DeepSaffron,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        val memberPhone = member.publicPhoneIfAllowed.filter { it.isDigit() || it == '+' }
+                        if (memberPhone.length >= 10) {
+                            IconButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$memberPhone")))
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(PrivacyGreenTint)
+                                    .border(1.dp, PrivacyGreen, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Call,
+                                    contentDescription = "सदस्य को कॉल करें",
+                                    tint = PrivacyGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

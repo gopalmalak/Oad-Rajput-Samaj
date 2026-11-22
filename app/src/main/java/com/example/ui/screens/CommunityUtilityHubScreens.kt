@@ -781,6 +781,7 @@ fun SamajServiceModuleHostScreen(
                 }
 
                 SamajServiceModule.EMERGENCY_RADAR -> {
+                    val radarContext = androidx.compose.ui.platform.LocalContext.current
                     NearbyEmergencyCommunityRadarSection(
                         uiState = uiState,
                         onUpdateDistressReason = samajViewModel::updateSelectedDistressReason,
@@ -788,7 +789,9 @@ fun SamajServiceModuleHostScreen(
                         onOpenLiveTrackingScreen = {
                             samajViewModel.setShowLiveTrackingFullScreen(true)
                         },
-                        onEndTrackingSession = samajViewModel::endEmergencyTrackingSession
+                        onEndTrackingSession = samajViewModel::endEmergencyTrackingSession,
+                        onLiveLocationUpdated = samajViewModel::updateLiveUserGpsLocation,
+                        onRefreshData = { samajViewModel.forceRefreshAllData(radarContext) }
                     )
                 }
             }
@@ -1366,22 +1369,22 @@ private fun _RegisterMatrimonyProfileDialog(
 ) {
     var fullName by remember { mutableStateOf("") }
     var gender by remember { mutableStateOf(MatrimonyGender.GROOM) }
-    var ageText by remember { mutableStateOf("26") }
-    var heightText by remember { mutableStateOf("5'9\"") }
-    var gotraSelf by remember { mutableStateOf("राठौड़") }
-    var gotraNanihal by remember { mutableStateOf("परमार") }
-    var education by remember { mutableStateOf("B.Tech / MBA") }
-    var occupation by remember { mutableStateOf("सीनियर इंजीनियर / राजकीय सेवा") }
-    var annualIncome by remember { mutableStateOf("₹10 लाख / वार्षिक") }
-    var district by remember { mutableStateOf("जयपुर") }
-    var state by remember { mutableStateOf("राजस्थान") }
+    var ageText by remember { mutableStateOf("") }
+    var heightText by remember { mutableStateOf("") }
+    var gotraSelf by remember { mutableStateOf("") }
+    var gotraNanihal by remember { mutableStateOf("") }
+    var education by remember { mutableStateOf("") }
+    var occupation by remember { mutableStateOf("") }
+    var annualIncome by remember { mutableStateOf("") }
+    var district by remember { mutableStateOf("") }
+    var state by remember { mutableStateOf("") }
     var manglikStatus by remember { mutableStateOf(ManglikStatus.NON_MANGLIK) }
-    var birthDetails by remember { mutableStateOf("प्रातः 07:30 • जयपुर") }
-    var fatherDetails by remember { mutableStateOf("श्री मोहन सिंह ओड") }
-    var motherName by remember { mutableStateOf("श्रीमती राधा देवी") }
-    var familyBackground by remember { mutableStateOf("संस्कारी संयुक्त ओड राजपूत परिवार") }
+    var birthDetails by remember { mutableStateOf("") }
+    var fatherDetails by remember { mutableStateOf("") }
+    var motherName by remember { mutableStateOf("") }
+    var familyBackground by remember { mutableStateOf("") }
     var allowGuardianPhone by remember { mutableStateOf(false) }
-    var guardianPhone by remember { mutableStateOf("+91-98290-11210") }
+    var guardianPhone by remember { mutableStateOf("") }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1980,10 +1983,10 @@ private fun _PostJobOrBusinessDialog(
 ) {
     var titleOrBizName by remember { mutableStateOf("") }
     var companyOrCat by remember { mutableStateOf("") }
-    var locationCity by remember { mutableStateOf("जयपुर, राजस्थान") }
-    var salaryOrState by remember { mutableStateOf(if (isJobMode) "₹30,000 / माह" else "राजस्थान") }
+    var locationCity by remember { mutableStateOf("") }
+    var salaryOrState by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("+91-98290-11210") }
+    var phone by remember { mutableStateOf("") }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(

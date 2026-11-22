@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WbSunny
@@ -77,6 +78,7 @@ import com.example.model.HistoryChapter
 import com.example.model.LineageEraPart
 import com.example.model.RoyalKingRecord
 import com.example.model.SamajServiceModule
+import com.example.model.SocialReel
 import com.example.model.SuryavanshKingNode
 import com.example.model.YugaHistoryRecord
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
@@ -133,8 +135,13 @@ fun HomeHistoryScreen(
     onBlockUser: (authorId: String, authorName: String) -> Unit = { _, _ -> },
     onDispatchEmergencyToHelper: (com.example.model.NearbyEmergencyHelper) -> Unit = {},
     onOpenLiveTrackingScreen: () -> Unit = {},
-    liveViewerCount: Int = 156,
-    onOpenLiveStreamRoom: () -> Unit = {}
+    liveViewerCount: Int = 0,
+    onOpenLiveStreamRoom: () -> Unit = {},
+    onEditPost: (postId: String, title: String, subtitle: String, caption: String) -> Unit = { _, _, _, _ -> },
+    onDeletePost: (postId: String) -> Unit = {},
+    onEditReel: (reel: SocialReel, title: String, caption: String, audioTrack: String) -> Unit = { _, _, _, _ -> },
+    onDeleteReel: (reel: SocialReel) -> Unit = {},
+    onRefreshData: () -> Unit = {}
 ) {
     // Interactive local state for Stories, Upload Modal, Comments Bottom Sheet, and local block fallback
     var activeStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
@@ -217,6 +224,7 @@ fun HomeHistoryScreen(
 
         // 2. CONTENT AREA: FULL-SCREEN VERTICAL REELS PLAYER (NO STORIES CROWDING IT), DEDICATED STORIES HUB, OR SCROLLABLE FEED + KNOWLEDGE HUB
         if (uiState.homeFeedMode == 1) {
+            val activeUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
             VerticalReelsPlayerSection(
                 reels = visibleReels,
                 followedAuthorIds = uiState.followedAuthorIds,
@@ -235,7 +243,11 @@ fun HomeHistoryScreen(
                     locallyBlockedAuthorNames = locallyBlockedAuthorNames + reel.authorName
                     onBlockUser(reel.authorId, reel.authorName)
                 },
-                onOpenStoriesOption = { onSelectHomeFeedMode(3) }
+                onOpenStoriesOption = { onSelectHomeFeedMode(3) },
+                currentUserUid = activeUid,
+                isAdmin = uiState.isAdminLoggedIn,
+                onEditReel = onEditReel,
+                onDeleteReel = onDeleteReel
             )
         } else if (uiState.homeFeedMode == 3) {
             DedicatedSamajStoriesScreen(
@@ -507,7 +519,9 @@ fun HomeHistoryScreen(
                                     RoyalMemberAvatar(
                                         initials = uiState.currentUser.avatarInitials,
                                         size = 38.dp,
-                                        avatarStyleId = uiState.currentUser.avatarStyleId
+                                        isVerified = uiState.currentUser.isVerifiedMember,
+                                        avatarStyleId = uiState.currentUser.avatarStyleId,
+                                        photoUrl = uiState.currentUser.photoStatusLabel
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column {
@@ -549,7 +563,7 @@ fun HomeHistoryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "समाज टाइमलाइन पोस्ट (Community Feed)",
                                     style = MaterialTheme.typography.titleMedium.copy(
@@ -564,25 +578,47 @@ fun HomeHistoryScreen(
                                 )
                             }
 
-                            OutlinedButton(
-                                onClick = { onSelectHomeFeedMode(1) },
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.2.dp, SaffronPrimary),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayCircleFilled,
-                                    contentDescription = null,
-                                    tint = DeepSaffron,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "रील्स प्लेयर",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = RoyalMaroon
-                                )
+                                IconButton(
+                                    onClick = onRefreshData,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(SoftGoldCream)
+                                        .border(1.dp, HeritageGold, RoundedCornerShape(10.dp))
+                                        .testTag("home_feed_refresh_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "फ़ीड रिफ्रेश करें",
+                                        tint = RoyalMaroon,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = { onSelectHomeFeedMode(1) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.2.dp, SaffronPrimary),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayCircleFilled,
+                                        contentDescription = null,
+                                        tint = DeepSaffron,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "रील्स प्लेयर",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = RoyalMaroon
+                                    )
+                                }
                             }
                         }
                     }
@@ -604,6 +640,17 @@ fun HomeHistoryScreen(
                         }
                     } else {
                         items(visiblePosts, key = { it.id }) { post ->
+                            val activeUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
+                            val canModifyPost = uiState.isAdminLoggedIn ||
+                                (post.authorId.isNotBlank() && post.authorId == activeUid) ||
+                                (post.authorId == uiState.currentUser.uid && uiState.currentUser.uid.isNotBlank())
+                            val matchedAuthorPhoto = remember(post.authorId, uiState.allMembers, uiState.currentUser.photoStatusLabel) {
+                                if (post.authorId == activeUid || post.authorId == uiState.currentUser.uid) {
+                                    uiState.currentUser.photoStatusLabel
+                                } else {
+                                    uiState.allMembers.firstOrNull { it.uid == post.authorId }?.photoStatusLabel
+                                }
+                            }
                             SocialTimelinePostCard(
                                 post = post,
                                 isFollowingAuthor = post.authorId in uiState.followedAuthorIds,
@@ -619,7 +666,15 @@ fun HomeHistoryScreen(
                                     locallyBlockedAuthorIds = locallyBlockedAuthorIds + post.authorId
                                     locallyBlockedAuthorNames = locallyBlockedAuthorNames + post.authorName
                                     onBlockUser(post.authorId, post.authorName)
-                                }
+                                },
+                                canEditDelete = canModifyPost,
+                                onEditPost = { title, subtitle, caption ->
+                                    onEditPost(post.id, title, subtitle, caption)
+                                },
+                                onDeletePost = {
+                                    onDeletePost(post.id)
+                                },
+                                authorPhotoUrl = matchedAuthorPhoto
                             )
                         }
                     }

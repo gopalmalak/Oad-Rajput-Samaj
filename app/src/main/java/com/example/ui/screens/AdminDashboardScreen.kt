@@ -2,8 +2,14 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +46,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -88,6 +96,9 @@ import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import com.example.model.AdminRole
 import com.example.model.AreaType
 import com.example.model.LgdLocationRegistry
@@ -119,6 +130,7 @@ import com.example.viewmodel.SamajViewModel
  * Implements a single, smooth vertical scroll container with direct, fully populated
  * visible royal control modules with zero blank spaces or broken outer wrappers.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminDashboardScreen(
     uiState: SamajUiState,
@@ -126,6 +138,9 @@ fun AdminDashboardScreen(
     onExitToUserApp: () -> Unit,
     onLogoutAdmin: () -> Unit
 ) {
+    val context = LocalContext.current
+    var selectedSection by remember { mutableStateOf("MEMBERS") }
+
     BackHandler {
         onExitToUserApp()
     }
@@ -133,6 +148,8 @@ fun AdminDashboardScreen(
     Scaffold(
         topBar = {
             _AdminTopStickyBar(
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = { samajViewModel.forceRefreshAllData(context) },
                 onExitToUserApp = onExitToUserApp,
                 onLogoutAdmin = onLogoutAdmin
             )
@@ -198,41 +215,94 @@ fun AdminDashboardScreen(
             // Quick Metrics Status Bar
             _AdminQuickMetricsBar(uiState = uiState)
 
-            // 1. 🔍 सदस्य खोज एवं मोबाइल नंबर डायरेक्टरी (Member Search & Verification Console)
-            AdminGeographicalDirectoryConsoleCard(
-                uiState = uiState,
-                samajViewModel = samajViewModel
-            )
+            // Compact Separate Section Buttons (Clean Super Admin Navigation)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val sections = listOf(
+                    "MEMBERS" to "🔍 सदस्य (${uiState.allMembers.size})",
+                    "STATE_ADMIN" to "🏛️ प्रदेश एडमिन",
+                    "DISTRICT_ADMIN" to "📍 जिला एडमिन",
+                    "POPUP_BANNER" to "📢 पॉपअप बैनर",
+                    "DONATION_BANK" to "💰 दान व बैंक",
+                    "CORE_SYSTEMS" to "⚙️ 6 कोर सिस्टम",
+                    "MATRIMONY" to "💍 वैवाहिक"
+                )
+                sections.forEach { (key, label) ->
+                    val isSelected = selectedSection == key
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedSection = key },
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RoyalMaroon,
+                            selectedLabelColor = BrightGold,
+                            containerColor = CardPureWhite,
+                            labelColor = TextDarkBrown
+                        ),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.4.dp else 1.dp,
+                            color = if (isSelected) BrightGold else HeritageGold
+                        ),
+                        modifier = Modifier.testTag("admin_section_btn_$key")
+                    )
+                }
+            }
 
-            // 2. 🚩 त्रि-स्तरीय एडमिन प्रबंधन (State & District Admin Delegation)
-            AdminStateDistrictDelegationCard(
-                uiState = uiState,
-                samajViewModel = samajViewModel
-            )
-
-            // 2. 💰 दान व बैंक खाता प्रबंधन (Donation & Bank Accounts)
-            AdminDonationAndBankAccountCard(
-                uiState = uiState,
-                samajViewModel = samajViewModel
-            )
-
-            // 3. 📢 लिंक वाला ऐप-ओपन पॉपअप बैनर (Actionable Popup Banner)
-            AdminAppOpenActionableBannerCard(
-                uiState = uiState,
-                samajViewModel = samajViewModel
-            )
-
-            // 4. ⚙️ 6 कोर सिस्टम्स (Core Enterprise Controls)
-            AdminCoreEnterpriseControlsCard(
-                uiState = uiState,
-                samajViewModel = samajViewModel
-            )
-
-            // 5. 💍 त्वरित वैवाहिक प्रोफाइल सत्यापन (Quick Matrimony Verification Desk)
-            AdminQuickMatrimonyModerationCard(
-                uiState = uiState,
-                samajViewModel = samajViewModel
-            )
+            when (selectedSection) {
+                "MEMBERS" -> {
+                    AdminGeographicalDirectoryConsoleCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "STATE_ADMIN" -> {
+                    AdminStateDistrictDelegationCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel,
+                        initialRoleFilter = AdminRole.STATE_ADMIN
+                    )
+                }
+                "DISTRICT_ADMIN" -> {
+                    AdminStateDistrictDelegationCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel,
+                        initialRoleFilter = AdminRole.DISTRICT_ADMIN
+                    )
+                }
+                "POPUP_BANNER" -> {
+                    AdminAppOpenActionableBannerCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "DONATION_BANK" -> {
+                    AdminDonationAndBankAccountCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "CORE_SYSTEMS" -> {
+                    AdminCoreEnterpriseControlsCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "MATRIMONY" -> {
+                    AdminQuickMatrimonyModerationCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(32.dp))
         }
@@ -244,6 +314,8 @@ fun AdminDashboardScreen(
 // ============================================================================
 @Composable
 private fun _AdminTopStickyBar(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
     onExitToUserApp: () -> Unit,
     onLogoutAdmin: () -> Unit
 ) {
@@ -312,7 +384,23 @@ private fun _AdminTopStickyBar(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+                        .border(1.dp, BrightGold.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .testTag("admin_top_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "ताज़ा करें (Refresh)",
+                        tint = if (isRefreshing) Color.White else BrightGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 Button(
                     onClick = onExitToUserApp,
                     colors = ButtonDefaults.buttonColors(
@@ -320,7 +408,7 @@ private fun _AdminTopStickyBar(
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     border = BorderStroke(1.dp, BrightGold),
                     modifier = Modifier
                         .height(36.dp)
@@ -332,9 +420,9 @@ private fun _AdminTopStickyBar(
                         modifier = Modifier.size(16.dp),
                         tint = Color.White
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "लाइव ऐप देखें",
+                        text = "लाइव ऐप",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -428,7 +516,7 @@ fun AdminGeographicalDirectoryConsoleCard(
     val context = LocalContext.current
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedState by remember { mutableStateOf<String?>("राजस्थान (Rajasthan)") }
+    var selectedState by remember { mutableStateOf<String?>(null) }
     var selectedDistrict by remember { mutableStateOf<String?>(null) }
     var selectedAreaType by remember { mutableStateOf<AreaType?>(null) }
     var selectedTehsilOrBlock by remember { mutableStateOf<String?>(null) }
@@ -592,7 +680,7 @@ fun AdminGeographicalDirectoryConsoleCard(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 label = { Text("नाम, गोत्र अथवा मोबाइल नंबर से खोजें...") },
-                placeholder = { Text("उदा. महेन्द्र सिंह, सोलंकी, 98290...") },
+                placeholder = { Text("नाम, गोत्र, जिला या पंजीकृत मोबाइल नंबर से खोजें") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Search,
@@ -1016,18 +1104,18 @@ fun AdminGeographicalDirectoryConsoleCard(
                             member = member,
                             isBlocked = member.uid in uiState.blockedMemberIds,
                             onCallDirect = {
-                                val phoneToCall = if (member.publicPhoneIfAllowed.isNotBlank()) {
-                                    member.publicPhoneIfAllowed
+                                val phoneToCall = member.publicPhoneIfAllowed.trim()
+                                if (phoneToCall.isNotBlank()) {
+                                    val dialIntent = Intent(
+                                        Intent.ACTION_DIAL,
+                                        Uri.parse("tel:${phoneToCall.filter { it.isDigit() || it == '+' }}")
+                                    )
+                                    try {
+                                        context.startActivity(dialIntent)
+                                    } catch (_: Exception) {}
                                 } else {
-                                    "+91 98290 ${10000 + (kotlin.math.abs(member.uid.hashCode()) % 90000)}"
+                                    Toast.makeText(context, "इस सदस्य ने अभी मोबाइल नंबर दर्ज नहीं किया है।", Toast.LENGTH_SHORT).show()
                                 }
-                                val dialIntent = Intent(
-                                    Intent.ACTION_DIAL,
-                                    Uri.parse("tel:${phoneToCall.filter { it.isDigit() || it == '+' }}")
-                                )
-                                try {
-                                    context.startActivity(dialIntent)
-                                } catch (_: Exception) {}
                             },
                             onToggleVerifyShield = {
                                 samajViewModel.adminToggleVerifiedRajputiShield(member.uid)
@@ -1051,12 +1139,10 @@ private fun _AdminMemberDirectoryResultCard(
     onToggleVerifyShield: () -> Unit,
     onToggleBlock: () -> Unit
 ) {
-    val unmaskedPhone = remember(member.publicPhoneIfAllowed, member.uid) {
-        if (member.publicPhoneIfAllowed.isNotBlank()) {
-            member.publicPhoneIfAllowed
-        } else {
-            "+91 98290 ${10000 + (kotlin.math.abs(member.uid.hashCode()) % 90000)}"
-        }
+    val unmaskedPhone = remember(member.publicPhoneIfAllowed, member.maskedPhoneHint) {
+        member.publicPhoneIfAllowed.trim()
+            .ifBlank { member.maskedPhoneHint.trim() }
+            .ifBlank { "मोबाइल नंबर उपलब्ध नहीं" }
     }
 
     Surface(
@@ -1085,12 +1171,14 @@ private fun _AdminMemberDirectoryResultCard(
                     RoyalMemberAvatar(
                         initials = member.avatarInitials,
                         size = 44.dp,
-                        avatarStyleId = member.avatarStyleId
+                        isVerified = member.isVerifiedMember,
+                        avatarStyleId = member.avatarStyleId,
+                        photoUrl = member.photoStatusLabel
                     )
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = member.fullName,
+                                text = member.fullName.ifBlank { "सदस्य" },
                                 color = RoyalMaroon,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 13.5.sp
@@ -1105,8 +1193,12 @@ private fun _AdminMemberDirectoryResultCard(
                                 )
                             }
                         }
+                        val gotraAndAge = listOfNotNull(
+                            member.gotraOrLineage.takeIf { it.isNotBlank() }?.let { "गोत्र: $it" },
+                            member.age.takeIf { it > 0 }?.let { "उम्र: $it वर्ष" }
+                        ).joinToString(" • ").ifBlank { "पंजीकृत समाज सदस्य" }
                         Text(
-                            text = "गोत्र: ${member.gotraOrLineage} • उम्र: ${member.age} वर्ष",
+                            text = gotraAndAge,
                             color = SaffronPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.5.sp
@@ -1282,14 +1374,15 @@ private fun _AdminMemberDirectoryResultCard(
 @Composable
 fun AdminStateDistrictDelegationCard(
     uiState: SamajUiState,
-    samajViewModel: SamajViewModel
+    samajViewModel: SamajViewModel,
+    initialRoleFilter: AdminRole = AdminRole.DISTRICT_ADMIN
 ) {
-    val stateList = listOf("राजस्थान", "गुजरात", "हरियाणा", "मध्य प्रदेश")
+    val stateList = listOf("राजस्थान", "गुजरात", "हरियाणा", "मध्य प्रदेश", "महाराष्ट्र", "उत्तर प्रदेश", "दिल्ली")
     var selectedState by remember { mutableStateOf("राजस्थान") }
     var districtInput by remember { mutableStateOf("जयपुर") }
     var inchargeName by remember { mutableStateOf("") }
     var inchargePhone by remember { mutableStateOf("") }
-    var selectedRole by remember { mutableStateOf(AdminRole.DISTRICT_ADMIN) }
+    var selectedRole by remember(initialRoleFilter) { mutableStateOf(initialRoleFilter) }
 
     // Quick District suggestions by selected state
     val districtSuggestions = when (selectedState) {
@@ -1451,9 +1544,9 @@ fun AdminStateDistrictDelegationCard(
                 )
                 OutlinedTextField(
                     value = inchargePhone,
-                    onValueChange = { inchargePhone = it },
+                    onValueChange = { inchargePhone = it.filter { c -> c.isDigit() || c == '+' }.take(13) },
                     label = { Text("मोबाइल नंबर (10 अंक)", fontSize = 12.sp) },
-                    placeholder = { Text("98290XXXXX") },
+                    placeholder = { Text("पंजीकृत मोबाइल नंबर दर्ज करें") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier.weight(1f),
@@ -1498,15 +1591,20 @@ fun AdminStateDistrictDelegationCard(
             }
 
             // Assign Button
+            val assignContext = LocalContext.current
             Button(
                 onClick = {
-                    val finalName = inchargeName.ifBlank { "ओड समाज संयोजक ($districtInput)" }
-                    val finalPhone = inchargePhone.ifBlank { "9829000000" }
+                    val cleanName = inchargeName.trim()
+                    val cleanPhone = inchargePhone.trim()
+                    if (cleanName.isBlank() || cleanPhone.length < 10) {
+                        Toast.makeText(assignContext, "कृपया प्रभारी का पूरा नाम व मान्य 10 अंकों का मोबाइल नंबर दर्ज करें।", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
                     samajViewModel.adminAssignSubAdminCoordinator(
-                        leaderNameHindi = finalName,
-                        mobileNumber = finalPhone,
+                        leaderNameHindi = cleanName,
+                        mobileNumber = cleanPhone,
                         stateHindi = selectedState,
-                        districtHindi = districtInput.ifBlank { "समस्त जिले" },
+                        districtHindi = if (selectedRole == AdminRole.STATE_ADMIN) "समस्त जिले ($selectedState)" else districtInput.ifBlank { "समस्त जिले" },
                         roleTitleHindi = if (selectedRole == AdminRole.STATE_ADMIN) "प्रदेश अध्यक्ष एवं स्टेट एडमिन" else "जिला एडमिन एवं संयोजक",
                         canVerifyMemberKyc = true,
                         canModerateUgcPosts = true,
@@ -1968,6 +2066,61 @@ fun AdminAppOpenActionableBannerCard(
 
             HorizontalDivider(color = HeritageGold.copy(alpha = 0.35f))
 
+            // Gallery Photo Picker + Live Preview for Popup Banner
+            val bannerPhotoPicker = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia()
+            ) { uri ->
+                if (uri != null) {
+                    bannerImageUrl = uri.toString()
+                }
+            }
+
+            Button(
+                onClick = {
+                    bannerPhotoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .testTag("admin_popup_pick_gallery_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PhotoLibrary,
+                    contentDescription = null,
+                    tint = BrightGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (bannerImageUrl.isNotBlank()) "गैलरी से बैनर फोटो बदलें (Change Image)" else "गैलरी से बैनर फोटो अपलोड करें (Pick Image)",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp
+                )
+            }
+
+            if (bannerImageUrl.isNotBlank() && (
+                    bannerImageUrl.startsWith("http", ignoreCase = true) ||
+                        bannerImageUrl.startsWith("content://", ignoreCase = true) ||
+                        bannerImageUrl.startsWith("file://", ignoreCase = true)
+                    )
+            ) {
+                AsyncImage(
+                    model = bannerImageUrl,
+                    contentDescription = "पॉपअप बैनर फोटो पूर्वावलोकन",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(165.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.4.dp, HeritageGold, RoundedCornerShape(12.dp))
+                )
+            }
+
             // Input Fields
             OutlinedTextField(
                 value = bannerTitle,
@@ -1984,7 +2137,7 @@ fun AdminAppOpenActionableBannerCard(
             OutlinedTextField(
                 value = bannerImageUrl,
                 onValueChange = { bannerImageUrl = it },
-                label = { Text("इमेज लिंक / नाम (Image URL)", fontSize = 12.sp) },
+                label = { Text("इमेज लिंक (Image URL / Uploaded URI)", fontSize = 12.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(

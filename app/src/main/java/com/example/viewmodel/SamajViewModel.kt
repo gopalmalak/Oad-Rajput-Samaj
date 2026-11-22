@@ -181,12 +181,15 @@ data class SamajUiState(
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
-        currentClientVersionCode = 8,
+        currentClientVersionCode = 9,
         minimumSupportedVersionCode = 1,
-        latestPlayStoreVersionName = "1.0.7",
+        latestPlayStoreVersionName = "1.0.8",
         isForceUpdateActive = false
     ),
-    val simulatedClientVersionCode: Int = 8,
+    val simulatedClientVersionCode: Int = 9,
+    val isRefreshing: Boolean = false,
+    val adminUsersByUid: Map<String, SamajMember> = emptyMap(),
+    val liveUserLocationLatLng: EmergencyLatLng? = null,
     val communityExpenses: List<CommunityExpenseRecord> = emptyList(),
     val auditLogs: List<AdminAuditLogEntry> = emptyList(),
     val toxicWordFilterConfig: ToxicWordFilterConfig = ToxicWordFilterConfig(totalFilteredAttempts = 0),
@@ -561,6 +564,38 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
+     * Immediately refreshes all live Firebase Firestore streams (feed, directory, profile, admin).
+     */
+    fun forceRefreshAllData(context: android.content.Context) {
+        _uiState.update {
+            it.copy(
+                isRefreshing = true,
+                statusBannerMessage = "🔄 Firebase से लाइव डेटा ताज़ा (Refresh) किया जा रहा है..."
+            )
+        }
+        val currentFirebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val uid = currentFirebaseUser?.uid ?: _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (uid.isNotBlank()) {
+            activeSyncedUid = null
+            startLiveFirestoreSync(
+                context = context,
+                uid = uid,
+                displayName = currentFirebaseUser?.displayName ?: _uiState.value.currentUser.fullName,
+                email = currentFirebaseUser?.email
+            )
+        }
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(900L)
+            _uiState.update {
+                it.copy(
+                    isRefreshing = false,
+                    statusBannerMessage = "✅ लाइव डेटा सफलतापूर्वक ताज़ा (Refresh) हो गया!"
+                )
+            }
+        }
+    }
+
+    /**
      * Starts real-time Firestore listeners exclusively for an authenticated Firebase user.
      * Cancels any prior session listeners cleanly before attaching new ones.
      */
@@ -661,9 +696,20 @@ class SamajViewModel : ViewModel() {
                             percentageOfTotal = if (members.isEmpty()) 0f else (list.size * 100f / members.size)
                         )
                     }
-                _uiState.update {
-                    it.copy(
-                        allMembers = members,
+                _uiState.update { state ->
+                    val mergedMembers = members.map { dirMember ->
+                        val adminUser = state.adminUsersByUid[dirMember.uid]
+                        if (adminUser != null && adminUser.publicPhoneIfAllowed.isNotBlank()) {
+                            dirMember.copy(
+                                publicPhoneIfAllowed = adminUser.publicPhoneIfAllowed,
+                                maskedPhoneHint = adminUser.maskedPhoneHint.ifBlank { dirMember.maskedPhoneHint }
+                            )
+                        } else {
+                            dirMember
+                        }
+                    }
+                    state.copy(
+                        allMembers = mergedMembers,
                         stateDemographics = stateCounts,
                         isLoadingDirectory = false
                     )
@@ -845,6 +891,30 @@ class SamajViewModel : ViewModel() {
     }
 
     private fun attachAdminOnlyListeners(repo: FirebaseSamajRepository) {
+        activeListenerJobs += launchSafeSync {
+            repo.observeAllUsersForAdmin().collect { users ->
+                val byUid = users.associateBy { it.uid }
+                _uiState.update { state ->
+                    val existingUids = state.allMembers.map { it.uid }.toSet()
+                    val enrichedDirectory = state.allMembers.map { m ->
+                        val u = byUid[m.uid]
+                        if (u != null && u.publicPhoneIfAllowed.isNotBlank()) {
+                            m.copy(
+                                publicPhoneIfAllowed = u.publicPhoneIfAllowed,
+                                maskedPhoneHint = u.maskedPhoneHint.ifBlank { m.maskedPhoneHint }
+                            )
+                        } else {
+                            m
+                        }
+                    }
+                    val extraUsers = users.filter { it.uid !in existingUids }
+                    state.copy(
+                        adminUsersByUid = byUid,
+                        allMembers = enrichedDirectory + extraUsers
+                    )
+                }
+            }
+        }
         activeListenerJobs += launchSafeSync {
             repo.observeSubAdmins().collect { list -> _uiState.update { it.copy(subAdminCoordinators = list) } }
         }
@@ -2269,10 +2339,11 @@ class SamajViewModel : ViewModel() {
                     isActiveDonor = _uiState.value.isCurrentUserActiveDonor,
                     allowBloodCall = _uiState.value.currentUserAllowBloodCall
                 )
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    state.copy(
                         currentUser = finalUser,
-                        statusBannerMessage = "प्रोफाइल फोटो सफलतापूर्वक सहेजी गई!"
+                        allMembers = state.allMembers.map { m -> if (m.uid == finalUser.uid) finalUser else m },
+                        statusBannerMessage = "✅ प्रोफाइल फोटो सफलतापूर्वक सहेजी गई!"
                     )
                 }
             }
@@ -2551,16 +2622,19 @@ class SamajViewModel : ViewModel() {
         caption: String,
         categoryTag: String,
         visualThemeId: Int,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String? = null
     ) {
         val user = _uiState.value.currentUser
         val uid = _uiState.value.firebaseAuthUid ?: user.uid
         val cleanTitle = sanitizeProfanity(title.ifBlank { "ओड राजपूत समाज नया संदेश" })
-        val cleanSub = sanitizeProfanity(subtitle.ifBlank { "${user.district} से नया अपडेट" })
+        val cleanSub = sanitizeProfanity(subtitle.ifBlank { "${user.district} से नया अपडेट".trim() })
         val cleanCap = sanitizeProfanity(caption.ifBlank { "जय सती शिरोमणि माता जसमा ओडन! समाज परिवार के लिए नया संदेश।" })
+        val cleanLocalMedia = mediaUri?.trim().orEmpty()
+        val postId = "post_${System.currentTimeMillis()}"
 
         val newPost = SocialPost(
-            id = "post_${System.currentTimeMillis()}",
+            id = postId,
             authorId = uid,
             authorName = user.fullName.ifBlank { "सदस्य" },
             authorLocation = "${user.district}, ${user.state}".trim(',', ' '),
@@ -2576,18 +2650,90 @@ class SamajViewModel : ViewModel() {
             sharesCount = 0,
             viewsCount = 1,
             visualThemeId = visualThemeId,
-            useMaaJasmaPhoto = useMaaJasmaPhoto,
+            useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
+            mediaUrl = cleanLocalMedia,
             comments = emptyList()
         )
         _uiState.update { state ->
             state.copy(
                 posts = listOf(newPost) + state.posts,
-                statusBannerMessage = "आपकी पोस्ट सफलतापूर्वक समाज फ़ीड में प्रकाशित हो गई है!"
+                statusBannerMessage = if (cleanLocalMedia.isNotBlank()) {
+                    "📤 आपकी फोटो पोस्ट अपलोड हो रही है..."
+                } else {
+                    "✅ आपकी पोस्ट सफलतापूर्वक समाज फ़ीड में प्रकाशित हो गई है!"
+                }
             )
         }
         val repo = firebaseRepo
         if (repo != null && uid.isNotBlank()) {
-            viewModelScope.launch { repo.createPost(uid, newPost) }
+            viewModelScope.launch {
+                var finalMediaUrl = cleanLocalMedia
+                if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
+                    val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
+                    if (uri != null) {
+                        repo.uploadMediaToStorage(uri, "posts_media", uid).onSuccess { uploadedUrl ->
+                            finalMediaUrl = uploadedUrl
+                        }
+                    }
+                }
+                val finalPost = newPost.copy(mediaUrl = finalMediaUrl)
+                repo.createPost(uid, finalPost, finalMediaUrl)
+                _uiState.update { state ->
+                    state.copy(
+                        posts = state.posts.map { p -> if (p.id == postId) finalPost else p },
+                        statusBannerMessage = "✅ आपकी पोस्ट सफलतापूर्वक प्रकाशित हो गई है!"
+                    )
+                }
+            }
+        }
+    }
+
+    fun editFeedPost(
+        postId: String,
+        title: String,
+        subtitle: String,
+        caption: String,
+        categoryTag: String? = null
+    ) {
+        val cleanTitle = sanitizeProfanity(title.trim())
+        val cleanSub = sanitizeProfanity(subtitle.trim())
+        val cleanCap = sanitizeProfanity(caption.trim())
+        _uiState.update { state ->
+            state.copy(
+                posts = state.posts.map { post ->
+                    if (post.id == postId) {
+                        post.copy(
+                            bannerTitleHindi = cleanTitle.ifBlank { post.bannerTitleHindi },
+                            bannerSubtitleHindi = cleanSub,
+                            captionHindi = cleanCap.ifBlank { post.captionHindi },
+                            categoryTag = categoryTag?.trim()?.takeIf { it.isNotBlank() } ?: post.categoryTag
+                        )
+                    } else post
+                },
+                statusBannerMessage = "✅ पोस्ट सफलतापूर्वक अपडेट हो गई!"
+            )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch {
+                repo.updatePost(postId, cleanTitle, cleanSub, cleanCap, categoryTag)
+            }
+        }
+    }
+
+    fun deleteFeedPost(postId: String) {
+        _uiState.update { state ->
+            state.copy(
+                posts = state.posts.filterNot { it.id == postId },
+                savedPostIds = state.savedPostIds - postId,
+                statusBannerMessage = "🗑️ पोस्ट सफलतापूर्वक हटा दी गई है!"
+            )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch {
+                repo.deletePost(postId)
+            }
         }
     }
 
@@ -2596,18 +2742,21 @@ class SamajViewModel : ViewModel() {
         caption: String,
         audioTrack: String,
         visualThemeId: Int,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String? = null
     ) {
         val user = _uiState.value.currentUser
         val uid = _uiState.value.firebaseAuthUid ?: user.uid
+        val cleanLocalMedia = mediaUri?.trim().orEmpty()
+        val reelId = "reel_${System.currentTimeMillis()}"
         val newReel = SocialReel(
-            id = "reel_${System.currentTimeMillis()}",
+            id = reelId,
             authorId = uid,
             authorName = user.fullName.ifBlank { "सदस्य" },
             authorLocation = "${user.district}, ${user.state}".trim(',', ' '),
             avatarStyleId = user.avatarStyleId,
-            reelTitleHindi = reelTitle.ifBlank { "ओड राजपूत समाज गौरव रील" },
-            captionHindi = caption.ifBlank { "सती शिरोमणि माता जसमा ओडन एवं सूर्यवंशी क्षत्रिय गौरव। #OadRajput" },
+            reelTitleHindi = sanitizeProfanity(reelTitle.ifBlank { "ओड राजपूत समाज गौरव रील" }),
+            captionHindi = sanitizeProfanity(caption.ifBlank { "सती शिरोमणि माता जसमा ओडन एवं सूर्यवंशी क्षत्रिय गौरव। #OadRajput" }),
             audioTrackName = audioTrack.ifBlank { "🎵 माता जसमा भजन एवं राजपूती धुन • मूल ऑडियो" },
             viewsCount = 1,
             viewsLabel = "1 व्यू",
@@ -2615,18 +2764,87 @@ class SamajViewModel : ViewModel() {
             isLiked = false,
             sharesCount = 0,
             visualThemeId = visualThemeId,
-            useMaaJasmaPhoto = useMaaJasmaPhoto,
+            useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
+            mediaUrl = cleanLocalMedia,
             comments = emptyList()
         )
         _uiState.update { state ->
             state.copy(
                 reels = listOf(newReel) + state.reels,
-                statusBannerMessage = "आपकी रील सफलतापूर्वक रील्स प्लेयर में प्रकाशित हो गई है!"
+                statusBannerMessage = if (cleanLocalMedia.isNotBlank()) {
+                    "📤 आपकी रील अपलोड हो रही है..."
+                } else {
+                    "✅ आपकी रील सफलतापूर्वक रील्स प्लेयर में प्रकाशित हो गई है!"
+                }
             )
         }
         val repo = firebaseRepo
         if (repo != null && uid.isNotBlank()) {
-            viewModelScope.launch { repo.createReel(uid, newReel) }
+            viewModelScope.launch {
+                var finalMediaUrl = cleanLocalMedia
+                if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
+                    val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
+                    if (uri != null) {
+                        repo.uploadMediaToStorage(uri, "reels_media", uid).onSuccess { uploadedUrl ->
+                            finalMediaUrl = uploadedUrl
+                        }
+                    }
+                }
+                val finalReel = newReel.copy(mediaUrl = finalMediaUrl)
+                repo.createReel(uid, finalReel, finalMediaUrl)
+                _uiState.update { state ->
+                    state.copy(
+                        reels = state.reels.map { r -> if (r.id == reelId) finalReel else r },
+                        statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
+                    )
+                }
+            }
+        }
+    }
+
+    fun editReel(
+        reelId: String,
+        title: String,
+        caption: String,
+        audioTrack: String
+    ) {
+        val cleanTitle = sanitizeProfanity(title.trim())
+        val cleanCap = sanitizeProfanity(caption.trim())
+        val cleanAudio = audioTrack.trim()
+        _uiState.update { state ->
+            state.copy(
+                reels = state.reels.map { reel ->
+                    if (reel.id == reelId) {
+                        reel.copy(
+                            reelTitleHindi = cleanTitle.ifBlank { reel.reelTitleHindi },
+                            captionHindi = cleanCap.ifBlank { reel.captionHindi },
+                            audioTrackName = cleanAudio.ifBlank { reel.audioTrackName }
+                        )
+                    } else reel
+                },
+                statusBannerMessage = "✅ रील सफलतापूर्वक अपडेट हो गई!"
+            )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch {
+                repo.updateReel(reelId, cleanTitle, cleanCap, cleanAudio)
+            }
+        }
+    }
+
+    fun deleteReel(reelId: String) {
+        _uiState.update { state ->
+            state.copy(
+                reels = state.reels.filterNot { it.id == reelId },
+                statusBannerMessage = "🗑️ रील सफलतापूर्वक हटा दी गई है!"
+            )
+        }
+        val repo = firebaseRepo
+        if (repo != null) {
+            viewModelScope.launch {
+                repo.deleteReel(reelId)
+            }
         }
     }
 
@@ -4819,7 +5037,26 @@ class SamajViewModel : ViewModel() {
         }
         val repo = firebaseRepo
         if (repo != null) {
-            viewModelScope.launch { repo.savePopupBannerConfig(updated) }
+            viewModelScope.launch {
+                var finalImageUrl = cleanImg
+                if (cleanImg.startsWith("content://") || cleanImg.startsWith("file://")) {
+                    val uri = runCatching { android.net.Uri.parse(cleanImg) }.getOrNull()
+                    val uid = _uiState.value.firebaseAuthUid ?: "super_admin"
+                    if (uri != null) {
+                        repo.uploadMediaToStorage(uri, "popup_banners", uid).onSuccess { uploadedUrl ->
+                            finalImageUrl = uploadedUrl
+                        }
+                    }
+                }
+                val finalConfig = updated.copy(imageUrl = finalImageUrl)
+                repo.savePopupBannerConfig(finalConfig)
+                _uiState.update { st ->
+                    st.copy(
+                        popupBannerConfig = finalConfig,
+                        statusBannerMessage = "✅ पॉपअप बैनर फोटो व विवरण लाइव सहेजा गया!"
+                    )
+                }
+            }
         }
         recordAuditLog(
             actorName = "मुख्य प्रशासक",
@@ -4851,6 +5088,23 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    fun updateLiveUserGpsLocation(latitude: Double, longitude: Double, landmarkHindi: String) {
+        _uiState.update { state ->
+            state.copy(
+                liveUserLocationLatLng = EmergencyLatLng(
+                    latitude = latitude,
+                    longitude = longitude,
+                    landmarkHindi = landmarkHindi.ifBlank {
+                        listOf(state.currentUser.villageOrWard, state.currentUser.tehsilOrCity, state.currentUser.district)
+                            .filter { it.isNotBlank() }
+                            .joinToString(", ")
+                            .ifBlank { "लाइव GPS लोकेशन (${"%.4f".format(latitude)}, ${"%.4f".format(longitude)})" }
+                    }
+                )
+            )
+        }
+    }
+
     fun dispatchEmergencySignalToHelper(
         helper: NearbyEmergencyHelper,
         customDistressNoteHindi: String? = null
@@ -4860,19 +5114,26 @@ class SamajViewModel : ViewModel() {
         val note = customDistressNoteHindi?.trim()?.takeIf { it.isNotBlank() }
             ?: state.selectedDistressReasonHindi
 
-        val distressedLocation = EmergencyRadarSampleRepository.defaultDistressedUserLocation.copy(
-            landmarkHindi = "${currentUser.villageOrWard}, ${currentUser.tehsilOrCity}, ${currentUser.district} (NH-27 कॉरिडोर)"
+        val userAreaLabel = listOf(currentUser.villageOrWard, currentUser.tehsilOrCity, currentUser.district, currentUser.state)
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
+            .ifBlank { "सक्रिय GPS लोकेशन" }
+
+        val distressedLocation = state.liveUserLocationLatLng ?: EmergencyLatLng(
+            latitude = 0.0,
+            longitude = 0.0,
+            landmarkHindi = userAreaLabel
         )
 
         val alert = IncomingEmergencyAlert(
             alertId = "sos_live_${System.currentTimeMillis()}",
             distressedUserId = currentUser.uid,
-            distressedUserNameHindi = currentUser.fullName,
+            distressedUserNameHindi = currentUser.fullName.ifBlank { "समाज सदस्य" },
             distressedUserGotraHindi = currentUser.gotraOrLineage,
             distressedUserBloodGroup = state.currentUserBloodGroup.label,
             distressedUserPhone = currentUser.publicPhoneIfAllowed,
             distressedUserAvatarStyle = currentUser.avatarStyleId,
-            distressedUserPhotoUri = null,
+            distressedUserPhotoUri = currentUser.photoStatusLabel,
             distressedLandmarkHindi = distressedLocation.landmarkHindi,
             helperId = helper.id,
             helperNameHindi = helper.helperNameHindi,
@@ -4892,7 +5153,7 @@ class SamajViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 incomingEmergencyAlert = alert,
-                statusBannerMessage = "🚨 ${helper.helperNameHindi} (${helper.distanceLabelHindi}) को आपातकालीन कॉल व लाइव लोकेशन सिग्नल भेजा गया!"
+                statusBannerMessage = "🚨 ${helper.helperNameHindi} को आपातकालीन कॉल व लाइव लोकेशन सिग्नल भेजा गया!"
             )
         }
     }
@@ -4901,24 +5162,28 @@ class SamajViewModel : ViewModel() {
         donor: BloodDonorRecord,
         customDistressNoteHindi: String? = null
     ) {
-        val baseLoc = EmergencyRadarSampleRepository.defaultDistressedUserLocation
+        val baseLoc = _uiState.value.liveUserLocationLatLng ?: EmergencyLatLng(
+            latitude = 0.0,
+            longitude = 0.0,
+            landmarkHindi = listOf(donor.tehsil, donor.district, donor.state).filter { it.isNotBlank() }.joinToString(", ").ifBlank { "रक्तदाता स्थान" }
+        )
         val donorLoc = EmergencyLatLng(
-            latitude = baseLoc.latitude + 0.0045,
-            longitude = baseLoc.longitude + 0.0045,
-            landmarkHindi = "${donor.tehsil}, ${donor.district}"
+            latitude = baseLoc.latitude,
+            longitude = baseLoc.longitude,
+            landmarkHindi = listOf(donor.tehsil, donor.district, donor.state).filter { it.isNotBlank() }.joinToString(", ")
         )
         val mappedHelper = NearbyEmergencyHelper(
             id = "donor_hlp_${donor.id}",
             helperNameHindi = donor.donorName,
-            gotraHindi = "सूर्यवंशी रक्तदाता (${donor.bloodGroup.label})",
-            designationHindi = "सक्रिय रक्तदाता • ${donor.tehsil}, ${donor.district}",
+            gotraHindi = "रक्तदाता (${donor.bloodGroup.label})",
+            designationHindi = "सक्रिय रक्तदाता • ${listOf(donor.tehsil, donor.district).filter { it.isNotBlank() }.joinToString(", ")}",
             bloodGroupLabel = donor.bloodGroup.label,
-            distanceMeters = 650,
-            distanceLabelHindi = "आपसे 650 मीटर दूर",
-            etaMinutes = 2,
-            vehicleTypeHindi = "🚗 त्वरित सहायता वाहन (${donor.tehsil})",
+            distanceMeters = 0,
+            distanceLabelHindi = listOf(donor.tehsil, donor.district).filter { it.isNotBlank() }.joinToString(", ").ifBlank { "पंजीकृत रक्तदाता" },
+            etaMinutes = 0,
+            vehicleTypeHindi = "आपातकालीन रक्तदाता सहायता",
             isDrivingCar = true,
-            currentLandmarkHindi = "${donor.tehsil}, ${donor.district}",
+            currentLandmarkHindi = listOf(donor.tehsil, donor.district).filter { it.isNotBlank() }.joinToString(", "),
             contactPhone = donor.contactPhone,
             avatarStyleId = 1,
             helperLocation = donorLoc,
@@ -4926,14 +5191,8 @@ class SamajViewModel : ViewModel() {
                 EmergencyRouteWaypoint(
                     point = donorLoc,
                     distanceFromStartMeters = 0,
-                    instructionHindi = "मुख्य मार्ग से पीड़ित सदस्य की ओर प्रस्थान",
-                    roadNameHindi = "${donor.tehsil} मुख्य मार्ग"
-                ),
-                EmergencyRouteWaypoint(
-                    point = baseLoc,
-                    distanceFromStartMeters = 650,
-                    instructionHindi = "गंतव्य स्थान पर पहुँच गए",
-                    roadNameHindi = "आपातकालीन सहायता बिंदु"
+                    instructionHindi = "रक्तदाता से संपर्क कर अस्पताल पहुँचें",
+                    roadNameHindi = donor.district.ifBlank { "निकटतम मार्ग" }
                 )
             )
         )
