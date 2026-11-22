@@ -262,6 +262,33 @@ fun PhonePrivacyShieldBanner(
     }
 }
 
+fun isRenderableMediaUrl(url: String?): Boolean {
+    val trimmed = url?.trim().orEmpty()
+    if (trimmed.isBlank()) return false
+    return trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("content://", ignoreCase = true) ||
+        trimmed.startsWith("file://", ignoreCase = true) ||
+        trimmed.startsWith("data:image/", ignoreCase = true)
+}
+
+fun toCoilImageModel(url: String): Any {
+    val trimmed = url.trim()
+    if (trimmed.startsWith("data:image/", ignoreCase = true)) {
+        val commaIndex = trimmed.indexOf(',')
+        if (commaIndex > 0 && commaIndex < trimmed.length - 1) {
+            val base64Part = trimmed.substring(commaIndex + 1)
+            val decoded = runCatching {
+                android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
+            }.getOrNull()
+            if (decoded != null && decoded.isNotEmpty()) {
+                return decoded
+            }
+        }
+    }
+    return trimmed
+}
+
 @Composable
 fun RoyalMemberAvatar(
     initials: String,
@@ -278,12 +305,7 @@ fun RoyalMemberAvatar(
         else -> listOf(RoyalMaroon, DeepSaffron, KesariyaSaffron)
     }
 
-    val validPhotoUrl = photoUrl?.trim()?.takeIf {
-        it.startsWith("http://", ignoreCase = true) ||
-            it.startsWith("https://", ignoreCase = true) ||
-            it.startsWith("content://", ignoreCase = true) ||
-            it.startsWith("file://", ignoreCase = true)
-    }
+    val validPhotoUrl = photoUrl?.trim()?.takeIf { isRenderableMediaUrl(it) }
 
     Box(contentAlignment = Alignment.BottomEnd) {
         Box(
@@ -296,7 +318,7 @@ fun RoyalMemberAvatar(
         ) {
             if (validPhotoUrl != null) {
                 AsyncImage(
-                    model = validPhotoUrl,
+                    model = toCoilImageModel(validPhotoUrl),
                     contentDescription = "सदस्य प्रोफ़ाइल फोटो",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

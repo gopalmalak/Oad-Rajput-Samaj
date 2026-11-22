@@ -164,24 +164,96 @@ class FirebaseSamajRepository(context: Context) {
     }
 
     // =========================================================================
-    // FIREBASE STORAGE MEDIA UPLOAD
+    // FIREBASE STORAGE MEDIA UPLOAD (WITH COMPRESSED BASE64 DATA-URI FALLBACK)
     // =========================================================================
     suspend fun uploadMediaToStorage(
         localUri: Uri,
         folder: String,
         uid: String
-    ): Result<String> = try {
+    ): Result<String> {
         val safeUid = uid.ifBlank { "member" }
-        val storageRef = FirebaseStorage.getInstance().reference
-            .child("$folder/$safeUid/${UUID.randomUUID()}.jpg")
-        storageRef.putFile(localUri).await()
-        val downloadUrl = storageRef.downloadUrl.await().toString()
-        Result.success(downloadUrl)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.w("FirebaseSamajRepo", "Storage upload warning: ${e.message}")
-        Result.failure(e)
+        try {
+            val storageRef = FirebaseStorage.getInstance().reference
+                .child("$folder/$safeUid/${UUID.randomUUID()}.jpg")
+            storageRef.putFile(localUri).await()
+            val downloadUrl = storageRef.downloadUrl.await().toString()
+            if (downloadUrl.isNotBlank()) {
+                return Result.success(downloadUrl)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "Storage upload fallback to compressed image data URI: ${e.message}")
+        }
+
+        // Reliable fallback: compress picked image into a lightweight JPEG data URI (< 240KB)
+        // so real images ALWAYS persist in Firestore and display across all screens & devices.
+        return try {
+            val encodedDataUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                encodeCompressedImageDataUri(localUri)
+            }
+            if (!encodedDataUri.isNullOrBlank()) {
+                Result.success(encodedDataUri)
+            } else {
+                Result.failure(IllegalStateException("इमेज प्रोसेस नहीं हो सकी"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "Image data URI encode failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    private fun encodeCompressedImageDataUri(localUri: Uri): String? {
+        val resolver = appContext.contentResolver
+        val boundsOptions = android.graphics.BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        resolver.openInputStream(localUri)?.use { input ->
+            android.graphics.BitmapFactory.decodeStream(input, null, boundsOptions)
+        }
+        val origWidth = boundsOptions.outWidth
+        val origHeight = boundsOptions.outHeight
+        if (origWidth <= 0 || origHeight <= 0) return null
+
+        val maxDim = 720
+        var sampleSize = 1
+        while (origWidth / sampleSize > maxDim * 2 || origHeight / sampleSize > maxDim * 2) {
+            sampleSize *= 2
+        }
+        val decodeOptions = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+        }
+        val decoded = resolver.openInputStream(localUri)?.use { input ->
+            android.graphics.BitmapFactory.decodeStream(input, null, decodeOptions)
+        } ?: return null
+
+        val scaledBitmap = if (decoded.width > maxDim || decoded.height > maxDim) {
+            val ratio = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+            val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+            android.graphics.Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        val outStream = java.io.ByteArrayOutputStream()
+        var quality = 72
+        scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, outStream)
+        while (outStream.size() > 220_000 && quality > 35) {
+            outStream.reset()
+            quality -= 10
+            scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, outStream)
+        }
+        scaledBitmap.recycle()
+
+        val bytes = outStream.toByteArray()
+        if (bytes.isEmpty()) return null
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        return "data:image/jpeg;base64,$b64"
     }
 
     // =========================================================================
@@ -358,17 +430,103 @@ class FirebaseSamajRepository(context: Context) {
                 emit(null)
             }
 
+    private fun normalizePhoneForStorage(rawPhone: String?): String {
+        val trimmed = rawPhone?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        val digitsOnly = trimmed.filter { it.isDigit() }
+        return when {
+            digitsOnly.length == 10 -> "+91$digitsOnly"
+            digitsOnly.length == 12 && digitsOnly.startsWith("91") -> "+$digitsOnly"
+            trimmed.startsWith("+") && digitsOnly.length >= 10 -> "+$digitsOnly"
+            digitsOnly.length >= 10 -> "+91${digitsOnly.takeLast(10)}"
+            else -> trimmed
+        }
+    }
+
+    private fun extractPhoneFromSnapshot(doc: DocumentSnapshot?): String {
+        if (doc == null || !doc.exists()) return ""
+        val candidateKeys = listOf(
+            "phoneNumber",
+            "mobile",
+            "phone",
+            "userPhone",
+            "mobileNumber",
+            "contactPhone",
+            "phone_number",
+            "publicPhoneIfAllowed"
+        )
+        for (key in candidateKeys) {
+            val raw = (doc.get(key) as? String)?.trim().orEmpty()
+            if (raw.isNotBlank() && raw != "मोबाइल नंबर उपलब्ध नहीं" && !raw.contains("••••")) {
+                return normalizePhoneForStorage(raw)
+            }
+        }
+        return ""
+    }
+
+    /**
+     * Immediately persists an authenticated user's real mobile number (from Phone OTP / Firebase Auth)
+     * into /users/{uid} so the Super Admin Panel always receives the real phone number even before
+     * the member manually edits their profile.
+     */
+    suspend fun syncAuthPhoneNumberIfPresent(
+        uid: String,
+        phoneNumber: String?,
+        displayName: String? = null,
+        email: String? = null
+    ): Result<Unit> = try {
+        val normalizedPhone = normalizePhoneForStorage(phoneNumber)
+        if (uid.isBlank() || normalizedPhone.isBlank()) {
+            Result.success(Unit)
+        } else {
+            val userRef = db.collection("users").document(uid)
+            val existingUser = runCatching { userRef.get().await() }.getOrNull()
+            val createdAtVal: Any = existingUser?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+            val existingName = (existingUser?.getString("fullName") ?: "").trim()
+            val safeFullName = existingName.ifBlank { displayName?.trim().orEmpty().ifBlank { "समाज सदस्य" } }
+
+            val mergeData = mutableMapOf<String, Any>(
+                "uid" to uid,
+                "fullName" to safeFullName,
+                "phone" to normalizedPhone,
+                "phoneNumber" to normalizedPhone,
+                "mobile" to normalizedPhone,
+                "userPhone" to normalizedPhone,
+                "createdAt" to createdAtVal,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val cleanEmail = email?.trim().orEmpty()
+            if (cleanEmail.isNotBlank()) {
+                mergeData["email"] = cleanEmail
+            }
+            userRef.set(mergeData, SetOptions.merge()).await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "users/$uid")
+        Result.failure(e)
+    }
+
     suspend fun upsertUserProfileAndDirectory(
         uid: String,
         member: SamajMember,
         email: String?,
         bloodGroup: BloodGroup,
         isActiveDonor: Boolean,
-        allowBloodCall: Boolean
+        allowBloodCall: Boolean,
+        authPhoneFallback: String? = null
     ): Result<Unit> = try {
         val userRef = db.collection("users").document(uid)
         val existingUser = runCatching { userRef.get().await() }.getOrNull()
         val createdAtVal: Any = existingUser?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+
+        val resolvedPhone = normalizePhoneForStorage(
+            member.publicPhoneIfAllowed.trim()
+                .ifBlank { authPhoneFallback?.trim().orEmpty() }
+                .ifBlank { extractPhoneFromSnapshot(existingUser) }
+        )
 
         val privateData = mutableMapOf<String, Any>(
             "uid" to uid,
@@ -386,7 +544,10 @@ class FirebaseSamajRepository(context: Context) {
             "workLocation" to member.workLocation,
             "allowDirectCall" to member.allowDirectCall,
             "allowWhatsApp" to member.allowWhatsApp,
-            "phone" to member.publicPhoneIfAllowed,
+            "phone" to resolvedPhone,
+            "phoneNumber" to resolvedPhone,
+            "mobile" to resolvedPhone,
+            "userPhone" to resolvedPhone,
             "photoUrl" to (member.photoStatusLabel ?: ""),
             "avatarStyleId" to member.avatarStyleId,
             "bloodGroup" to bloodGroup.label,
@@ -422,7 +583,7 @@ class FirebaseSamajRepository(context: Context) {
             "workLocation" to member.workLocation,
             "allowDirectCall" to member.allowDirectCall,
             "allowWhatsApp" to member.allowWhatsApp,
-            "publicPhoneIfAllowed" to if (member.allowDirectCall || member.allowWhatsApp) member.publicPhoneIfAllowed else "",
+            "publicPhoneIfAllowed" to if (member.allowDirectCall || member.allowWhatsApp) resolvedPhone else "",
             "photoUrl" to (member.photoStatusLabel ?: ""),
             "avatarStyleId" to member.avatarStyleId,
             "isVerifiedMember" to member.isVerifiedMember,
@@ -477,7 +638,7 @@ class FirebaseSamajRepository(context: Context) {
             }
 
     private fun DocumentSnapshot.toSamajMember(fallbackUid: String): SamajMember {
-        val phoneVal = str("phone").ifBlank { str("publicPhoneIfAllowed") }.trim()
+        val phoneVal = extractPhoneFromSnapshot(this)
         val masked = if (phoneVal.length >= 4) "+91 ••••• ••${phoneVal.takeLast(3)}" else ""
         return SamajMember(
             uid = str("uid").ifBlank { str("ownerUid").ifBlank { fallbackUid } },
@@ -583,7 +744,8 @@ class FirebaseSamajRepository(context: Context) {
         titleHindi: String,
         subtitleHindi: String,
         captionHindi: String,
-        categoryTag: String? = null
+        categoryTag: String? = null,
+        mediaUrl: String? = null
     ): Result<Unit> = try {
         val updates = mutableMapOf<String, Any>(
             "bannerTitleHindi" to titleHindi.trim(),
@@ -593,6 +755,12 @@ class FirebaseSamajRepository(context: Context) {
         )
         if (!categoryTag.isNullOrBlank()) {
             updates["categoryTag"] = categoryTag.trim()
+        }
+        if (mediaUrl != null) {
+            updates["mediaUrl"] = mediaUrl.trim()
+            if (mediaUrl.isNotBlank()) {
+                updates["useMaaJasmaPhoto"] = false
+            }
         }
         db.collection("posts").document(postId).update(updates).await()
         Result.success(Unit)
@@ -725,16 +893,22 @@ class FirebaseSamajRepository(context: Context) {
         reelId: String,
         titleHindi: String,
         captionHindi: String,
-        audioTrackName: String
+        audioTrackName: String,
+        mediaUrl: String? = null
     ): Result<Unit> = try {
-        db.collection("reels").document(reelId).update(
-            mapOf(
-                "reelTitleHindi" to titleHindi.trim(),
-                "captionHindi" to captionHindi.trim(),
-                "audioTrackName" to audioTrackName.trim(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val updates = mutableMapOf<String, Any>(
+            "reelTitleHindi" to titleHindi.trim(),
+            "captionHindi" to captionHindi.trim(),
+            "audioTrackName" to audioTrackName.trim(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (mediaUrl != null) {
+            updates["mediaUrl"] = mediaUrl.trim()
+            if (mediaUrl.isNotBlank()) {
+                updates["useMaaJasmaPhoto"] = false
+            }
+        }
+        db.collection("reels").document(reelId).update(updates).await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -2223,11 +2397,11 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 9, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.8", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 10, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.9", isForceUpdateActive = false)
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 9,
+                    currentClientVersionCode = 10,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.8"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.9"),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -2236,7 +2410,7 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 9, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.8", isForceUpdateActive = false))
+                emit(AppVersionControlConfig(currentClientVersionCode = 10, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.9", isForceUpdateActive = false))
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {

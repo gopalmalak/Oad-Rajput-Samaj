@@ -135,7 +135,8 @@ fun ProfileBioDataScreen(
         allowDirectCall: Boolean,
         allowWhatsApp: Boolean,
         avatarStyleId: Int,
-        photoStatusLabel: String?
+        photoStatusLabel: String?,
+        phoneNumber: String
     ) -> Unit,
     onOpenReferralSheet: () -> Unit,
     onPreviewOtpLoginScreen: () -> Unit,
@@ -145,6 +146,10 @@ fun ProfileBioDataScreen(
     onAddPostComment: (String, String) -> Unit = { _, _ -> },
     onToggleReelLike: (String) -> Unit = {},
     onAddReelComment: (String, String) -> Unit = { _, _ -> },
+    onEditPost: (postId: String, title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
+    onDeletePost: (String) -> Unit = {},
+    onEditReel: (reelId: String, title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
+    onDeleteReel: (String) -> Unit = {},
     onSharePost: () -> Unit = {},
     onToggleDigitalIdOrientation: () -> Unit = {},
     onSetShowDigitalIdModal: (Boolean) -> Unit = {},
@@ -487,6 +492,8 @@ fun ProfileBioDataScreen(
                         } else {
                             InstagramProfileContentGrid(
                                 currentUser = uiState.currentUser,
+                                activeUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
+                                isAdmin = uiState.isAdminLoggedIn,
                                 userPosts = uiState.currentUserPosts,
                                 userReels = uiState.currentUserReels,
                                 savedPosts = uiState.savedPosts,
@@ -494,6 +501,10 @@ fun ProfileBioDataScreen(
                                 onAddPostComment = onAddPostComment,
                                 onToggleReelLike = onToggleReelLike,
                                 onAddReelComment = onAddReelComment,
+                                onEditPost = onEditPost,
+                                onDeletePost = onDeletePost,
+                                onEditReel = onEditReel,
+                                onDeleteReel = onDeleteReel,
                                 onOpenCreateContent = onOpenCreateContentSheet,
                                 onSharePost = onSharePost
                             )
@@ -568,7 +579,8 @@ private fun _ProfileSetupEditorForm(
         allowDirectCall: Boolean,
         allowWhatsApp: Boolean,
         avatarStyleId: Int,
-        photoStatusLabel: String?
+        photoStatusLabel: String?,
+        phoneNumber: String
     ) -> Unit,
     onOpenPrivacyPolicy: () -> Unit = {},
     onDeleteAccountAndData: () -> Unit = {}
@@ -599,6 +611,9 @@ private fun _ProfileSetupEditorForm(
     var fullName by remember { mutableStateOf(currentUser.fullName) }
     var gotra by remember { mutableStateOf(currentUser.gotraOrLineage) }
     var education by remember { mutableStateOf(currentUser.education) }
+    var phoneInput by remember(currentUser.publicPhoneIfAllowed) {
+        mutableStateOf(currentUser.publicPhoneIfAllowed.trim())
+    }
     var ageText by remember(currentUser.age) {
         mutableStateOf(if (currentUser.age > 0) currentUser.age.toString() else "")
     }
@@ -885,6 +900,35 @@ private fun _ProfileSetupEditorForm(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("profile_age_input"),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronPrimary,
+                        unfocusedBorderColor = HeritageGold
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Real Mobile Number Input Field (Saved to Firestore for Super Admin & Consented Directory)
+                OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = { raw ->
+                        phoneInput = raw.filter { it.isDigit() || it == '+' }.take(13)
+                    },
+                    label = { Text("मोबाइल नंबर (Mobile Number)") },
+                    placeholder = { Text("उदा. +919876543210 या 10 अंक") },
+                    supportingText = {
+                        Text(
+                            text = "यह आपका वास्तविक मोबाइल नंबर है जो सुरक्षित रूप से आपकी प्रोफाइल में सहेजा जाएगा।",
+                            fontSize = 11.sp,
+                            color = TextMutedBrown
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_phone_input"),
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1537,7 +1581,8 @@ private fun _ProfileSetupEditorForm(
                         allowDirectCall,
                         allowWhatsApp,
                         avatarStyleId,
-                        photoStatusLabel
+                        photoStatusLabel,
+                        phoneInput.trim()
                     )
                 },
                 modifier = Modifier

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,16 +31,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LocationOn
@@ -47,6 +55,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -65,6 +74,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,6 +108,8 @@ import com.example.ui.components.CommunityGuidelinesAgreementCheckbox
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.UgcThreeDotsMenuButton
+import com.example.ui.components.isRenderableMediaUrl
+import com.example.ui.components.toCoilImageModel
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -1168,11 +1180,12 @@ fun SocialTimelinePostCard(
     onReportPost: (reason: String) -> Unit = {},
     onBlockPostAuthor: () -> Unit = {},
     canEditDelete: Boolean = false,
-    onEditPost: ((title: String, subtitle: String, caption: String) -> Unit)? = null,
+    onEditPost: ((title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit)? = null,
     onDeletePost: (() -> Unit)? = null,
     authorPhotoUrl: String? = null
 ) {
     var showEditPostDialog by remember { mutableStateOf(false) }
+    var showDeletePostConfirmDialog by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier
@@ -1319,17 +1332,12 @@ fun SocialTimelinePostCard(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    val hasRealPostMedia = post.mediaUrl.trim().let {
-                        it.startsWith("http://", ignoreCase = true) ||
-                            it.startsWith("https://", ignoreCase = true) ||
-                            it.startsWith("content://", ignoreCase = true) ||
-                            it.startsWith("file://", ignoreCase = true)
-                    }
+                    val hasRealPostMedia = isRenderableMediaUrl(post.mediaUrl)
 
                     if (hasRealPostMedia) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             AsyncImage(
-                                model = post.mediaUrl,
+                                model = toCoilImageModel(post.mediaUrl),
                                 contentDescription = post.bannerTitleHindi,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -1533,6 +1541,75 @@ fun SocialTimelinePostCard(
                 }
             }
 
+            // 4B. Direct Owner / Admin Edit & Delete Action Row (Clearly visible on Feed Post Card)
+            if (canEditDelete && (onEditPost != null || onDeletePost != null)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onEditPost != null) {
+                        OutlinedButton(
+                            onClick = { showEditPostDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .testTag("post_quick_edit_btn_${post.id}"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.2.dp, SaffronPrimary),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "पोस्ट एडिट करें",
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "एडिट (Edit)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
+                                color = RoyalMaroon
+                            )
+                        }
+                    }
+                    if (onDeletePost != null) {
+                        OutlinedButton(
+                            onClick = { showDeletePostConfirmDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .testTag("post_quick_delete_btn_${post.id}"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.2.dp, Color(0xFFC62828)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color(0xFFFFEBEE),
+                                contentColor = Color(0xFFC62828)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteForever,
+                                contentDescription = "पोस्ट डिलीट करें",
+                                tint = Color(0xFFC62828),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "डिलीट (Delete)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
+                                color = Color(0xFFC62828)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+
             // Preview of latest comment if available
             if (post.comments.isNotEmpty()) {
                 val latest = post.comments.last()
@@ -1569,10 +1646,58 @@ fun SocialTimelinePostCard(
         }
     }
 
+    if (showDeletePostConfirmDialog && onDeletePost != null) {
+        AlertDialog(
+            onDismissRequest = { showDeletePostConfirmDialog = false },
+            containerColor = CardPureWhite,
+            title = {
+                Text(
+                    text = "🗑️ पोस्ट हटाएं (Delete Post)?",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFFC62828),
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "क्या आप वाकई इस पोस्ट को स्थायी रूप से हटाना चाहते हैं? यह ऐप और Firestore दोनों से तुरंत हट जाएगी।",
+                    color = TextDarkBrown,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeletePostConfirmDialog = false
+                        onDeletePost()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
+                ) {
+                    Text("हां, हटाएं (Delete)", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeletePostConfirmDialog = false }) {
+                    Text("रद्द करें", color = RoyalMaroon, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     if (showEditPostDialog && onEditPost != null) {
         var editedTitle by remember(post.id) { mutableStateOf(post.bannerTitleHindi) }
         var editedSubtitle by remember(post.id) { mutableStateOf(post.bannerSubtitleHindi) }
         var editedCaption by remember(post.id) { mutableStateOf(post.captionHindi) }
+        var editedMediaUri by remember(post.id) { mutableStateOf<String?>(null) }
+
+        val postImagePicker = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) {
+                editedMediaUri = uri.toString()
+            }
+        }
+        val previewMediaUrl = editedMediaUri ?: post.mediaUrl
 
         Dialog(onDismissRequest = { showEditPostDialog = false }) {
             Surface(
@@ -1582,7 +1707,9 @@ fun SocialTimelinePostCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier
+                        .padding(18.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
@@ -1591,6 +1718,37 @@ fun SocialTimelinePostCard(
                         fontSize = 16.sp,
                         color = RoyalMaroon
                     )
+                    if (isRenderableMediaUrl(previewMediaUrl)) {
+                        AsyncImage(
+                            model = toCoilImageModel(previewMediaUrl),
+                            contentDescription = "पोस्ट इमेज प्रीव्यू",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            postImagePicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.2.dp, SaffronPrimary)
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (editedMediaUri != null) "नई फ़ोटो चुनी गई (बदलें)" else "फ़ोटो बदलें / जोड़ें (Pick Image)",
+                            fontWeight = FontWeight.Bold,
+                            color = RoyalMaroon,
+                            fontSize = 12.5.sp
+                        )
+                    }
                     OutlinedTextField(
                         value = editedTitle,
                         onValueChange = { editedTitle = it },
@@ -1629,7 +1787,7 @@ fun SocialTimelinePostCard(
                         Button(
                             onClick = {
                                 showEditPostDialog = false
-                                onEditPost(editedTitle, editedSubtitle, editedCaption)
+                                onEditPost(editedTitle, editedSubtitle, editedCaption, editedMediaUri)
                             },
                             modifier = Modifier.weight(1.2f),
                             shape = RoundedCornerShape(12.dp),
@@ -1662,7 +1820,7 @@ fun VerticalReelsPlayerSection(
     onOpenStoriesOption: (() -> Unit)? = null,
     currentUserUid: String = "",
     isAdmin: Boolean = false,
-    onEditReel: ((reel: SocialReel, title: String, caption: String, audioTrack: String) -> Unit)? = null,
+    onEditReel: ((reel: SocialReel, title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit)? = null,
     onDeleteReel: ((SocialReel) -> Unit)? = null
 ) {
     var locallyBlockedAuthorIds by remember { mutableStateOf(setOf<String>()) }
@@ -1716,8 +1874,8 @@ fun VerticalReelsPlayerSection(
                 },
                 onOpenStoriesOption = onOpenStoriesOption,
                 canEditDelete = canManageReel,
-                onEditReel = if (onEditReel != null) { title, caption, audio ->
-                    onEditReel(reel, title, caption, audio)
+                onEditReel = if (onEditReel != null) { title, caption, audio, mediaUri ->
+                    onEditReel(reel, title, caption, audio, mediaUri)
                 } else null,
                 onDeleteReel = if (onDeleteReel != null) ({ onDeleteReel(reel) }) else null
             )
@@ -1739,17 +1897,12 @@ private fun _SingleReelFullScreenPage(
     onBlockReelAuthor: () -> Unit = {},
     onOpenStoriesOption: (() -> Unit)? = null,
     canEditDelete: Boolean = false,
-    onEditReel: ((title: String, caption: String, audioTrack: String) -> Unit)? = null,
+    onEditReel: ((title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit)? = null,
     onDeleteReel: (() -> Unit)? = null
 ) {
     var showEditReelDialog by remember { mutableStateOf(false) }
 
-    val hasRealReelMedia = reel.mediaUrl.trim().let {
-        it.startsWith("http://", ignoreCase = true) ||
-            it.startsWith("https://", ignoreCase = true) ||
-            it.startsWith("content://", ignoreCase = true) ||
-            it.startsWith("file://", ignoreCase = true)
-    }
+    val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
 
     Box(
         modifier = Modifier
@@ -1767,7 +1920,7 @@ private fun _SingleReelFullScreenPage(
     ) {
         if (hasRealReelMedia) {
             AsyncImage(
-                model = reel.mediaUrl,
+                model = toCoilImageModel(reel.mediaUrl),
                 contentDescription = reel.reelTitleHindi,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1910,6 +2063,16 @@ private fun _SingleReelFullScreenPage(
             var editedTitle by remember(reel.id) { mutableStateOf(reel.reelTitleHindi) }
             var editedCaption by remember(reel.id) { mutableStateOf(reel.captionHindi) }
             var editedAudio by remember(reel.id) { mutableStateOf(reel.audioTrackName) }
+            var editedMediaUri by remember(reel.id) { mutableStateOf<String?>(null) }
+
+            val reelImagePicker = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia()
+            ) { uri ->
+                if (uri != null) {
+                    editedMediaUri = uri.toString()
+                }
+            }
+            val previewMediaUrl = editedMediaUri ?: reel.mediaUrl
 
             Dialog(onDismissRequest = { showEditReelDialog = false }) {
                 Surface(
@@ -1919,7 +2082,9 @@ private fun _SingleReelFullScreenPage(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
+                        modifier = Modifier
+                            .padding(18.dp)
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
@@ -1928,6 +2093,37 @@ private fun _SingleReelFullScreenPage(
                             fontSize = 16.sp,
                             color = RoyalMaroon
                         )
+                        if (isRenderableMediaUrl(previewMediaUrl)) {
+                            AsyncImage(
+                                model = toCoilImageModel(previewMediaUrl),
+                                contentDescription = "रील प्रीव्यू",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(130.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                reelImagePicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.2.dp, SaffronPrimary)
+                        ) {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (editedMediaUri != null) "नई इमेज चुनी गई (बदलें)" else "रील इमेज/कवर बदलें",
+                                fontWeight = FontWeight.Bold,
+                                color = RoyalMaroon,
+                                fontSize = 12.5.sp
+                            )
+                        }
                         OutlinedTextField(
                             value = editedTitle,
                             onValueChange = { editedTitle = it },
@@ -1966,7 +2162,7 @@ private fun _SingleReelFullScreenPage(
                             Button(
                                 onClick = {
                                     showEditReelDialog = false
-                                    onEditReel(editedTitle, editedCaption, editedAudio)
+                                    onEditReel(editedTitle, editedCaption, editedAudio, editedMediaUri)
                                 },
                                 modifier = Modifier.weight(1.2f),
                                 shape = RoundedCornerShape(12.dp),

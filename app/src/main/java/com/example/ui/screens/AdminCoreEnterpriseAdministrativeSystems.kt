@@ -1918,15 +1918,10 @@ private fun _AdminAppOpenPopupBannerManagerCard(
                 )
             }
 
-            if (imageUrlInput.isNotBlank() && (
-                    imageUrlInput.startsWith("http", ignoreCase = true) ||
-                        imageUrlInput.startsWith("content://", ignoreCase = true) ||
-                        imageUrlInput.startsWith("file://", ignoreCase = true)
-                    )
-            ) {
+            if (com.example.ui.components.isRenderableMediaUrl(imageUrlInput)) {
                 Spacer(modifier = Modifier.height(8.dp))
                 AsyncImage(
-                    model = imageUrlInput,
+                    model = com.example.ui.components.toCoilImageModel(imageUrlInput),
                     contentDescription = "पॉपअप बैनर पूर्वावलोकन",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -2055,9 +2050,14 @@ private fun _AdminAppOpenPopupBannerManagerCard(
                 Column {
                     // Preview Banner Image
                     Box(modifier = Modifier.fillMaxWidth().height(140.dp)) {
+                        val previewData: Any = if (imageUrlInput.isNotBlank()) {
+                            com.example.ui.components.toCoilImageModel(imageUrlInput)
+                        } else {
+                            R.drawable.img_maa_jasma_shrine
+                        }
                         AsyncImage(
                             model = ImageRequest.Builder(context)
-                                .data(imageUrlInput.ifBlank { R.drawable.img_maa_jasma_shrine })
+                                .data(previewData)
                                 .crossfade(true)
                                 .placeholder(R.drawable.img_maa_jasma_shrine)
                                 .error(R.drawable.img_maa_jasma_shrine)

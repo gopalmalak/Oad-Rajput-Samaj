@@ -70,6 +70,11 @@ service cloud.firestore {
         && isNonEmptyString(data.fullName, 120)
         && isOptionalString(data, 'email', 160)
         && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'phoneNumber', 32)
+        && isOptionalString(data, 'mobile', 32)
+        && isOptionalString(data, 'userPhone', 32)
+        && isOptionalString(data, 'mobileNumber', 32)
+        && isOptionalString(data, 'contactPhone', 32)
         && isOptionalString(data, 'gotraOrLineage', 100)
         && isOptionalString(data, 'education', 160)
         && isOptionalString(data, 'state', 100)
@@ -78,7 +83,7 @@ service cloud.firestore {
         && isOptionalString(data, 'villageOrWard', 120)
         && isOptionalString(data, 'designation', 160)
         && isOptionalString(data, 'workLocation', 160)
-        && isOptionalString(data, 'photoUrl', 1000)
+        && isOptionalString(data, 'photoUrl', 500000)
         && isOptionalString(data, 'bloodGroup', 16)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt)
@@ -100,7 +105,7 @@ service cloud.firestore {
         && isOptionalString(data, 'designation', 160)
         && isOptionalString(data, 'workLocation', 160)
         && isOptionalString(data, 'publicPhoneIfAllowed', 32)
-        && isOptionalString(data, 'photoUrl', 1000)
+        && isOptionalString(data, 'photoUrl', 500000)
         && !('email' in data)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -114,7 +119,7 @@ service cloud.firestore {
         && isNonEmptyString(data.captionHindi, 3000)
         && isOptionalString(data, 'bannerTitleHindi', 200)
         && isOptionalString(data, 'bannerSubtitleHindi', 300)
-        && isOptionalString(data, 'mediaUrl', 1000)
+        && isOptionalString(data, 'mediaUrl', 600000)
         && data.likesCount is int && data.likesCount >= 0
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -127,7 +132,7 @@ service cloud.firestore {
         && isNonEmptyString(data.authorName, 120)
         && isNonEmptyString(data.reelTitleHindi, 200)
         && isOptionalString(data, 'captionHindi', 2000)
-        && isOptionalString(data, 'mediaUrl', 1000)
+        && isOptionalString(data, 'mediaUrl', 600000)
         && data.likesCount is int && data.likesCount >= 0
         && data.viewsCount is int && data.viewsCount >= 0
         && isValidTimestamp(data.createdAt)
@@ -141,7 +146,7 @@ service cloud.firestore {
         && isNonEmptyString(data.authorName, 120)
         && isNonEmptyString(data.titleHindi, 200)
         && isOptionalString(data, 'subtitleHindi', 500)
-        && isOptionalString(data, 'mediaUrl', 1000)
+        && isOptionalString(data, 'mediaUrl', 600000)
         && data.viewsCount is int && data.viewsCount >= 0
         && isValidTimestamp(data.createdAt);
     }

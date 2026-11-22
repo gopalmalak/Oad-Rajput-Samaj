@@ -535,12 +535,12 @@ fun OadRajputSamajAppRoot(
                                 onOpenLiveStreamRoom = {
                                     isLiveStreamRoomOpen = true
                                 },
-                                onEditPost = { postId, title, subtitle, caption ->
-                                    samajViewModel.editFeedPost(postId, title, subtitle, caption)
+                                onEditPost = { postId, title, subtitle, caption, newMediaUri ->
+                                    samajViewModel.editFeedPost(postId, title, subtitle, caption, newMediaUri = newMediaUri)
                                 },
                                 onDeletePost = samajViewModel::deleteFeedPost,
-                                onEditReel = { reel, title, caption, audioTrack ->
-                                    samajViewModel.editReel(reel.id, title, caption, audioTrack)
+                                onEditReel = { reel, title, caption, audioTrack, newMediaUri ->
+                                    samajViewModel.editReel(reel.id, title, caption, audioTrack, newMediaUri = newMediaUri)
                                 },
                                 onDeleteReel = { reel ->
                                     samajViewModel.deleteReel(reel.id)
@@ -585,8 +585,8 @@ fun OadRajputSamajAppRoot(
                                 },
                                 currentUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
                                 isAdmin = uiState.isAdminLoggedIn,
-                                onEditReel = { reel, title, caption, audioTrack ->
-                                    samajViewModel.editReel(reel.id, title, caption, audioTrack)
+                                onEditReel = { reel, title, caption, audioTrack, newMediaUri ->
+                                    samajViewModel.editReel(reel.id, title, caption, audioTrack, newMediaUri = newMediaUri)
                                 },
                                 onDeleteReel = { reel ->
                                     samajViewModel.deleteReel(reel.id)
@@ -698,6 +698,14 @@ fun OadRajputSamajAppRoot(
                             onAddPostComment = samajViewModel::addPostComment,
                             onToggleReelLike = samajViewModel::toggleReelLike,
                             onAddReelComment = samajViewModel::addReelComment,
+                            onEditPost = { postId, title, subtitle, caption, newMediaUri ->
+                                samajViewModel.editFeedPost(postId, title, subtitle, caption, newMediaUri = newMediaUri)
+                            },
+                            onDeletePost = samajViewModel::deleteFeedPost,
+                            onEditReel = { reelId, title, caption, audioTrack, newMediaUri ->
+                                samajViewModel.editReel(reelId, title, caption, audioTrack, newMediaUri = newMediaUri)
+                            },
+                            onDeleteReel = samajViewModel::deleteReel,
                             onSharePost = { samajViewModel.toggleReferralSheet(true) },
                             onToggleDigitalIdOrientation = samajViewModel::toggleDigitalIdOrientation,
                             onSetShowDigitalIdModal = samajViewModel::setShowDigitalIdModalInProfile,
@@ -740,7 +748,7 @@ fun OadRajputSamajAppRoot(
             releaseNotesHindi = uiState.versionControlConfig.releaseNotesHindi,
             playStoreUrl = uiState.versionControlConfig.playStoreUrl,
             onSimulateUpdateToLatest = {
-                samajViewModel.setSimulatedClientVersionCode(9)
+                samajViewModel.setSimulatedClientVersionCode(10)
             }
         )
     }
@@ -1610,9 +1618,14 @@ fun AppOpenAnnouncementPopupDialog(
                         }
                         .testTag("popup_banner_clickable_image")
                 ) {
+                    val popupBannerModel: Any = if (config.imageUrl.isNotBlank()) {
+                        com.example.ui.components.toCoilImageModel(config.imageUrl)
+                    } else {
+                        R.drawable.img_maa_jasma_shrine
+                    }
                     AsyncImage(
                         model = ImageRequest.Builder(context)
-                            .data(config.imageUrl.ifBlank { R.drawable.img_maa_jasma_shrine })
+                            .data(popupBannerModel)
                             .crossfade(true)
                             .placeholder(R.drawable.img_maa_jasma_shrine)
                             .error(R.drawable.img_maa_jasma_shrine)

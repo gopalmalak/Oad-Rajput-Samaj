@@ -1101,11 +1101,21 @@ fun AdminGeographicalDirectoryConsoleCard(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     filteredMembers.forEach { member ->
+                        val resolvedRealPhone = remember(member.uid, member.publicPhoneIfAllowed, uiState.adminUsersByUid) {
+                            val fromAdminUsers = uiState.adminUsersByUid[member.uid]?.publicPhoneIfAllowed?.trim().orEmpty()
+                            val fromMember = member.publicPhoneIfAllowed.trim()
+                            when {
+                                fromAdminUsers.isNotBlank() && !fromAdminUsers.contains("••••") -> fromAdminUsers
+                                fromMember.isNotBlank() && !fromMember.contains("••••") -> fromMember
+                                else -> ""
+                            }
+                        }
                         _AdminMemberDirectoryResultCard(
                             member = member,
+                            resolvedRealPhone = resolvedRealPhone,
                             isBlocked = member.uid in uiState.blockedMemberIds,
                             onCallDirect = {
-                                val phoneToCall = member.publicPhoneIfAllowed.trim()
+                                val phoneToCall = resolvedRealPhone.trim()
                                 if (phoneToCall.isNotBlank()) {
                                     val dialIntent = Intent(
                                         Intent.ACTION_DIAL,
@@ -1135,13 +1145,15 @@ fun AdminGeographicalDirectoryConsoleCard(
 @Composable
 private fun _AdminMemberDirectoryResultCard(
     member: SamajMember,
+    resolvedRealPhone: String,
     isBlocked: Boolean,
     onCallDirect: () -> Unit,
     onToggleVerifyShield: () -> Unit,
     onToggleBlock: () -> Unit
 ) {
-    val unmaskedPhone = remember(member.publicPhoneIfAllowed, member.maskedPhoneHint) {
-        member.publicPhoneIfAllowed.trim()
+    val unmaskedPhone = remember(resolvedRealPhone, member.publicPhoneIfAllowed, member.maskedPhoneHint) {
+        resolvedRealPhone.trim()
+            .ifBlank { member.publicPhoneIfAllowed.trim().takeUnless { it.contains("••••") }.orEmpty() }
             .ifBlank { member.maskedPhoneHint.trim() }
             .ifBlank { "मोबाइल नंबर उपलब्ध नहीं" }
     }
@@ -2251,14 +2263,9 @@ fun AdminAppOpenActionableBannerCard(
                 )
             }
 
-            if (bannerImageUrl.isNotBlank() && (
-                    bannerImageUrl.startsWith("http", ignoreCase = true) ||
-                        bannerImageUrl.startsWith("content://", ignoreCase = true) ||
-                        bannerImageUrl.startsWith("file://", ignoreCase = true)
-                    )
-            ) {
+            if (com.example.ui.components.isRenderableMediaUrl(bannerImageUrl)) {
                 AsyncImage(
-                    model = bannerImageUrl,
+                    model = com.example.ui.components.toCoilImageModel(bannerImageUrl),
                     contentDescription = "पॉपअप बैनर फोटो पूर्वावलोकन",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

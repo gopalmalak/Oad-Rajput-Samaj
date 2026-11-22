@@ -137,9 +137,9 @@ fun HomeHistoryScreen(
     onOpenLiveTrackingScreen: () -> Unit = {},
     liveViewerCount: Int = 0,
     onOpenLiveStreamRoom: () -> Unit = {},
-    onEditPost: (postId: String, title: String, subtitle: String, caption: String) -> Unit = { _, _, _, _ -> },
+    onEditPost: (postId: String, title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
     onDeletePost: (postId: String) -> Unit = {},
-    onEditReel: (reel: SocialReel, title: String, caption: String, audioTrack: String) -> Unit = { _, _, _, _ -> },
+    onEditReel: (reel: SocialReel, title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
     onDeleteReel: (reel: SocialReel) -> Unit = {},
     onRefreshData: () -> Unit = {}
 ) {
@@ -668,8 +668,8 @@ fun HomeHistoryScreen(
                                     onBlockUser(post.authorId, post.authorName)
                                 },
                                 canEditDelete = canModifyPost,
-                                onEditPost = { title, subtitle, caption ->
-                                    onEditPost(post.id, title, subtitle, caption)
+                                onEditPost = { title, subtitle, caption, newMediaUri ->
+                                    onEditPost(post.id, title, subtitle, caption, newMediaUri)
                                 },
                                 onDeletePost = {
                                     onDeletePost(post.id)

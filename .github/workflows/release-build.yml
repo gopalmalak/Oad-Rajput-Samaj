@@ -30,11 +30,11 @@ jobs:
           find . -type f -name "libs.versions.toml" -exec sed -i 's/"2.3.5"/"2.0.20-1.0.24"/g' {} +
           find . -type f -name "build.gradle.kts" -exec sed -i 's/2.3.5/2.0.20-1.0.24/g' {} +
 
-          # 2. Bump versionCode to 9 and versionName to 1.0.8
-          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 9/g' app/build.gradle.kts
-          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.8"/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 9/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.8"/g' app/build.gradle.kts
+          # 2. Bump versionCode to 10 and versionName to 1.0.9
+          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 10/g' app/build.gradle.kts
+          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.9"/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 10/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.9"/g' app/build.gradle.kts
 
           # 3. Disable R8/ProGuard minification to prevent release crash
           sed -i 's/isMinifyEnabled = true/isMinifyEnabled = false/g' app/build.gradle.kts
