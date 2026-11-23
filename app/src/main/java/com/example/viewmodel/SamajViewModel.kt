@@ -1042,10 +1042,10 @@ class SamajViewModel : ViewModel() {
                     .filter { it.isGroupCall && it.roomId.isNotBlank() && (it.status == CallStatus.CONNECTED || it.status == CallStatus.RINGING) }
                     .associateBy { it.roomId }
                 val directIncoming = liveCalls.firstOrNull {
-                    !it.isGroupCall &&
-                        it.calleeUid == uid &&
-                        it.callerUid != uid &&
-                        it.status == CallStatus.RINGING
+                    it.callerUid != uid &&
+                        it.status == CallStatus.RINGING &&
+                        ((!it.isGroupCall && it.calleeUid == uid) ||
+                            (it.isGroupCall && uid in it.participantUids && uid !in it.activeParticipantUids))
                 }
                 _uiState.update { state ->
                     state.copy(

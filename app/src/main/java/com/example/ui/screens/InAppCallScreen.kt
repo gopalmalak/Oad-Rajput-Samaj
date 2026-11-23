@@ -3,7 +3,9 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -255,14 +257,31 @@ fun InAppCallScreen(
         }
     }
 
-    // Real Android AudioManager communication mode + speaker/earpiece/Bluetooth routing
+    // Real Android AudioManager communication mode + speaker/earpiece/Bluetooth routing + AudioFocus
     DisposableEffect(callSession.callId) {
         val audioManager = runCatching {
             context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         }.getOrNull()
         val previousMode = runCatching { audioManager?.mode ?: AudioManager.MODE_NORMAL }.getOrDefault(AudioManager.MODE_NORMAL)
 
+        val audioFocusRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val playbackAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(playbackAttributes)
+                .setAcceptsDelayedFocusGain(false)
+                .build()
+        } else null
+
         runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                audioManager?.requestAudioFocus(audioFocusRequest)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager?.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
             audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
             applyAudioOutputRouting(audioManager, isVideoCall)
             audioManager?.isMicrophoneMute = false
@@ -273,9 +292,15 @@ fun InAppCallScreen(
                 audioManager?.isMicrophoneMute = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     audioManager?.clearCommunicationDevice()
+                }
+                @Suppress("DEPRECATION")
+                audioManager?.isSpeakerphoneOn = false
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                    audioManager?.abandonAudioFocusRequest(audioFocusRequest)
                 } else {
                     @Suppress("DEPRECATION")
-                    audioManager?.isSpeakerphoneOn = false
+                    audioManager?.abandonAudioFocus(null)
                 }
                 audioManager?.mode = previousMode
             }
@@ -627,12 +652,30 @@ fun InAppCallScreen(
                                 )
                             }
 
-                            if (callSession.activeParticipantNames.isNotEmpty()) {
+                            val joinedList = remember(callSession.activeParticipantNames, callSession.activeParticipantUids, allMembers) {
+                                val fromNames = callSession.activeParticipantNames.filter { it.isNotBlank() }
+                                if (fromNames.isNotEmpty()) {
+                                    fromNames.distinct()
+                                } else {
+                                    val memberMap = allMembers.associate { it.uid to it.fullName }
+                                    val mapped = callSession.activeParticipantUids.mapNotNull { uid -> memberMap[uid]?.takeIf { it.isNotBlank() } }
+                                    if (mapped.isNotEmpty()) mapped.distinct() else listOf("आप (You)")
+                                }
+                            }
+
+                            // 1. Live Joined Members
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "🟢 जुड़ चुके सदस्य (${callSession.joinedMembersCount}):",
+                                    color = Color(0xFF69F0AE),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     contentPadding = PaddingValues(horizontal = 2.dp)
                                 ) {
-                                    items(callSession.activeParticipantNames.distinct()) { joinedName ->
+                                    items(joinedList) { joinedName ->
                                         Surface(
                                             color = CallGreen.copy(alpha = 0.35f),
                                             shape = RoundedCornerShape(10.dp),
@@ -647,19 +690,41 @@ fun InAppCallScreen(
                                             )
                                         }
                                     }
-                                    items(remainingInvitedNames.take(12)) { waitingName ->
-                                        Surface(
-                                            color = Color.White.copy(alpha = 0.12f),
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, SoftGoldCream.copy(alpha = 0.45f))
-                                        ) {
-                                            Text(
-                                                text = "⏳ $waitingName",
-                                                color = SoftGoldCream,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
+                                }
+                            }
+
+                            // 2. Remaining Members Waiting to Join
+                            if (callSession.remainingGroupMembersCount > 0 || remainingInvitedNames.isNotEmpty()) {
+                                val waitingList = if (remainingInvitedNames.isNotEmpty()) {
+                                    remainingInvitedNames
+                                } else {
+                                    List(callSession.remainingGroupMembersCount) { idx -> "समाज सदस्य #${idx + 1}" }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "⏳ बाकी सदस्य (${callSession.remainingGroupMembersCount}):",
+                                        color = Color(0xFFFFCC80),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        contentPadding = PaddingValues(horizontal = 2.dp)
+                                    ) {
+                                        items(waitingList.take(24)) { waitingName ->
+                                            Surface(
+                                                color = Color.White.copy(alpha = 0.12f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, SoftGoldCream.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    text = "⏳ $waitingName",
+                                                    color = SoftGoldCream,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1104,6 +1169,9 @@ private fun _CallControlCircleButton(
 private fun applyAudioOutputRouting(audioManager: AudioManager?, enableSpeaker: Boolean) {
     if (audioManager == null) return
     runCatching {
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = enableSpeaker
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val devices = audioManager.availableCommunicationDevices
             val targetDevice = if (enableSpeaker) {
@@ -1119,9 +1187,6 @@ private fun applyAudioOutputRouting(audioManager: AudioManager?, enableSpeaker: 
             } else {
                 audioManager.clearCommunicationDevice()
             }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = enableSpeaker
         }
     }
 }

@@ -182,6 +182,17 @@ class IncomingCallActivity : ComponentActivity() {
 
     private fun handleDeclineCall(callId: String) {
         SamajCallForegroundService.stopCallService(this)
+        if (callId.isNotBlank()) {
+            runCatching {
+                val db = FirebaseSamajRepository.getFirestoreInstance(applicationContext)
+                db.collection("calls").document(callId).update(
+                    mapOf(
+                        "status" to "DECLINED",
+                        "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }
         val declineIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(SamajCallForegroundService.EXTRA_CALL_ACTION, "DECLINE")

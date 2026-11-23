@@ -25,6 +25,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.FirebaseSamajRepository
+import com.google.firebase.firestore.FieldValue
 
 /**
  * Foreground Service managing:
@@ -200,13 +202,25 @@ class SamajCallForegroundService : Service() {
             ACTION_DECLINE_CALL -> {
                 stopRingtoneAndVibration()
                 currentRingingCallId = null
+                val targetCallId = callId.ifBlank { activeCallId }
+                if (targetCallId.isNotBlank()) {
+                    runCatching {
+                        val db = FirebaseSamajRepository.getFirestoreInstance(applicationContext)
+                        db.collection("calls").document(targetCallId).update(
+                            mapOf(
+                                "status" to "DECLINED",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
                 val launchMain = Intent(this, MainActivity::class.java).apply {
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP
                     )
                     putExtra(EXTRA_CALL_ACTION, "DECLINE")
-                    putExtra(EXTRA_CALL_ID, callId.ifBlank { activeCallId })
+                    putExtra(EXTRA_CALL_ID, targetCallId)
                 }
                 runCatching { startActivity(launchMain) }
                 stopForeground(STOP_FOREGROUND_REMOVE)

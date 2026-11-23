@@ -126,9 +126,44 @@ class WebRtcCallEngine(
         if (peerConnectionFactory == null) {
             ensureFactoryGlobals(appContext)
             try {
+                val useHardwareAec = JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
+                val useHardwareNs = JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
+
                 val adm = JavaAudioDeviceModule.builder(appContext)
-                    .setUseHardwareAcousticEchoCanceler(true)
-                    .setUseHardwareNoiseSuppressor(true)
+                    .setUseHardwareAcousticEchoCanceler(useHardwareAec)
+                    .setUseHardwareNoiseSuppressor(useHardwareNs)
+                    .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                        override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                            Log.e(TAG, "Audio record init error: $errorMessage")
+                        }
+
+                        override fun onWebRtcAudioRecordStartError(
+                            errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                            errorMessage: String?
+                        ) {
+                            Log.e(TAG, "Audio record start error: $errorCode: $errorMessage")
+                        }
+
+                        override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                            Log.e(TAG, "Audio record error: $errorMessage")
+                        }
+                    })
+                    .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                        override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                            Log.e(TAG, "Audio track init error: $errorMessage")
+                        }
+
+                        override fun onWebRtcAudioTrackStartError(
+                            errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                            errorMessage: String?
+                        ) {
+                            Log.e(TAG, "Audio track start error: $errorCode: $errorMessage")
+                        }
+
+                        override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                            Log.e(TAG, "Audio track error: $errorMessage")
+                        }
+                    })
                     .createAudioDeviceModule()
                 audioDeviceModule = adm
 
@@ -228,7 +263,6 @@ class WebRtcCallEngine(
     fun setMicrophoneMuted(muted: Boolean) {
         _state.update { it.copy(isMicMuted = muted) }
         runCatching { localAudioTrack?.setEnabled(!muted) }
-        runCatching { audioDeviceModule?.setMicrophoneMute(muted) }
     }
 
     fun setVideoEnabled(enabled: Boolean) {
@@ -327,7 +361,8 @@ class WebRtcCallEngine(
 
             "ICE" -> {
                 if (signal.candidate.isBlank()) return
-                val ice = IceCandidate(signal.sdpMid, signal.sdpMLineIndex, signal.candidate)
+                val mid = signal.sdpMid.takeIf { it.isNotBlank() }
+                val ice = IceCandidate(mid, signal.sdpMLineIndex, signal.candidate)
                 if (remoteDescriptionApplied[remoteUid] == true) {
                     runCatching { pc.addIceCandidate(ice) }
                 } else {
@@ -353,6 +388,7 @@ class WebRtcCallEngine(
             iceTransportsType = PeerConnection.IceTransportsType.ALL
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
         }
 
         val pc = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -436,6 +472,28 @@ class WebRtcCallEngine(
             override fun onRenegotiationNeeded() = Unit
         }) ?: return null
 
+        // Add explicit UNIFIED_PLAN transceivers for two-way audio and video
+        val hasAudioTransceiver = pc.transceivers.any { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+        if (!hasAudioTransceiver) {
+            runCatching {
+                pc.addTransceiver(
+                    MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                )
+            }
+        }
+        if (callType == CallType.VIDEO) {
+            val hasVideoTransceiver = pc.transceivers.any { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+            if (!hasVideoTransceiver) {
+                runCatching {
+                    pc.addTransceiver(
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                        RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                    )
+                }
+            }
+        }
+
         attachLocalTracksToPeerConnection(pc)
         peerConnections[remoteUid] = pc
         return pc
@@ -443,18 +501,26 @@ class WebRtcCallEngine(
 
     private fun attachLocalTracksToPeerConnection(pc: PeerConnection) {
         val streamIds = listOf("ARDAMS_$localUid")
-        val existingTrackIds = runCatching {
-            pc.senders.mapNotNull { it.track()?.id() }.toSet()
-        }.getOrDefault(emptySet())
-
         localAudioTrack?.let { audio ->
-            if (audio.id() !in existingTrackIds) {
-                runCatching { pc.addTrack(audio, streamIds) }
+            val existingSender = pc.senders.firstOrNull { it.track()?.kind() == "audio" }
+            if (existingSender != null) {
+                runCatching { existingSender.setTrack(audio, true) }
+            } else {
+                val existingTrackIds = runCatching { pc.senders.mapNotNull { it.track()?.id() }.toSet() }.getOrDefault(emptySet())
+                if (audio.id() !in existingTrackIds) {
+                    runCatching { pc.addTrack(audio, streamIds) }
+                }
             }
         }
         localVideoTrack?.let { video ->
-            if (video.id() !in existingTrackIds) {
-                runCatching { pc.addTrack(video, streamIds) }
+            val existingSender = pc.senders.firstOrNull { it.track()?.kind() == "video" }
+            if (existingSender != null) {
+                runCatching { existingSender.setTrack(video, true) }
+            } else {
+                val existingTrackIds = runCatching { pc.senders.mapNotNull { it.track()?.id() }.toSet() }.getOrDefault(emptySet())
+                if (video.id() !in existingTrackIds) {
+                    runCatching { pc.addTrack(video, streamIds) }
+                }
             }
         }
     }
@@ -464,7 +530,7 @@ class WebRtcCallEngine(
             is AudioTrack -> {
                 runCatching {
                     track.setEnabled(true)
-                    track.setVolume(10.0)
+                    track.setVolume(1.0)
                 }
             }
 
