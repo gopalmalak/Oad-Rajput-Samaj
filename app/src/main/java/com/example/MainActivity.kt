@@ -107,6 +107,8 @@ import com.example.ui.components.AdMobConfig
 import com.example.ui.components.AdminEmailPasswordLoginDialog
 import com.example.ui.components.BannerAdView
 import com.example.ui.components.KeystoreFingerprintExtractor
+import com.example.ui.components.PlayFlexibleUpdateOverlayBanner
+import com.example.ui.components.PlayInAppUpdateController
 import com.example.ui.components.PrivacyPolicyAndTermsDialog
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CreateContentBottomSheet
@@ -156,6 +158,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var playInAppUpdateController: PlayInAppUpdateController? = null
+
+    private val playUpdateResultLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        runCatching {
+            playInAppUpdateController?.onUpdateFlowResult(result.resultCode)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -168,6 +180,13 @@ class MainActivity : ComponentActivity() {
 
         runCatching { enableEdgeToEdge() }
 
+        // Initialize Google Play In-App Update (Flexible flow) safely — never crashes on non-Play/offline
+        val updateController = runCatching {
+            PlayInAppUpdateController(this, playUpdateResultLauncher)
+        }.getOrNull()
+        playInAppUpdateController = updateController
+        updateController?.checkForFlexibleUpdate(isManualCheck = false)
+
         // Prepare WebView cache directories and initialize MobileAds safely once on IO thread
         lifecycleScope.launch(Dispatchers.IO) {
             AdMobConfig.initializeSdkSafely(applicationContext)
@@ -175,15 +194,53 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MyApplicationTheme {
-                OadRajputSamajAppRoot()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    OadRajputSamajAppRoot(
+                        onCheckForPlayUpdate = { onResult ->
+                            val ctrl = playInAppUpdateController
+                            if (ctrl != null) {
+                                ctrl.checkForFlexibleUpdate(
+                                    isManualCheck = true,
+                                    onManualCheckResult = onResult
+                                )
+                            } else {
+                                onResult("गूगल प्ले अपडेट सेवा उपलब्ध नहीं है।")
+                            }
+                        }
+                    )
+                    if (updateController != null) {
+                        val playUpdateState by updateController.uiState.collectAsStateWithLifecycle()
+                        PlayFlexibleUpdateOverlayBanner(
+                            state = playUpdateState,
+                            onLaterClick = { updateController.dismissInstallPromptForLater() },
+                            onInstallAndRestartClick = { updateController.completeDownloadedUpdate() },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+                }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        runCatching {
+            playInAppUpdateController?.onResumeCheck()
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching {
+            playInAppUpdateController?.release()
+        }
+        super.onDestroy()
     }
 }
 
 @Composable
 fun OadRajputSamajAppRoot(
-    samajViewModel: SamajViewModel = viewModel()
+    samajViewModel: SamajViewModel = viewModel(),
+    onCheckForPlayUpdate: ((String) -> Unit) -> Unit = {}
 ) {
     val uiState by samajViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -442,7 +499,8 @@ fun OadRajputSamajAppRoot(
             onSignOut = {
                 samajViewModel.setShowSettingsScreen(false)
                 samajViewModel.signOutUser()
-            }
+            },
+            onCheckForPlayUpdate = onCheckForPlayUpdate
         )
         if (showSettingsPrivacyPolicyDialog) {
             PrivacyPolicyAndTermsDialog(

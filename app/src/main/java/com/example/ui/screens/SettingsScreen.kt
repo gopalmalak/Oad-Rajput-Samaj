@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,7 +97,8 @@ fun SettingsScreen(
     onOpenAdminPortal: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onDeleteAccountAndData: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onCheckForPlayUpdate: ((String) -> Unit) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -470,6 +472,18 @@ fun SettingsScreen(
                                 permissionsLauncher.launch(perms)
                             },
                             testTag = "settings_permissions_row"
+                        )
+
+                        _SettingsActionRow(
+                            icon = Icons.Default.SystemUpdate,
+                            title = "गूगल प्ले ऐप अपडेट जाँचें (Check Update)",
+                            subtitle = "वर्तमान संस्करण: v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
+                            onClick = {
+                                onCheckForPlayUpdate { statusMsg ->
+                                    Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            testTag = "settings_check_update_row"
                         )
 
                         if (uiState.adminRole != AdminRole.NONE) {

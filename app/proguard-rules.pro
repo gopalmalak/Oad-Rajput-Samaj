@@ -124,3 +124,9 @@
 -dontwarn android.adservices.**
 -dontwarn androidx.privacysandbox.**
 -dontwarn coil.**
+
+# ------------------------------------------------------------------------------
+# Google Play In-App Updates (Play Core app-update / app-update-ktx)
+# ------------------------------------------------------------------------------
+-keep class com.google.android.play.core.** { *; }
+-dontwarn com.google.android.play.core.**
