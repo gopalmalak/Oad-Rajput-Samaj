@@ -88,9 +88,12 @@ import com.example.R
 import com.example.model.SamajMember
 import com.example.model.SocialPost
 import com.example.model.SocialReel
+import com.example.ui.components.InAppVideoPlayerBox
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.RobustRemoteMediaImage
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.isRenderableMediaUrl
+import com.example.ui.components.isVideoMediaUrl
 import com.example.ui.components.toCoilImageModel
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -425,13 +428,43 @@ private fun _SquarePostGridItem(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             val hasRealMedia = isRenderableMediaUrl(post.mediaUrl)
-            if (hasRealMedia) {
-                AsyncImage(
-                    model = toCoilImageModel(post.mediaUrl),
+            val isVideo = isVideoMediaUrl(post.mediaUrl, post.mediaType)
+            if (hasRealMedia && !isVideo) {
+                RobustRemoteMediaImage(
+                    url = post.mediaUrl,
                     contentDescription = post.bannerTitleHindi,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (hasRealMedia && isVideo) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(DeepMaroon, Color(0xFF1A0609)))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayCircleFilled,
+                            contentDescription = "वीडियो पोस्ट",
+                            tint = BrightGold,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = post.bannerTitleHindi.ifBlank { "वीडियो" }.take(22),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             } else if (post.useMaaJasmaPhoto) {
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
@@ -568,13 +601,43 @@ private fun _VerticalReelGridItem(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-            if (hasRealReelMedia) {
-                AsyncImage(
-                    model = toCoilImageModel(reel.mediaUrl),
+            val isVideoReel = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
+            if (hasRealReelMedia && !isVideoReel) {
+                RobustRemoteMediaImage(
+                    url = reel.mediaUrl,
                     contentDescription = reel.reelTitleHindi,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (hasRealReelMedia && isVideoReel) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(DeepMaroon, Color(0xFF180508)))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayCircleFilled,
+                            contentDescription = "वीडियो रील",
+                            tint = BrightGold,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = reel.reelTitleHindi.take(26),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             } else if (reel.useMaaJasmaPhoto) {
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
@@ -872,51 +935,43 @@ private fun _SinglePostDetailDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Post Banner / Murti
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.5.dp, HeritageGold),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val hasRealPostPhoto = isRenderableMediaUrl(post.mediaUrl)
-                    if (hasRealPostPhoto) {
-                        AsyncImage(
-                            model = toCoilImageModel(post.mediaUrl),
-                            contentDescription = post.bannerTitleHindi,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                        )
-                    } else if (post.useMaaJasmaPhoto) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
-                            contentDescription = post.bannerTitleHindi,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(160.dp)
-                                .background(Brush.verticalGradient(listOf(RoyalMaroon, DeepSaffron)))
-                                .padding(16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Default.WbSunny, contentDescription = null, tint = BrightGold, modifier = Modifier.size(36.dp))
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = post.bannerTitleHindi,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                // Post Media (Real Video / Image / Maa Jasma — Zero Blank Boxes for Text-Only Posts)
+                val hasRealPostMedia = isRenderableMediaUrl(post.mediaUrl)
+                val isPostVideo = isVideoMediaUrl(post.mediaUrl, post.mediaType)
+                if (hasRealPostMedia || post.useMaaJasmaPhoto) {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.5.dp, HeritageGold),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (hasRealPostMedia && isPostVideo) {
+                            InAppVideoPlayerBox(
+                                videoUrl = post.mediaUrl,
+                                autoPlay = true,
+                                loop = true,
+                                showControls = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(240.dp)
+                            )
+                        } else if (hasRealPostMedia) {
+                            RobustRemoteMediaImage(
+                                url = post.mediaUrl,
+                                contentDescription = post.bannerTitleHindi,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(230.dp)
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
+                                contentDescription = post.bannerTitleHindi,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                            )
                         }
                     }
                 }
@@ -1279,11 +1334,20 @@ private fun _SingleReelDetailDialog(
                 .height(580.dp)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Background Media / Murti / Theme
+                // Background Media / Video / Murti / Theme
                 val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-                if (hasRealReelMedia) {
-                    AsyncImage(
-                        model = toCoilImageModel(reel.mediaUrl),
+                val isReelVideo = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
+                if (hasRealReelMedia && isReelVideo) {
+                    InAppVideoPlayerBox(
+                        videoUrl = reel.mediaUrl,
+                        autoPlay = true,
+                        loop = true,
+                        showControls = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (hasRealReelMedia) {
+                    RobustRemoteMediaImage(
+                        url = reel.mediaUrl,
                         contentDescription = reel.reelTitleHindi,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -21,8 +21,10 @@ import com.example.model.AreaType
 import com.example.model.BloodDonorRecord
 import com.example.model.BloodGroup
 import com.example.model.BloodSosRequest
+import com.example.call.SamajCallForegroundService
 import com.example.model.BroadcastTargetScope
 import com.example.model.CallSession
+import com.example.model.CallSignalMessage
 import com.example.model.CallStatus
 import com.example.model.CallType
 import com.example.model.ChatMediaType
@@ -100,6 +102,7 @@ import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.auth
+import com.google.firebase.messaging.FirebaseMessaging
 import java.util.concurrent.TimeUnit
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -359,6 +362,7 @@ data class SamajUiState(
     val activeCallSession: CallSession? = null,
     val incomingCallSession: CallSession? = null,
     val liveGroupCallsByRoomId: Map<String, CallSession> = emptyMap(),
+    val activeCallSignals: List<CallSignalMessage> = emptyList(),
 
     // Profile & Bio-Data Editor State
     val selectedProfileTab: Int = 0,
@@ -545,6 +549,12 @@ class SamajViewModel : ViewModel() {
     private var activeCallJob: Job? = null
 
     @Transient
+    private var activeCallSignalsJob: Job? = null
+
+    @Transient
+    private var appContextRef: android.content.Context? = null
+
+    @Transient
     private var lastAutoJoinKey: String? = null
 
     @Transient
@@ -596,6 +606,7 @@ class SamajViewModel : ViewModel() {
     }
 
     fun syncWithRepository(context: android.content.Context) {
+        appContextRef = context.applicationContext
         try {
             val savedLang = SamajLocalization.loadSavedLanguage(context)
             _uiState.update { it.copy(selectedLanguage = savedLang) }
@@ -720,6 +731,7 @@ class SamajViewModel : ViewModel() {
         email: String?
     ) {
         if (uid.isBlank()) return
+        appContextRef = context.applicationContext
         val repo = try {
             ensureRepo(context)
         } catch (t: Throwable) {
@@ -762,6 +774,17 @@ class SamajViewModel : ViewModel() {
             webSocketManager.incomingEvents.collect { evt ->
                 if (evt.type != RealtimeEventType.HEARTBEAT) {
                     webSocketManager.markFirestoreLivePulse(evt.summaryHindi.ifBlank { "लाइव अपडेट सिंक हुआ" })
+                }
+            }
+        }
+
+        // 0B. Register FCM Token so background / lock-screen calls ring even when app is closed
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    viewModelScope.launch(safeSyncExceptionHandler) {
+                        repo.saveUserFcmToken(uid, token)
+                    }
                 }
             }
         }
@@ -1030,6 +1053,22 @@ class SamajViewModel : ViewModel() {
                         incomingCallSession = if (state.activeCallSession == null) directIncoming else null
                     )
                 }
+                val ctx = appContextRef
+                val currentActive = _uiState.value.activeCallSession
+                if (ctx != null) {
+                    if (currentActive == null && directIncoming != null && directIncoming.status == CallStatus.RINGING) {
+                        SamajCallForegroundService.startIncomingCall(
+                            context = ctx,
+                            callId = directIncoming.callId,
+                            callerName = directIncoming.callerName.ifBlank { "समाज सदस्य" },
+                            callType = directIncoming.callType.name,
+                            isGroupCall = directIncoming.isGroupCall,
+                            groupTitle = directIncoming.groupTitle
+                        )
+                    } else if (currentActive == null && directIncoming == null) {
+                        SamajCallForegroundService.stopCallService(ctx)
+                    }
+                }
             }
         }
 
@@ -1153,6 +1192,9 @@ class SamajViewModel : ViewModel() {
         activeChatMessagesJob = null
         activeCallJob?.cancel()
         activeCallJob = null
+        activeCallSignalsJob?.cancel()
+        activeCallSignalsJob = null
+        appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
         lastAutoJoinKey = null
         activeSyncedUid = null
     }
@@ -2894,7 +2936,30 @@ class SamajViewModel : ViewModel() {
             return
         }
 
-        val participants = (room.participantUids + myUid).distinct()
+        // Compute real regional group members count & names for State/District Group Calls
+        val regionalMembers = state.allMembers.filter { member ->
+            val stateMatch = room.stateName.isBlank() ||
+                member.state.equals(room.stateName, ignoreCase = true) ||
+                member.state.contains(room.stateName, ignoreCase = true) ||
+                room.stateName.contains(member.state, ignoreCase = true)
+            val districtMatch = room.districtName.isBlank() ||
+                member.district.equals(room.districtName, ignoreCase = true) ||
+                member.district.contains(room.districtName, ignoreCase = true) ||
+                room.districtName.contains(member.district, ignoreCase = true)
+            when {
+                room.groupScope.equals("DISTRICT", ignoreCase = true) -> stateMatch && districtMatch
+                room.groupScope.equals("STATE", ignoreCase = true) -> stateMatch
+                else -> member.uid in room.participantUids
+            }
+        }
+        val participants = (room.participantUids + regionalMembers.map { it.uid } + myUid)
+            .filter { it.isNotBlank() }
+            .distinct()
+        val invitedNames = (regionalMembers.map { it.fullName } + myName)
+            .filter { it.isNotBlank() }
+            .distinct()
+        val resolvedTotalCount = maxOf(participants.size, invitedNames.size, 1)
+
         val draftGroupCall = CallSession(
             callId = "gcall_${room.chatId.take(28)}_${System.currentTimeMillis()}",
             roomId = room.chatId,
@@ -2907,12 +2972,14 @@ class SamajViewModel : ViewModel() {
             calleeName = room.title,
             groupTitle = room.title,
             participantUids = participants,
+            invitedParticipantNames = invitedNames,
+            totalGroupMembersCount = resolvedTotalCount,
             activeParticipantUids = listOf(myUid),
             activeParticipantNames = listOf(myName),
             status = CallStatus.CONNECTING,
             isIncoming = false
         )
-        _uiState.update { it.copy(activeCallSession = draftGroupCall, incomingCallSession = null) }
+        _uiState.update { it.copy(activeCallSession = draftGroupCall, incomingCallSession = null, activeCallSignals = emptyList()) }
         viewModelScope.launch(safeSyncExceptionHandler) {
             repo.initiateCall(draftGroupCall).onSuccess { liveSession ->
                 _uiState.update { it.copy(activeCallSession = liveSession) }
@@ -2921,10 +2988,21 @@ class SamajViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         activeCallSession = null,
+                        activeCallSignals = emptyList(),
                         statusBannerMessage = "ग्रुप कॉल शुरू नहीं हो सकी: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
                     )
                 }
             }
+        }
+    }
+
+    fun sendWebRtcCallSignal(signal: CallSignalMessage) {
+        val state = _uiState.value
+        val activeCallId = state.activeCallSession?.callId.orEmpty()
+        val repo = firebaseRepo ?: return
+        if (activeCallId.isBlank()) return
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            repo.sendCallSignal(activeCallId, signal)
         }
     }
 
@@ -2935,10 +3013,21 @@ class SamajViewModel : ViewModel() {
         val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
         val repo = firebaseRepo ?: return
 
+        appContextRef?.let { ctx ->
+            SamajCallForegroundService.startOngoingCall(
+                context = ctx,
+                callId = session.callId,
+                peerTitle = session.groupTitle.ifBlank { session.callerName.ifBlank { "समाज कॉल" } },
+                callType = session.callType.name,
+                isGroupCall = session.isGroupCall
+            )
+        }
+
         _uiState.update {
             it.copy(
                 activeCallSession = session.copy(status = CallStatus.CONNECTING),
-                incomingCallSession = null
+                incomingCallSession = null,
+                activeCallSignals = emptyList()
             )
         }
         viewModelScope.launch(safeSyncExceptionHandler) {
@@ -2947,12 +3036,53 @@ class SamajViewModel : ViewModel() {
                     observeLiveActiveCall(session.callId, myUid)
                 }
                 .onFailure { err ->
+                    appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
                     _uiState.update {
                         it.copy(
                             activeCallSession = null,
+                            activeCallSignals = emptyList(),
                             statusBannerMessage = "कॉल उठाने में त्रुटि: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
                         )
                     }
+                }
+        }
+    }
+
+    fun acceptIncomingCallById(callId: String) {
+        if (callId.isBlank()) return
+        val state = _uiState.value
+        if (state.incomingCallSession?.callId == callId || state.activeCallSession?.callId == callId) {
+            acceptIncomingCall()
+            return
+        }
+        val myUid = state.firebaseAuthUid ?: state.currentUser.uid
+        val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val repo = firebaseRepo ?: return
+        if (myUid.isBlank()) return
+
+        viewModelScope.launch(safeSyncExceptionHandler) {
+            val loaded = repo.getCallById(callId, myUid) ?: return@launch
+            appContextRef?.let { ctx ->
+                SamajCallForegroundService.startOngoingCall(
+                    context = ctx,
+                    callId = loaded.callId,
+                    peerTitle = loaded.groupTitle.ifBlank { loaded.callerName.ifBlank { "समाज कॉल" } },
+                    callType = loaded.callType.name,
+                    isGroupCall = loaded.isGroupCall
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    activeCallSession = loaded.copy(status = CallStatus.CONNECTING),
+                    incomingCallSession = null,
+                    activeCallSignals = emptyList()
+                )
+            }
+            repo.acceptOrJoinCall(loaded.callId, myUid, myName, loaded.callType)
+                .onSuccess { observeLiveActiveCall(loaded.callId, myUid) }
+                .onFailure {
+                    appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
+                    _uiState.update { st -> st.copy(activeCallSession = null, activeCallSignals = emptyList()) }
                 }
         }
     }
@@ -2963,7 +3093,8 @@ class SamajViewModel : ViewModel() {
         val myUid = state.firebaseAuthUid ?: state.currentUser.uid
         val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
         val repo = firebaseRepo
-        _uiState.update { it.copy(incomingCallSession = null) }
+        appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
+        _uiState.update { it.copy(incomingCallSession = null, activeCallSignals = emptyList()) }
         if (repo != null && myUid.isNotBlank()) {
             viewModelScope.launch(safeSyncExceptionHandler) {
                 repo.endOrDeclineCall(
@@ -2971,6 +3102,31 @@ class SamajViewModel : ViewModel() {
                     uid = myUid,
                     userName = myName,
                     isGroupCall = session.isGroupCall,
+                    targetStatus = CallStatus.DECLINED
+                )
+            }
+        }
+    }
+
+    fun declineIncomingCallById(callId: String) {
+        if (callId.isBlank()) return
+        appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
+        val state = _uiState.value
+        if (state.incomingCallSession?.callId == callId) {
+            declineIncomingCall()
+            return
+        }
+        val myUid = state.firebaseAuthUid ?: state.currentUser.uid
+        val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val repo = firebaseRepo ?: return
+        _uiState.update { it.copy(incomingCallSession = null) }
+        if (myUid.isNotBlank()) {
+            viewModelScope.launch(safeSyncExceptionHandler) {
+                repo.endOrDeclineCall(
+                    callId = callId,
+                    uid = myUid,
+                    userName = myName,
+                    isGroupCall = false,
                     targetStatus = CallStatus.DECLINED
                 )
             }
@@ -2985,7 +3141,10 @@ class SamajViewModel : ViewModel() {
         val repo = firebaseRepo
         activeCallJob?.cancel()
         activeCallJob = null
-        _uiState.update { it.copy(activeCallSession = null, incomingCallSession = null) }
+        activeCallSignalsJob?.cancel()
+        activeCallSignalsJob = null
+        appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
+        _uiState.update { it.copy(activeCallSession = null, incomingCallSession = null, activeCallSignals = emptyList()) }
         if (repo != null && myUid.isNotBlank()) {
             val targetStatus = if (session.isIncoming && session.status == CallStatus.RINGING) {
                 CallStatus.DECLINED
@@ -3007,19 +3166,47 @@ class SamajViewModel : ViewModel() {
     private fun observeLiveActiveCall(callId: String, currentUid: String) {
         val repo = firebaseRepo ?: return
         activeCallJob?.cancel()
+        activeCallSignalsJob?.cancel()
+
+        activeCallSignalsJob = launchSafeSync {
+            repo.observeCallSignals(callId, currentUid).collect { signals ->
+                _uiState.update { it.copy(activeCallSignals = signals) }
+            }
+        }
+
         activeCallJob = launchSafeSync {
             repo.observeActiveCall(callId, currentUid).collect { liveCall ->
                 if (liveCall == null) {
-                    _uiState.update { it.copy(activeCallSession = null) }
+                    appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
+                    activeCallSignalsJob?.cancel()
+                    activeCallSignalsJob = null
+                    _uiState.update { it.copy(activeCallSession = null, activeCallSignals = emptyList()) }
                     return@collect
                 }
                 _uiState.update { it.copy(activeCallSession = liveCall) }
+                if (liveCall.status == CallStatus.CONNECTED) {
+                    appContextRef?.let { ctx ->
+                        SamajCallForegroundService.startOngoingCall(
+                            context = ctx,
+                            callId = liveCall.callId,
+                            peerTitle = liveCall.groupTitle.ifBlank {
+                                if (liveCall.callerUid == currentUid) liveCall.calleeName else liveCall.callerName
+                            }.ifBlank { "समाज कॉल" },
+                            callType = liveCall.callType.name,
+                            isGroupCall = liveCall.isGroupCall
+                        )
+                    }
+                }
                 if (liveCall.status == CallStatus.ENDED || liveCall.status == CallStatus.DECLINED || liveCall.status == CallStatus.MISSED) {
+                    appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
                     delay(1200L)
+                    activeCallSignalsJob?.cancel()
+                    activeCallSignalsJob = null
                     _uiState.update { state ->
                         if (state.activeCallSession?.callId == callId) {
                             state.copy(
                                 activeCallSession = null,
+                                activeCallSignals = emptyList(),
                                 statusBannerMessage = when (liveCall.status) {
                                     CallStatus.DECLINED -> "कॉल अस्वीकार कर दी गई।"
                                     CallStatus.MISSED -> "कॉल का उत्तर नहीं मिला।"
@@ -3377,13 +3564,20 @@ class SamajViewModel : ViewModel() {
         }
     }
 
-    fun publishOwnStory(titleHindi: String, subtitleHindi: String, useMaaJasmaPhoto: Boolean) {
+    fun publishOwnStory(
+        titleHindi: String,
+        subtitleHindi: String,
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String? = null
+    ) {
         val user = _uiState.value.currentUser
         val uid = _uiState.value.firebaseAuthUid ?: user.uid
         val cleanTitle = titleHindi.trim().ifBlank { "॥ जय सती शिरोमणि माता जसमा ओडन ॥" }
         val cleanSub = subtitleHindi.trim().ifBlank { "ओड राजपूत समाज परिवार की ओर से हार्दिक शुभकामनाएं!" }
+        val cleanLocalMedia = mediaUri?.trim().orEmpty()
+        val storyId = "story_${System.currentTimeMillis()}"
         val newStory = SocialStory(
-            id = "story_${System.currentTimeMillis()}",
+            id = storyId,
             authorId = uid,
             authorName = user.fullName.ifBlank { "सदस्य" },
             authorLocation = "${user.district}, ${user.state}".trim(',', ' '),
@@ -3396,17 +3590,50 @@ class SamajViewModel : ViewModel() {
             isOwnStory = true,
             isViewed = false,
             visualThemeId = 0,
-            useMaaJasmaPhoto = useMaaJasmaPhoto
+            useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
+            mediaUrl = cleanLocalMedia,
+            mediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT"
         )
         _uiState.update { state ->
             state.copy(
                 stories = listOf(newStory) + state.stories,
-                statusBannerMessage = "आपकी २४ घंटे की लाइव स्टोरी सफलतापूर्वक प्रकाशित हो गई है!"
+                statusBannerMessage = if (cleanLocalMedia.isNotBlank()) {
+                    "📤 आपकी स्टोरी मीडिया अपलोड हो रहा है..."
+                } else {
+                    "आपकी २४ घंटे की लाइव स्टोरी सफलतापूर्वक प्रकाशित हो गई है!"
+                }
             )
         }
         val repo = firebaseRepo
         if (repo != null && uid.isNotBlank()) {
-            viewModelScope.launch { repo.createStory(uid, newStory) }
+            viewModelScope.launch {
+                var finalMediaUrl = cleanLocalMedia
+                var finalMediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT"
+                if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
+                    val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
+                    if (uri != null) {
+                        repo.uploadSocialMedia(uri, "stories_media", uid).onSuccess { (uploadedUrl, detectedType) ->
+                            finalMediaUrl = uploadedUrl
+                            finalMediaType = detectedType
+                        }.onFailure {
+                            finalMediaUrl = ""
+                            finalMediaType = "TEXT"
+                        }
+                    }
+                }
+                val finalStory = newStory.copy(
+                    mediaUrl = finalMediaUrl,
+                    mediaType = finalMediaType,
+                    useMaaJasmaPhoto = useMaaJasmaPhoto && finalMediaUrl.isBlank()
+                )
+                repo.createStory(uid, finalStory, finalMediaUrl, finalMediaType)
+                _uiState.update { state ->
+                    state.copy(
+                        stories = state.stories.map { s -> if (s.id == storyId) finalStory else s },
+                        statusBannerMessage = "✅ आपकी २४ घंटे की लाइव स्टोरी सफलतापूर्वक प्रकाशित हो गई है!"
+                    )
+                }
+            }
         }
     }
 
@@ -3446,13 +3673,14 @@ class SamajViewModel : ViewModel() {
             visualThemeId = visualThemeId,
             useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
             mediaUrl = cleanLocalMedia,
+            mediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT",
             comments = emptyList()
         )
         _uiState.update { state ->
             state.copy(
                 posts = listOf(newPost) + state.posts,
                 statusBannerMessage = if (cleanLocalMedia.isNotBlank()) {
-                    "📤 आपकी फोटो पोस्ट अपलोड हो रही है..."
+                    "📤 आपकी फोटो/वीडियो पोस्ट अपलोड हो रही है..."
                 } else {
                     "✅ आपकी पोस्ट सफलतापूर्वक समाज फ़ीड में प्रकाशित हो गई है!"
                 }
@@ -3462,16 +3690,28 @@ class SamajViewModel : ViewModel() {
         if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch {
                 var finalMediaUrl = cleanLocalMedia
+                var finalMediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT"
                 if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
                     val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
                     if (uri != null) {
-                        repo.uploadMediaToStorage(uri, "posts_media", uid).onSuccess { uploadedUrl ->
+                        repo.uploadSocialMedia(uri, "posts_media", uid).onSuccess { (uploadedUrl, detectedType) ->
                             finalMediaUrl = uploadedUrl
+                            finalMediaType = detectedType
+                        }.onFailure { err ->
+                            finalMediaUrl = ""
+                            finalMediaType = "TEXT"
+                            _uiState.update {
+                                it.copy(statusBannerMessage = "⚠️ मीडिया अपलोड त्रुटि: ${err.localizedMessage ?: "नेटवर्क जाँचें"}")
+                            }
                         }
                     }
                 }
-                val finalPost = newPost.copy(mediaUrl = finalMediaUrl)
-                repo.createPost(uid, finalPost, finalMediaUrl)
+                val finalPost = newPost.copy(
+                    mediaUrl = finalMediaUrl,
+                    mediaType = finalMediaType,
+                    useMaaJasmaPhoto = useMaaJasmaPhoto && finalMediaUrl.isBlank()
+                )
+                repo.createPost(uid, finalPost, finalMediaUrl, finalMediaType)
                 webSocketManager.publishEvent(
                     RealtimeSyncEvent(
                         type = RealtimeEventType.POST_UPDATED,
@@ -3517,7 +3757,7 @@ class SamajViewModel : ViewModel() {
                     } else post
                 },
                 statusBannerMessage = if (!cleanNewMedia.isNullOrBlank() && (cleanNewMedia.startsWith("content://") || cleanNewMedia.startsWith("file://"))) {
-                    "📤 पोस्ट और नई फोटो अपडेट हो रही है..."
+                    "📤 पोस्ट और नया मीडिया अपडेट हो रहा है..."
                 } else {
                     "✅ पोस्ट सफलतापूर्वक अपडेट हो गई!"
                 }
@@ -3528,11 +3768,15 @@ class SamajViewModel : ViewModel() {
         if (repo != null) {
             viewModelScope.launch {
                 var finalMediaUrl: String? = cleanNewMedia
+                var finalMediaType: String? = null
                 if (!cleanNewMedia.isNullOrBlank() && (cleanNewMedia.startsWith("content://") || cleanNewMedia.startsWith("file://"))) {
                     val uri = runCatching { android.net.Uri.parse(cleanNewMedia) }.getOrNull()
                     if (uri != null) {
-                        repo.uploadMediaToStorage(uri, "posts_media", uid).onSuccess { uploadedUrl ->
+                        repo.uploadSocialMedia(uri, "posts_media", uid).onSuccess { (uploadedUrl, detectedType) ->
                             finalMediaUrl = uploadedUrl
+                            finalMediaType = detectedType
+                        }.onFailure {
+                            finalMediaUrl = null
                         }
                     }
                 }
@@ -3542,13 +3786,17 @@ class SamajViewModel : ViewModel() {
                     subtitleHindi = cleanSub,
                     captionHindi = cleanCap,
                     categoryTag = categoryTag,
-                    mediaUrl = finalMediaUrl
+                    mediaUrl = finalMediaUrl,
+                    mediaType = finalMediaType
                 ).onSuccess {
                     if (finalMediaUrl != null) {
                         _uiState.update { state ->
                             state.copy(
                                 posts = state.posts.map { p ->
-                                    if (p.id == postId) p.copy(mediaUrl = finalMediaUrl ?: p.mediaUrl) else p
+                                    if (p.id == postId) p.copy(
+                                        mediaUrl = finalMediaUrl ?: p.mediaUrl,
+                                        mediaType = finalMediaType ?: p.mediaType
+                                    ) else p
                                 },
                                 statusBannerMessage = "✅ पोस्ट सफलतापूर्वक अपडेट हो गई!"
                             )
@@ -3612,6 +3860,7 @@ class SamajViewModel : ViewModel() {
             visualThemeId = visualThemeId,
             useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
             mediaUrl = cleanLocalMedia,
+            mediaType = if (cleanLocalMedia.isNotBlank()) "VIDEO" else "TEXT",
             comments = emptyList()
         )
         _uiState.update { state ->
@@ -3628,16 +3877,28 @@ class SamajViewModel : ViewModel() {
         if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch {
                 var finalMediaUrl = cleanLocalMedia
+                var finalMediaType = if (cleanLocalMedia.isNotBlank()) "VIDEO" else "TEXT"
                 if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
                     val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
                     if (uri != null) {
-                        repo.uploadMediaToStorage(uri, "reels_media", uid).onSuccess { uploadedUrl ->
+                        repo.uploadSocialMedia(uri, "reels_media", uid).onSuccess { (uploadedUrl, detectedType) ->
                             finalMediaUrl = uploadedUrl
+                            finalMediaType = detectedType
+                        }.onFailure { err ->
+                            finalMediaUrl = ""
+                            finalMediaType = "TEXT"
+                            _uiState.update {
+                                it.copy(statusBannerMessage = "⚠️ रील मीडिया अपलोड त्रुटि: ${err.localizedMessage ?: "नेटवर्क जाँचें"}")
+                            }
                         }
                     }
                 }
-                val finalReel = newReel.copy(mediaUrl = finalMediaUrl)
-                repo.createReel(uid, finalReel, finalMediaUrl)
+                val finalReel = newReel.copy(
+                    mediaUrl = finalMediaUrl,
+                    mediaType = finalMediaType,
+                    useMaaJasmaPhoto = useMaaJasmaPhoto && finalMediaUrl.isBlank()
+                )
+                repo.createReel(uid, finalReel, finalMediaUrl, finalMediaType)
                 webSocketManager.publishEvent(
                     RealtimeSyncEvent(
                         type = RealtimeEventType.REEL_UPDATED,
@@ -3681,7 +3942,7 @@ class SamajViewModel : ViewModel() {
                     } else reel
                 },
                 statusBannerMessage = if (!cleanNewMedia.isNullOrBlank() && (cleanNewMedia.startsWith("content://") || cleanNewMedia.startsWith("file://"))) {
-                    "📤 रील और नई इमेज अपडेट हो रही है..."
+                    "📤 रील और नया वीडियो/इमेज अपडेट हो रहा है..."
                 } else {
                     "✅ रील सफलतापूर्वक अपडेट हो गई!"
                 }
@@ -3692,11 +3953,15 @@ class SamajViewModel : ViewModel() {
         if (repo != null) {
             viewModelScope.launch {
                 var finalMediaUrl: String? = cleanNewMedia
+                var finalMediaType: String? = null
                 if (!cleanNewMedia.isNullOrBlank() && (cleanNewMedia.startsWith("content://") || cleanNewMedia.startsWith("file://"))) {
                     val uri = runCatching { android.net.Uri.parse(cleanNewMedia) }.getOrNull()
                     if (uri != null) {
-                        repo.uploadMediaToStorage(uri, "reels_media", uid).onSuccess { uploadedUrl ->
+                        repo.uploadSocialMedia(uri, "reels_media", uid).onSuccess { (uploadedUrl, detectedType) ->
                             finalMediaUrl = uploadedUrl
+                            finalMediaType = detectedType
+                        }.onFailure {
+                            finalMediaUrl = null
                         }
                     }
                 }
@@ -3705,13 +3970,17 @@ class SamajViewModel : ViewModel() {
                     titleHindi = cleanTitle,
                     captionHindi = cleanCap,
                     audioTrackName = cleanAudio,
-                    mediaUrl = finalMediaUrl
+                    mediaUrl = finalMediaUrl,
+                    mediaType = finalMediaType
                 ).onSuccess {
                     if (finalMediaUrl != null) {
                         _uiState.update { state ->
                             state.copy(
                                 reels = state.reels.map { r ->
-                                    if (r.id == reelId) r.copy(mediaUrl = finalMediaUrl ?: r.mediaUrl) else r
+                                    if (r.id == reelId) r.copy(
+                                        mediaUrl = finalMediaUrl ?: r.mediaUrl,
+                                        mediaType = finalMediaType ?: r.mediaType
+                                    ) else r
                                 },
                                 statusBannerMessage = "✅ रील सफलतापूर्वक अपडेट हो गई!"
                             )
@@ -5986,19 +6255,33 @@ class SamajViewModel : ViewModel() {
     }
 
     fun updateLiveUserGpsLocation(latitude: Double, longitude: Double, landmarkHindi: String) {
+        val resolvedLabel = landmarkHindi.ifBlank {
+            val u = _uiState.value.currentUser
+            listOf(u.villageOrWard, u.tehsilOrCity, u.district)
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+                .ifBlank { "लाइव GPS लोकेशन (${"%.4f".format(latitude)}, ${"%.4f".format(longitude)})" }
+        }
         _uiState.update { state ->
             state.copy(
                 liveUserLocationLatLng = EmergencyLatLng(
                     latitude = latitude,
                     longitude = longitude,
-                    landmarkHindi = landmarkHindi.ifBlank {
-                        listOf(state.currentUser.villageOrWard, state.currentUser.tehsilOrCity, state.currentUser.district)
-                            .filter { it.isNotBlank() }
-                            .joinToString(", ")
-                            .ifBlank { "लाइव GPS लोकेशन (${"%.4f".format(latitude)}, ${"%.4f".format(longitude)})" }
-                    }
+                    landmarkHindi = resolvedLabel
+                ),
+                currentUser = state.currentUser.copy(
+                    latitude = latitude,
+                    longitude = longitude,
+                    locationUpdatedAtMillis = System.currentTimeMillis()
                 )
             )
+        }
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        val repo = firebaseRepo
+        if (repo != null && uid.isNotBlank()) {
+            viewModelScope.launch(safeSyncExceptionHandler) {
+                repo.updateUserLiveLocation(uid, latitude, longitude, resolvedLabel)
+            }
         }
     }
 

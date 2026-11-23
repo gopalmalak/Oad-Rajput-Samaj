@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.location.LocationManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Emergency
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -66,6 +68,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShareLocation
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,8 +89,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,6 +128,13 @@ import com.example.model.EmergencyRadarSampleRepository
 import com.example.model.IncomingEmergencyAlert
 import com.example.model.LiveEmergencyTrackingSession
 import com.example.model.NearbyEmergencyHelper
+import com.example.model.SamajMember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.atan2
+import kotlin.math.pow
+import kotlin.math.sqrt
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -1682,14 +1694,33 @@ fun NearbyEmergencyRadarHomeBannerCard(
     uiState: SamajUiState,
     onDispatchSignalToHelper: (NearbyEmergencyHelper, String) -> Unit,
     onOpenFullRadarModule: () -> Unit,
-    onResumeActiveTracking: () -> Unit
+    onResumeActiveTracking: () -> Unit,
+    onStartVoiceCall: (SamajMember) -> Unit = {},
+    onStartVideoCall: (SamajMember) -> Unit = {}
 ) {
-    val primaryHelper = uiState.nearbyEmergencyHelpers.firstOrNull()
     val activeSession = uiState.activeEmergencyTrackingSession
+    val currentUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
+    val liveRadarMembers = remember(
+        uiState.allMembers,
+        uiState.liveUserLocationLatLng,
+        uiState.currentUser.district,
+        uiState.currentUser.state,
+        currentUid
+    ) {
+        buildRankedRadarMembers(
+            allMembers = uiState.allMembers,
+            currentUid = currentUid,
+            userLatLng = uiState.liveUserLocationLatLng,
+            userDistrict = uiState.currentUser.district,
+            userState = uiState.currentUser.state
+        )
+    }
+    val topLiveMember = liveRadarMembers.firstOrNull()
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp)
             .testTag("home_nearby_emergency_radar_card"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = CardPureWhite),
@@ -1723,7 +1754,7 @@ fun NearbyEmergencyRadarHomeBannerCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Radar,
-                            contentDescription = "Nearby Emergency Community Radar",
+                            contentDescription = "Nearby Live Community Radar",
                             tint = Color.White,
                             modifier = Modifier.size(24.dp)
                         )
@@ -1736,7 +1767,7 @@ fun NearbyEmergencyRadarHomeBannerCard(
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    text = "LIVE 2-WAY GPS RADAR",
+                                    text = "LIVE GPS RADAR",
                                     color = Color.White,
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1745,23 +1776,23 @@ fun NearbyEmergencyRadarHomeBannerCard(
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "${uiState.nearbyEmergencyHelpers.size} सहायक पास में",
+                                text = "${liveRadarMembers.size} लाइव सदस्य",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = NavRouteBlue
                             )
                         }
                         Text(
-                            text = "नज़दीकी आपातकालीन समाज रडार व लाइव रूट",
+                            text = "लाइव लोकेशन समाज रडार व कॉल",
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = RoyalMaroon
                         )
                         Text(
-                            text = "1 क्लिक में नजदीकी समाज बंधु को लाइव GPS लोकेशन व SOS अलर्ट भेजें",
+                            text = "नंबर दिखाए बिना नज़दीकी समाज सदस्यों से सीधे ऑडियो/वीडियो कॉल पर जुड़ें",
                             fontSize = 11.sp,
                             color = TextDarkBrown,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1773,11 +1804,11 @@ fun NearbyEmergencyRadarHomeBannerCard(
                     border = BorderStroke(1.2.dp, EmergencyRed),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .height(34.dp)
+                        .height(36.dp)
                         .testTag("open_full_emergency_radar_button")
                 ) {
                     Text(
-                        text = "पूरा रडार (${uiState.nearbyEmergencyHelpers.size})",
+                        text = "रडार खोलें",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = EmergencyRed
@@ -1785,7 +1816,6 @@ fun NearbyEmergencyRadarHomeBannerCard(
                 }
             }
 
-            // If an active two-way tracking session is currently running, show a live resume banner
             if (activeSession != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -1825,7 +1855,7 @@ fun NearbyEmergencyRadarHomeBannerCard(
                             modifier = Modifier.height(34.dp)
                         ) {
                             Text(
-                                text = "लाइव मैप खोलें",
+                                text = "लाइव मैप",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
@@ -1833,11 +1863,11 @@ fun NearbyEmergencyRadarHomeBannerCard(
                         }
                     }
                 }
-            } else if (primaryHelper != null) {
-                // Quick Nearest Helper Card right on Home Screen for immediate 1-tap testing
+            } else if (topLiveMember != null) {
+                val nearest = topLiveMember.member
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = SoftGoldCream.copy(alpha = 0.65f),
+                    color = SoftGoldCream.copy(alpha = 0.7f),
                     border = BorderStroke(1.2.dp, HeritageGold),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1855,15 +1885,16 @@ fun NearbyEmergencyRadarHomeBannerCard(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 RoyalMemberAvatar(
-                                    initials = primaryHelper.helperNameHindi.firstOrNull()?.toString() ?: "ओ",
+                                    initials = nearest.avatarInitials,
                                     size = 42.dp,
-                                    isVerified = true,
-                                    avatarStyleId = primaryHelper.avatarStyleId
+                                    isVerified = nearest.isVerifiedMember,
+                                    avatarStyleId = nearest.avatarStyleId,
+                                    photoUrl = nearest.photoStatusLabel
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${primaryHelper.helperNameHindi} (${primaryHelper.bloodGroupLabel})",
+                                        text = nearest.fullName,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = RoyalMaroon,
@@ -1871,9 +1902,8 @@ fun NearbyEmergencyRadarHomeBannerCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${primaryHelper.vehicleTypeHindi} • ETA: ${primaryHelper.etaMinutes} मिनट",
+                                        text = "📍 ${nearest.formattedLocation}",
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
                                         color = TextDarkBrown,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1881,54 +1911,157 @@ fun NearbyEmergencyRadarHomeBannerCard(
                                 }
                             }
                             Surface(
-                                color = EmergencyRed,
+                                color = NavRouteBlue,
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = primaryHelper.distanceLabelHindi,
+                                    text = topLiveMember.badgeLabel,
                                     color = Color.White,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                 )
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                onDispatchSignalToHelper(
-                                    primaryHelper,
-                                    uiState.selectedDistressReasonHindi
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                                .testTag("home_dispatch_emergency_location_btn"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = EmergencyRed,
-                                contentColor = Color.White
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.ShareLocation,
-                                contentDescription = null,
-                                tint = BrightGold,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "आपातकालीन कॉल व लाइव लोकेशन भेजें",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
+                            Button(
+                                onClick = { onStartVoiceCall(nearest) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("home_radar_audio_call_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = PrivacyGreen),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("ऑडियो कॉल", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                            Button(
+                                onClick = { onStartVideoCall(nearest) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("home_radar_video_call_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("वीडियो कॉल", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+private data class RankedRadarMember(
+    val member: SamajMember,
+    val distanceKm: Double?,
+    val matchTier: Int, // 0 = Real GPS, 1 = Same District, 2 = Same State, 3 = All India
+    val badgeLabel: String
+)
+
+private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val earthRadiusKm = 6371.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLon = Math.toRadians(lon2 - lon1)
+    val a = sin(dLat / 2).pow(2.0) +
+        cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2.0)
+    val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+    return earthRadiusKm * c
+}
+
+private fun formatDistanceBadge(distanceKm: Double): String {
+    return if (distanceKm < 1.0) {
+        val meters = (distanceKm * 1000.0).toInt().coerceAtLeast(10)
+        "📏 ${meters} मी दूर"
+    } else if (distanceKm < 10.0) {
+        String.format(Locale.US, "📏 %.1f किमी दूर", distanceKm)
+    } else {
+        "📏 ${distanceKm.toInt()} किमी दूर"
+    }
+}
+
+private fun buildRankedRadarMembers(
+    allMembers: List<SamajMember>,
+    currentUid: String,
+    userLatLng: EmergencyLatLng?,
+    userDistrict: String,
+    userState: String
+): List<RankedRadarMember> {
+    val normUserDistrict = userDistrict.trim().lowercase()
+    val normUserState = userState.trim().lowercase()
+
+    return allMembers
+        .filter { it.uid.isNotBlank() && it.uid != currentUid && it.fullName.isNotBlank() }
+        .map { member ->
+            val realDistKm = if (userLatLng != null && member.latitude != null && member.longitude != null) {
+                haversineKm(userLatLng.latitude, userLatLng.longitude, member.latitude, member.longitude)
+            } else {
+                null
+            }
+            val sameDistrict = normUserDistrict.isNotBlank() &&
+                (member.district.trim().lowercase().contains(normUserDistrict) ||
+                    normUserDistrict.contains(member.district.trim().lowercase()).takeIf { member.district.isNotBlank() } == true)
+            val sameState = normUserState.isNotBlank() &&
+                (member.state.trim().lowercase().contains(normUserState) ||
+                    normUserState.contains(member.state.trim().lowercase()).takeIf { member.state.isNotBlank() } == true)
+
+            val tier = when {
+                realDistKm != null -> 0
+                sameDistrict -> 1
+                sameState -> 2
+                else -> 3
+            }
+            val badge = when {
+                realDistKm != null -> formatDistanceBadge(realDistKm)
+                sameDistrict -> "📍 एक ही जिला"
+                sameState -> "📍 एक ही राज्य"
+                else -> "📍 लाइव सदस्य"
+            }
+            RankedRadarMember(
+                member = member,
+                distanceKm = realDistKm,
+                matchTier = tier,
+                badgeLabel = badge
+            )
+        }
+        .sortedWith(
+            compareBy<RankedRadarMember> { it.matchTier }
+                .thenBy { it.distanceKm ?: Double.MAX_VALUE }
+                .thenBy { it.member.fullName.lowercase() }
+        )
+}
+
+private suspend fun reverseGeocodeLocationLabel(
+    context: Context,
+    lat: Double,
+    lng: Double,
+    fallback: String
+): String = withContext(Dispatchers.IO) {
+    runCatching {
+        val geocoder = Geocoder(context, Locale("hi", "IN"))
+        @Suppress("DEPRECATION")
+        val list = geocoder.getFromLocation(lat, lng, 1)
+        val addr = list?.firstOrNull()
+        val parts = listOfNotNull(
+            addr?.subLocality?.takeIf { it.isNotBlank() },
+            addr?.locality?.takeIf { it.isNotBlank() },
+            addr?.subAdminArea?.takeIf { it.isNotBlank() },
+            addr?.adminArea?.takeIf { it.isNotBlank() }
+        ).distinct()
+        if (parts.isNotEmpty()) parts.take(3).joinToString(", ") else fallback
+    }.getOrDefault(fallback)
 }
 
 @Composable
@@ -1939,13 +2072,18 @@ fun NearbyEmergencyCommunityRadarSection(
     onOpenLiveTrackingScreen: () -> Unit,
     onEndTrackingSession: () -> Unit,
     onLiveLocationUpdated: (latitude: Double, longitude: Double, landmarkHindi: String) -> Unit = { _, _, _ -> },
-    onRefreshData: () -> Unit = {}
+    onRefreshData: () -> Unit = {},
+    onStartVoiceCall: (SamajMember) -> Unit = {},
+    onStartVideoCall: (SamajMember) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var customDistressInput by remember(uiState.selectedDistressReasonHindi) {
         mutableStateOf(uiState.selectedDistressReasonHindi)
     }
     var locationSearchQuery by remember { mutableStateOf("") }
+    var selectedRadarFilterMode by remember { mutableIntStateOf(0) } // 0: Nearby/Smart, 1: District, 2: State, 3: All India
+    var detectedPlaceLabel by remember { mutableStateOf("") }
     var hasLocationPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -1963,6 +2101,23 @@ fun NearbyEmergencyCommunityRadarSection(
     }
     var gpsStatusNote by remember { mutableStateOf("") }
 
+    fun captureAndSyncLiveGps() {
+        val coords = readLastKnownDeviceLocation(context)
+        if (coords != null) {
+            val fallbackLabel = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+            gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
+            onLiveLocationUpdated(coords.first, coords.second, fallbackLabel)
+            coroutineScope.launch {
+                val geocoded = reverseGeocodeLocationLabel(context, coords.first, coords.second, fallbackLabel)
+                detectedPlaceLabel = geocoded
+                gpsStatusNote = String.format(Locale.US, "%s (%.4f, %.4f)", geocoded, coords.first, coords.second)
+                onLiveLocationUpdated(coords.first, coords.second, geocoded)
+            }
+        } else {
+            gpsStatusNote = "कृपया फ़ोन का GPS / Location चालू करें और रिफ्रेश दबाएं।"
+        }
+    }
+
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
@@ -1971,16 +2126,9 @@ fun NearbyEmergencyCommunityRadarSection(
                 result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
             hasLocationPermission = granted
             if (granted) {
-                val coords = readLastKnownDeviceLocation(context)
-                if (coords != null) {
-                    val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
-                    onLiveLocationUpdated(coords.first, coords.second, label)
-                    gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
-                } else {
-                    gpsStatusNote = "लोकेशन अनुमति मिल गई है — GPS सिग्नल की प्रतीक्षा है।"
-                }
+                captureAndSyncLiveGps()
             } else {
-                gpsStatusNote = "लोकेशन अनुमति अस्वीकृत है। कृपया लोकेशन अनुमति दें।"
+                gpsStatusNote = "लोकेशन अनुमति अस्वीकृत है। आप नीचे शहर/ज़िला/गाँव लिखकर खोज सकते हैं।"
             }
         }
     }
@@ -1993,42 +2141,79 @@ fun NearbyEmergencyCommunityRadarSection(
 
     LaunchedEffect(hasLocationPermission) {
         if (hasLocationPermission) {
-            runCatching {
-                val coords = readLastKnownDeviceLocation(context)
-                if (coords != null) {
-                    val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
-                    onLiveLocationUpdated(coords.first, coords.second, label)
-                    gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
+            runCatching { captureAndSyncLiveGps() }
+        }
+    }
+
+    val currentUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
+    val effectiveDistrictFilter = uiState.currentUser.district.ifBlank { detectedPlaceLabel.split(",").firstOrNull().orEmpty().trim() }
+    val effectiveStateFilter = uiState.currentUser.state
+
+    val rankedAllMembers = remember(
+        uiState.allMembers,
+        uiState.liveUserLocationLatLng,
+        effectiveDistrictFilter,
+        effectiveStateFilter,
+        currentUid
+    ) {
+        buildRankedRadarMembers(
+            allMembers = uiState.allMembers,
+            currentUid = currentUid,
+            userLatLng = uiState.liveUserLocationLatLng,
+            userDistrict = effectiveDistrictFilter,
+            userState = effectiveStateFilter
+        )
+    }
+
+    val normalizedQuery = locationSearchQuery.trim().lowercase()
+    val queryTokens = remember(normalizedQuery) {
+        normalizedQuery.split(" ", ",", "-", "/").map { it.trim() }.filter { it.isNotBlank() }
+    }
+
+    val visibleRadarMembers = remember(rankedAllMembers, queryTokens, selectedRadarFilterMode, effectiveDistrictFilter, effectiveStateFilter) {
+        val afterSearch = if (queryTokens.isEmpty()) {
+            rankedAllMembers
+        } else {
+            rankedAllMembers.filter { entry ->
+                val m = entry.member
+                val searchable = listOf(
+                    m.fullName,
+                    m.villageOrWard,
+                    m.tehsilOrCity,
+                    m.district,
+                    m.state,
+                    m.workLocation,
+                    m.gotraOrLineage,
+                    m.designation
+                ).joinToString(" ").lowercase()
+                queryTokens.all { token -> searchable.contains(token) }
+            }
+        }
+
+        if (queryTokens.isNotEmpty()) {
+            afterSearch
+        } else {
+            when (selectedRadarFilterMode) {
+                1 -> afterSearch.filter {
+                    it.matchTier <= 1 ||
+                        (effectiveDistrictFilter.isNotBlank() && it.member.district.equals(effectiveDistrictFilter, ignoreCase = true))
                 }
+                2 -> afterSearch.filter {
+                    it.matchTier <= 2 ||
+                        (effectiveStateFilter.isNotBlank() && it.member.state.equals(effectiveStateFilter, ignoreCase = true))
+                }
+                else -> afterSearch
             }
         }
     }
 
-    val normalizedQuery = locationSearchQuery.trim().lowercase()
-    val filteredHelpers = remember(uiState.nearbyEmergencyHelpers, normalizedQuery) {
-        if (normalizedQuery.isBlank()) {
+    val filteredHelpers = remember(uiState.nearbyEmergencyHelpers, queryTokens) {
+        if (queryTokens.isEmpty()) {
             uiState.nearbyEmergencyHelpers
         } else {
             uiState.nearbyEmergencyHelpers.filter { helper ->
-                helper.helperNameHindi.lowercase().contains(normalizedQuery) ||
-                    helper.currentLandmarkHindi.lowercase().contains(normalizedQuery) ||
-                    helper.designationHindi.lowercase().contains(normalizedQuery) ||
-                    helper.bloodGroupLabel.lowercase().contains(normalizedQuery)
-            }
-        }
-    }
-    val searchedRealMembers = remember(uiState.allMembers, normalizedQuery) {
-        if (normalizedQuery.isBlank()) {
-            emptyList()
-        } else {
-            uiState.allMembers.filter { member ->
-                member.fullName.lowercase().contains(normalizedQuery) ||
-                    member.villageOrWard.lowercase().contains(normalizedQuery) ||
-                    member.tehsilOrCity.lowercase().contains(normalizedQuery) ||
-                    member.district.lowercase().contains(normalizedQuery) ||
-                    member.state.lowercase().contains(normalizedQuery) ||
-                    member.workLocation.lowercase().contains(normalizedQuery) ||
-                    member.gotraOrLineage.lowercase().contains(normalizedQuery)
+                val text = "${helper.helperNameHindi} ${helper.currentLandmarkHindi} ${helper.designationHindi} ${helper.bloodGroupLabel}".lowercase()
+                queryTokens.all { text.contains(it) }
             }
         }
     }
@@ -2058,7 +2243,7 @@ fun NearbyEmergencyCommunityRadarSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "📍 लाइव लोकेशन, नोटिफिकेशन व क्षेत्र खोज",
+                            text = "📍 लाइव लोकेशन, रडार व क्षेत्र खोज",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = RoyalMaroon,
@@ -2067,14 +2252,7 @@ fun NearbyEmergencyCommunityRadarSection(
                         IconButton(
                             onClick = {
                                 if (hasLocationPermission) {
-                                    runCatching {
-                                        val coords = readLastKnownDeviceLocation(context)
-                                        if (coords != null) {
-                                            val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
-                                            onLiveLocationUpdated(coords.first, coords.second, label)
-                                            gpsStatusNote = String.format(Locale.US, "लाइव GPS अपडेटेड: %.4f, %.4f", coords.first, coords.second)
-                                        }
-                                    }
+                                    runCatching { captureAndSyncLiveGps() }
                                 }
                                 onRefreshData()
                             },
@@ -2101,16 +2279,7 @@ fun NearbyEmergencyCommunityRadarSection(
                         Button(
                             onClick = {
                                 if (hasLocationPermission) {
-                                    runCatching {
-                                        val coords = readLastKnownDeviceLocation(context)
-                                        if (coords != null) {
-                                            val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
-                                            onLiveLocationUpdated(coords.first, coords.second, label)
-                                            gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
-                                        } else {
-                                            gpsStatusNote = "कृपया फ़ोन का GPS / Location चालू करें।"
-                                        }
-                                    }
+                                    runCatching { captureAndSyncLiveGps() }
                                 } else {
                                     locationPermissionLauncher.launch(
                                         arrayOf(
@@ -2137,7 +2306,7 @@ fun NearbyEmergencyCommunityRadarSection(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (hasLocationPermission) "GPS सक्रिय ✓" else "लोकेशन अनुमति दें",
+                                text = if (hasLocationPermission) "GPS अपडेट करें ✓" else "लोकेशन अनुमति दें",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1
@@ -2185,13 +2354,13 @@ fun NearbyEmergencyCommunityRadarSection(
                         gpsStatusNote.isNotBlank() -> gpsStatusNote
                         activeLatLng != null -> String.format(
                             Locale.US,
-                            "लाइव GPS: %.4f, %.4f (%s)",
+                            "%s (%.4f, %.4f)",
+                            activeLatLng.landmarkHindi,
                             activeLatLng.latitude,
-                            activeLatLng.longitude,
-                            activeLatLng.landmarkHindi
+                            activeLatLng.longitude
                         )
-                        hasLocationPermission -> "GPS अनुमति प्राप्त — ताज़ा लोकेशन के लिए 'GPS सक्रिय' दबाएं"
-                        else -> "रियल-टाइम लोकेशन के लिए ऊपर 'लोकेशन अनुमति दें' बटन दबाएं"
+                        hasLocationPermission -> "GPS अनुमति प्राप्त — ताज़ा लोकेशन के लिए 'GPS अपडेट करें' दबाएं"
+                        else -> "लाइव GPS लोकेशन के लिए ऊपर 'लोकेशन अनुमति दें' दबाएं या नीचे क्षेत्र खोजें"
                     }
                     Text(
                         text = "🛰️ $gpsSummary",
@@ -2204,7 +2373,7 @@ fun NearbyEmergencyCommunityRadarSection(
                         value = locationSearchQuery,
                         onValueChange = { locationSearchQuery = it },
                         placeholder = {
-                            Text("गाँव, तहसील, जिला, राज्य या सदस्य नाम खोजें...", fontSize = 12.sp)
+                            Text("शहर, जिला, तहसील, गाँव, राज्य या नाम लिखकर खोजें...", fontSize = 12.sp)
                         },
                         leadingIcon = {
                             Icon(Icons.Default.Search, contentDescription = "लोकेशन खोजें", tint = SaffronPrimary)
@@ -2226,6 +2395,64 @@ fun NearbyEmergencyCommunityRadarSection(
                             unfocusedBorderColor = HeritageGold
                         )
                     )
+
+                    // Quick Location Scope Filter Chips (Zero Fake Data — Real Live DB Filtering)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val scopeChips = listOf(
+                            0 to "📡 नज़दीकी / सभी (${rankedAllMembers.size})",
+                            1 to "🏙️ मेरा जिला (${effectiveDistrictFilter.ifBlank { "जिला" }})",
+                            2 to "🗺️ मेरा राज्य (${effectiveStateFilter.ifBlank { "राज्य" }})"
+                        )
+                        scopeChips.forEach { (mode, label) ->
+                            val isSelected = selectedRadarFilterMode == mode
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedRadarFilterMode = mode
+                                    if (locationSearchQuery.isNotBlank()) locationSearchQuery = ""
+                                },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SaffronPrimary,
+                                    selectedLabelColor = Color.White,
+                                    containerColor = SoftGoldCream
+                                ),
+                                modifier = Modifier.testTag("radar_scope_chip_$mode")
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = PrivacyGreenTint,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PrivacyGreen.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = PrivacyGreen, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "रडार कॉल प्राइवेसी: किसी भी सदस्य का मोबाइल नंबर नहीं दिखेगा — सीधे ऐप के अंदर ऑडियो/वीडियो कॉल पर जुड़ें।",
+                                fontSize = 10.8.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PrivacyGreen
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2334,13 +2561,13 @@ fun NearbyEmergencyCommunityRadarSection(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "📡 नज़दीकी आपातकालीन समाज रडार (Nearby Radar)",
+                                text = "📡 लाइव लोकेशन समाज रडार (Live Radar)",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = RoyalMaroon
                             )
                             Text(
-                                text = "आपके 1.2 किमी दायरे में उपलब्ध सत्यापित ओड राजपूत समाज रक्षक व वाहन",
+                                text = "आपकी वास्तविक GPS व चुनी गई लोकेशन के आधार पर लाइव डेटाबेस सदस्य",
                                 fontSize = 11.5.sp,
                                 color = TextMutedBrown
                             )
@@ -2351,7 +2578,7 @@ fun NearbyEmergencyCommunityRadarSection(
                             border = BorderStroke(1.dp, EmergencyRed)
                         ) {
                             Text(
-                                text = "${uiState.nearbyEmergencyHelpers.size} ऑनलाइन",
+                                text = "${visibleRadarMembers.size} लाइव",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = EmergencyRed,
@@ -2360,9 +2587,10 @@ fun NearbyEmergencyCommunityRadarSection(
                         }
                     }
 
-                    // Animated Radar Sweep Graphic showing User A at center and 4 helpers around
+                    // Animated Radar Sweep Graphic reflecting real live members
                     _CommunityRadarSweepBox(
                         helpers = uiState.nearbyEmergencyHelpers,
+                        liveMembersCount = visibleRadarMembers.size,
                         currentUserName = uiState.currentUser.fullName
                     )
 
@@ -2474,7 +2702,7 @@ fun NearbyEmergencyCommunityRadarSection(
             }
         }
 
-        // 4. HEADER FOR NEARBY HELPERS
+        // 4. HEADER FOR LIVE RADAR MEMBERS (REAL FIRESTORE DATA)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2482,22 +2710,27 @@ fun NearbyEmergencyCommunityRadarSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "नज़दीकी उपलब्ध समाज रक्षक (${filteredHelpers.size})",
+                    text = if (normalizedQuery.isNotBlank()) {
+                        "🔍 \"$locationSearchQuery\" क्षेत्र के सदस्य (${visibleRadarMembers.size})"
+                    } else {
+                        "📡 नज़दीकी व लाइव समाज सदस्य (${visibleRadarMembers.size})"
+                    },
                     fontSize = 14.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = RoyalMaroon
+                    color = RoyalMaroon,
+                    modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = if (hasLocationPermission) "GPS सक्रिय" else "डायरेक्टरी सिंक",
+                    text = if (uiState.liveUserLocationLatLng != null) "GPS सिंक ✓" else "लाइव DB ✓",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = NavRouteBlue
+                    color = PrivacyGreen
                 )
             }
         }
 
-        // 5. NEARBY HELPER CARDS WITH "आपातकालीन कॉल व लाइव लोकेशन भेजें"
-        if (filteredHelpers.isEmpty() && searchedRealMembers.isEmpty()) {
+        // 5. LIVE RADAR MEMBER CARDS WITH NUMBER-HIDDEN IN-APP AUDIO & VIDEO CALL BUTTONS
+        if (visibleRadarMembers.isEmpty() && filteredHelpers.isEmpty()) {
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -2513,18 +2746,18 @@ fun NearbyEmergencyCommunityRadarSection(
                     ) {
                         Text(
                             text = if (normalizedQuery.isNotBlank()) {
-                                "खोजे गए स्थान \"$locationSearchQuery\" में कोई रिकॉर्ड उपलब्ध नहीं है"
+                                "खोजे गए स्थान \"$locationSearchQuery\" में अभी कोई पंजीकृत सदस्य नहीं मिला"
                             } else {
-                                "अभी कोई सक्रिय नज़दीकी रक्षक उपलब्ध नहीं है"
+                                "इस फ़िल्टर में अभी कोई सदस्य नहीं मिला"
                             },
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = RoyalMaroon,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "आप ऊपर किसी भी गाँव, तहसील, जिला या राज्य का नाम लिखकर पंजीकृत समाज सदस्यों को खोज सकते हैं।",
+                            text = "आप ऊपर 'सभी' चुनें या किसी अन्य शहर, जिला, तहसील या राज्य का नाम लिखकर खोजें।",
                             fontSize = 11.5.sp,
                             color = TextMutedBrown,
                             textAlign = TextAlign.Center
@@ -2533,98 +2766,193 @@ fun NearbyEmergencyCommunityRadarSection(
                 }
             }
         } else {
-            items(filteredHelpers, key = { it.id }) { helper ->
-                NearbyEmergencyHelperCard(
-                    helper = helper,
-                    onDispatchSignal = {
-                        onDispatchEmergencySignal(helper, customDistressInput)
-                    },
-                    onDirectCall = {
-                        val cleanPhone = helper.contactPhone.filter { it.isDigit() || it == '+' }
-                        if (cleanPhone.isNotBlank()) {
-                            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanPhone"))
-                            runCatching { context.startActivity(dialIntent) }
-                        }
-                    }
-                )
-            }
-        }
-
-        // 6. REAL REGISTERED MEMBERS MATCHING LOCATION SEARCH (DIRECT FROM FIRESTORE)
-        if (searchedRealMembers.isNotEmpty()) {
-            item {
-                Text(
-                    text = "📍 खोजे गए क्षेत्र के पंजीकृत समाज सदस्य (${searchedRealMembers.size})",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = RoyalMaroon
-                )
-            }
-            items(searchedRealMembers, key = { "radar_member_${it.uid}" }) { member ->
+            items(visibleRadarMembers, key = { "radar_member_${it.member.uid}" }) { entry ->
+                val member = entry.member
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = CardPureWhite),
-                    border = BorderStroke(1.2.dp, HeritageGold),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.3.dp, HeritageGold),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("radar_member_card_${member.uid}")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        RoyalMemberAvatar(
-                            initials = member.avatarInitials,
-                            size = 46.dp,
-                            isVerified = member.isVerifiedMember,
-                            avatarStyleId = member.avatarStyleId,
-                            photoUrl = member.photoStatusLabel
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = member.fullName,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = RoyalMaroon
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RoyalMemberAvatar(
+                                initials = member.avatarInitials,
+                                size = 48.dp,
+                                isVerified = member.isVerifiedMember,
+                                avatarStyleId = member.avatarStyleId,
+                                photoUrl = member.photoStatusLabel
                             )
-                            Text(
-                                text = "📍 ${member.formattedLocation}",
-                                fontSize = 11.5.sp,
-                                color = TextDarkBrown
-                            )
-                            if (member.designation.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = member.fullName,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = RoyalMaroon,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (member.isVerifiedMember) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Verified,
+                                            contentDescription = "सत्यापित सदस्य",
+                                            tint = PrivacyGreen,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = member.designation,
-                                    fontSize = 11.sp,
-                                    color = DeepSaffron,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "📍 ${member.formattedLocation}",
+                                    fontSize = 11.8.sp,
+                                    color = TextDarkBrown,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (member.designation.isNotBlank() || member.gotraOrLineage.isNotBlank()) {
+                                    Text(
+                                        text = listOf(member.designation, member.gotraOrLineage)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" • "),
+                                        fontSize = 11.sp,
+                                        color = DeepSaffron,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                color = if (entry.distanceKm != null) PrivacyGreenTint else SoftGoldCream,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (entry.distanceKm != null) PrivacyGreen else HeritageGold
+                                )
+                            ) {
+                                Text(
+                                    text = entry.badgeLabel,
+                                    color = if (entry.distanceKm != null) PrivacyGreen else RoyalMaroon,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                                 )
                             }
                         }
-                        val memberPhone = member.publicPhoneIfAllowed.filter { it.isDigit() || it == '+' }
-                        if (memberPhone.length >= 10) {
-                            IconButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$memberPhone")))
-                                    }
-                                },
+
+                        // Privacy note + Number-Hidden In-App Audio & Video Call Buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { onStartVoiceCall(member) },
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(PrivacyGreenTint)
-                                    .border(1.dp, PrivacyGreen, CircleShape)
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .testTag("radar_audio_call_${member.uid}"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrivacyGreen,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Call,
-                                    contentDescription = "सदस्य को कॉल करें",
-                                    tint = PrivacyGreen,
-                                    modifier = Modifier.size(18.dp)
+                                    contentDescription = "ऑडियो कॉल",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "ऑडियो कॉल",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            Button(
+                                onClick = { onStartVideoCall(member) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .testTag("radar_video_call_${member.uid}"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SaffronPrimary,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Videocam,
+                                    contentDescription = "वीडियो कॉल",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "वीडियो कॉल",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }
                     }
+                }
+            }
+
+            if (filteredHelpers.isNotEmpty()) {
+                items(filteredHelpers, key = { it.id }) { helper ->
+                    val matchedMember = uiState.allMembers.firstOrNull {
+                        it.uid == helper.id || it.fullName.equals(helper.helperNameHindi, ignoreCase = true)
+                    }
+                    NearbyEmergencyHelperCard(
+                        helper = helper,
+                        onDispatchSignal = {
+                            onDispatchEmergencySignal(helper, customDistressInput)
+                        },
+                        onDirectCall = {
+                            if (matchedMember != null) {
+                                onStartVoiceCall(matchedMember)
+                            } else {
+                                onStartVoiceCall(
+                                    com.example.model.SamajMember(
+                                        uid = helper.id,
+                                        fullName = helper.helperNameHindi,
+                                        gotraOrLineage = helper.gotraHindi,
+                                        age = 0,
+                                        education = "",
+                                        areaType = com.example.model.AreaType.URBAN,
+                                        state = uiState.currentUser.state,
+                                        district = helper.currentLandmarkHindi,
+                                        tehsilOrCity = "",
+                                        villageOrWard = "",
+                                        workType = com.example.model.WorkType.OTHER,
+                                        designation = helper.designationHindi,
+                                        workLocation = helper.currentLandmarkHindi,
+                                        allowDirectCall = false,
+                                        allowWhatsApp = false
+                                    )
+                                )
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -2795,6 +3123,7 @@ fun NearbyEmergencyHelperCard(
 @Composable
 private fun _CommunityRadarSweepBox(
     helpers: List<NearbyEmergencyHelper>,
+    liveMembersCount: Int = 0,
     currentUserName: String
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "radar_sweep")
@@ -2822,7 +3151,6 @@ private fun _CommunityRadarSweepBox(
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val maxR = min(size.width, size.height) * 0.44f
 
-                // Concentric distance rings (400m, 800m, 1200m)
                 listOf(0.35f, 0.68f, 1.0f).forEach { frac ->
                     drawCircle(
                         color = Color(0xFF4DB6AC).copy(alpha = 0.32f),
@@ -2832,7 +3160,6 @@ private fun _CommunityRadarSweepBox(
                     )
                 }
 
-                // Crosshair axes
                 drawLine(
                     color = Color(0xFF4DB6AC).copy(alpha = 0.22f),
                     start = Offset(center.x - maxR, center.y),
@@ -2846,7 +3173,6 @@ private fun _CommunityRadarSweepBox(
                     strokeWidth = 1.2f
                 )
 
-                // Rotating radar beam
                 val rad = Math.toRadians(sweepAngle.toDouble())
                 val beamEnd = Offset(
                     x = center.x + (maxR * cos(rad)).toFloat(),
@@ -2859,10 +3185,10 @@ private fun _CommunityRadarSweepBox(
                     strokeWidth = 3f
                 )
 
-                // Plot nearby helper blips
-                val angles = listOf(-38.0, 42.0, 138.0, 218.0)
-                val distFractions = listOf(0.55f, 0.42f, 0.72f, 0.88f)
-                helpers.take(4).forEachIndexed { idx, helper ->
+                val angles = listOf(-38.0, 42.0, 138.0, 218.0, -110.0, 88.0)
+                val distFractions = listOf(0.45f, 0.58f, 0.72f, 0.84f, 0.52f, 0.68f)
+                val blipsToPlot = if (helpers.isNotEmpty()) helpers.size.coerceAtMost(4) else liveMembersCount.coerceAtMost(6)
+                for (idx in 0 until blipsToPlot) {
                     val aRad = Math.toRadians(angles.getOrElse(idx) { 45.0 })
                     val r = maxR * distFractions.getOrElse(idx) { 0.6f }
                     val pos = Offset(
@@ -2871,29 +3197,31 @@ private fun _CommunityRadarSweepBox(
                     )
                     drawCircle(
                         color = Color.White,
-                        radius = 9f,
+                        radius = 8.5f,
                         center = pos
                     )
                     drawCircle(
                         color = NavRouteBrightBlue,
-                        radius = 6.5f,
+                        radius = 6f,
                         center = pos
                     )
-                    val lbl = textMeasurer.measure(
-                        text = "${helper.distanceMeters}m",
-                        style = TextStyle(
-                            color = BrightGold,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold
+                    val helper = helpers.getOrNull(idx)
+                    if (helper != null) {
+                        val lbl = textMeasurer.measure(
+                            text = "${helper.distanceMeters}m",
+                            style = TextStyle(
+                                color = BrightGold,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         )
-                    )
-                    drawText(
-                        textLayoutResult = lbl,
-                        topLeft = Offset(pos.x + 10f, pos.y - 8f)
-                    )
+                        drawText(
+                            textLayoutResult = lbl,
+                            topLeft = Offset(pos.x + 10f, pos.y - 8f)
+                        )
+                    }
                 }
 
-                // Center User A Red SOS Pin
                 drawCircle(
                     color = Color.White,
                     radius = 11f,
@@ -2910,7 +3238,7 @@ private fun _CommunityRadarSweepBox(
         }
 
         Text(
-            text = "🔴 आप (${currentUserName.take(14)})  •  🔵 नज़दीकी समाज रक्षक (480m - 1.15km)",
+            text = "🔴 आप (${currentUserName.take(14)})  •  🔵 लाइव समाज रडार ($liveMembersCount सदस्य)",
             color = SoftGoldCream,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Bold,

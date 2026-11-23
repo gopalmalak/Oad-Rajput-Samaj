@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -272,6 +277,23 @@ fun isRenderableMediaUrl(url: String?): Boolean {
         trimmed.startsWith("data:image/", ignoreCase = true)
 }
 
+fun isVideoMediaUrl(url: String?, mediaType: String? = null): Boolean {
+    if (mediaType.equals("VIDEO", ignoreCase = true)) return true
+    val lower = url?.trim()?.lowercase().orEmpty()
+    if (lower.isBlank()) return false
+    if (lower.startsWith("data:image/")) return false
+    return lower.contains(".mp4") ||
+        lower.contains(".webm") ||
+        lower.contains(".3gp") ||
+        lower.contains(".mov") ||
+        lower.contains(".mkv") ||
+        lower.contains("/video/") ||
+        lower.contains("%2fvideo%2f") ||
+        lower.contains("media_vid_") ||
+        lower.contains("content://media/external/video") ||
+        lower.contains("video%3a")
+}
+
 fun toCoilImageModel(url: String): Any {
     val trimmed = url.trim()
     if (trimmed.startsWith("data:image/", ignoreCase = true)) {
@@ -287,6 +309,278 @@ fun toCoilImageModel(url: String): Any {
         }
     }
     return trimmed
+}
+
+@Composable
+fun RobustRemoteMediaImage(
+    url: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    val model = androidx.compose.runtime.remember(url) { toCoilImageModel(url) }
+    coil.compose.SubcomposeAsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        modifier = modifier,
+        loading = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF3E1016), Color(0xFF6B1B22))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    color = BrightGold,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        },
+        error = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(DeepMaroon, RoyalMaroon)
+                        )
+                    )
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = null,
+                        tint = BrightGold,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "मीडिया लोड करने में समस्या — कृपया इंटरनेट जाँचें",
+                        color = SoftGoldCream,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    )
+}
+
+@Composable
+fun InAppVideoPlayerBox(
+    videoUrl: String,
+    modifier: Modifier = Modifier,
+    autoPlay: Boolean = true,
+    loop: Boolean = true,
+    showControls: Boolean = true
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var isPrepared by androidx.compose.runtime.remember(videoUrl) { androidx.compose.runtime.mutableStateOf(false) }
+    var isPlaying by androidx.compose.runtime.remember(videoUrl, autoPlay) { androidx.compose.runtime.mutableStateOf(autoPlay) }
+    var isMuted by androidx.compose.runtime.remember(videoUrl) { androidx.compose.runtime.mutableStateOf(false) }
+    var hasError by androidx.compose.runtime.remember(videoUrl) { androidx.compose.runtime.mutableStateOf(false) }
+    var mediaPlayerRef by androidx.compose.runtime.remember(videoUrl) {
+        androidx.compose.runtime.mutableStateOf<android.media.MediaPlayer?>(null)
+    }
+    var videoViewRef by androidx.compose.runtime.remember(videoUrl) {
+        androidx.compose.runtime.mutableStateOf<android.widget.VideoView?>(null)
+    }
+
+    androidx.compose.runtime.LaunchedEffect(autoPlay, isPrepared) {
+        val vv = videoViewRef ?: return@LaunchedEffect
+        if (isPrepared) {
+            if (autoPlay && isPlaying) {
+                runCatching { if (!vv.isPlaying) vv.start() }
+            } else {
+                runCatching { if (vv.isPlaying) vv.pause() }
+            }
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(videoUrl) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            mediaPlayerRef = null
+            videoViewRef = null
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!hasError) {
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { ctx ->
+                    android.widget.VideoView(ctx).apply {
+                        videoViewRef = this
+                        setOnPreparedListener { mp ->
+                            mediaPlayerRef = mp
+                            mp.isLooping = loop
+                            val vol = if (isMuted) 0f else 1f
+                            runCatching { mp.setVolume(vol, vol) }
+                            isPrepared = true
+                            if (autoPlay) {
+                                isPlaying = true
+                                runCatching { start() }
+                            } else {
+                                seekTo(100)
+                            }
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            hasError = true
+                            isPrepared = false
+                            true
+                        }
+                        runCatching {
+                            setVideoURI(android.net.Uri.parse(videoUrl))
+                        }.onFailure {
+                            hasError = true
+                        }
+                    }
+                },
+                update = { vv ->
+                    videoViewRef = vv
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (!isPrepared && !hasError) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF1A070A)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = BrightGold,
+                        strokeWidth = 2.8.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "वीडियो लोड हो रहा है...",
+                        color = SoftGoldCream,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        if (hasError) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(DeepMaroon, Color(0xFF140608))))
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+            ) {
+                Text(
+                    text = "🎬 वीडियो प्लेबैक त्रुटि",
+                    color = BrightGold,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "यह वीडियो सीधे बाहरी प्लेयर में खोला जा सकता है।",
+                    color = SoftGoldCream,
+                    fontSize = 11.5.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                androidx.compose.material3.Button(
+                    onClick = {
+                        runCatching {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                setDataAndType(android.net.Uri.parse(videoUrl), "video/*")
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(intent)
+                        }
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("वीडियो खोलें", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (showControls && !hasError) {
+            // Center play/pause tap overlay
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable {
+                        val vv = videoViewRef ?: return@clickable
+                        if (!isPrepared) return@clickable
+                        if (vv.isPlaying) {
+                            runCatching { vv.pause() }
+                            isPlaying = false
+                        } else {
+                            runCatching { vv.start() }
+                            isPlaying = true
+                        }
+                    }
+            )
+
+            if (isPrepared && !isPlaying) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.65f),
+                    border = BorderStroke(1.5.dp, BrightGold),
+                    modifier = Modifier.size(54.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "▶",
+                            color = BrightGold,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            // Mute/unmute pill at bottom-end
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.62f),
+                border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+                    .clickable {
+                        isMuted = !isMuted
+                        val vol = if (isMuted) 0f else 1f
+                        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+                    }
+            ) {
+                Text(
+                    text = if (isMuted) "🔇 म्यूट" else "🔊 ध्वनि",
+                    color = Color.White,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable

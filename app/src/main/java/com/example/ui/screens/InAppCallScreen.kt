@@ -1,25 +1,16 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.os.Build
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,15 +55,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -87,13 +77,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.call.WebRtcCallEngine
 import com.example.model.CallSession
+import com.example.model.CallSignalMessage
 import com.example.model.CallStatus
 import com.example.model.CallType
+import com.example.model.SamajMember
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.theme.BrightGold
-import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
 import com.example.ui.theme.DeepSaffron
 import com.example.ui.theme.HeritageGold
@@ -101,41 +93,51 @@ import com.example.ui.theme.PrivacyGreen
 import com.example.ui.theme.RoyalMaroon
 import com.example.ui.theme.SaffronPrimary
 import com.example.ui.theme.SoftGoldCream
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 import java.util.Locale
-import kotlin.math.abs
 
 private val CallRed = Color(0xFFD32F2F)
 private val CallGreen = Color(0xFF2E7D32)
 private val CallDarkBg = Color(0xFF14070A)
 
 /**
- * Full-Screen Real In-App Voice & Live Video Call Screen:
- * - Real Firestore signaling states (RINGING -> CONNECTING -> CONNECTED -> ENDED/DECLINED)
- * - Real Android runtime permissions (RECORD_AUDIO, CAMERA, BLUETOOTH_CONNECT on API 31+)
- * - Real Android AudioManager (communication mode, mute, speakerphone, Bluetooth routing)
- * - Real live AudioRecord mic amplitude visualization
- * - Real CameraX PreviewView live front/rear camera stream for Video Calls
+ * Full-Screen Real Two-Way WebRTC Voice & Video Call Screen:
+ * - Genuine WebRTC PeerConnection + JavaAudioDeviceModule (hardware AEC + NS) for two-way voice.
+ * - Genuine WebRTC Camera2Enumerator + SurfaceViewRenderer for two-way video (remote full-screen / grid + local PiP).
+ * - Real Firestore SDP Offer/Answer + ICE candidate signaling for both 1-on-1 & State/District Group calls.
+ * - Real Group Call member status counters: Total, Joined, Remaining + live participant chips.
+ * - Strict phone-number privacy: phone numbers are never shown on call UI.
  */
 @Composable
 fun InAppCallScreen(
     callSession: CallSession,
+    currentUserUid: String = "",
+    currentUserName: String = "",
+    webRtcSignals: List<CallSignalMessage> = emptyList(),
+    onSendWebRtcSignal: (CallSignalMessage) -> Unit = {},
+    allMembers: List<SamajMember> = emptyList(),
     onAcceptCall: () -> Unit,
     onEndOrDeclineCall: () -> Unit
 ) {
     val context = LocalContext.current
     val isVideoCall = callSession.callType == CallType.VIDEO
+    val resolvedLocalUid = currentUserUid.ifBlank {
+        if (callSession.isIncoming) callSession.calleeUid else callSession.callerUid
+    }
+    val resolvedLocalName = currentUserName.ifBlank {
+        if (callSession.isIncoming) callSession.calleeName else callSession.callerName
+    }
+    val latestSendSignal by rememberUpdatedState(onSendWebRtcSignal)
 
-    var isMuted by remember { mutableStateOf(false) }
-    var isSpeakerOn by remember { mutableStateOf(isVideoCall) }
-    var isCameraEnabled by remember { mutableStateOf(isVideoCall) }
-    var useFrontCamera by remember { mutableStateOf(true) }
-    var micAmplitudeLevel by remember { mutableFloatStateOf(0f) }
+    var isMuted by remember(callSession.callId) { mutableStateOf(false) }
+    var isSpeakerOn by remember(callSession.callId) { mutableStateOf(isVideoCall) }
+    var isCameraEnabled by remember(callSession.callId) { mutableStateOf(isVideoCall) }
     var elapsedSeconds by remember(callSession.callId, callSession.status) { mutableIntStateOf(0) }
-    var cameraErrorText by remember { mutableStateOf<String?>(null) }
 
     var hasAudioPermission by remember {
         mutableStateOf(
@@ -179,10 +181,81 @@ fun InAppCallScreen(
     }
 
     BackHandler {
-        // Prevent accidental swipe-back drop without explicitly tapping End Call
+        // Prevent accidental swipe-back drop without tapping End Call
     }
 
-    // Real Android AudioManager communication mode + speaker/mute control
+    // Real Two-Way WebRTC Engine lifecycle-scoped to callId
+    val webRtcEngine = remember(callSession.callId, resolvedLocalUid, callSession.callType) {
+        WebRtcCallEngine(
+            context = context.applicationContext,
+            localUid = resolvedLocalUid.ifBlank { "member_local" },
+            localUserName = resolvedLocalName.ifBlank { "समाज सदस्य" },
+            callType = callSession.callType,
+            onSendSignal = { signal -> latestSendSignal(signal) }
+        )
+    }
+    val engineState by webRtcEngine.state.collectAsStateWithLifecycle()
+
+    DisposableEffect(webRtcEngine) {
+        onDispose {
+            runCatching { webRtcEngine.release() }
+        }
+    }
+
+    // Start WebRTC local audio/video tracks as soon as permissions are granted
+    LaunchedEffect(webRtcEngine, hasAudioPermission, hasCameraPermission) {
+        if (hasAudioPermission || (isVideoCall && hasCameraPermission)) {
+            runCatching { webRtcEngine.startLocalMedia() }
+        }
+    }
+
+    // Sync mute and camera enabled state with WebRTC engine
+    LaunchedEffect(webRtcEngine, isMuted) {
+        runCatching { webRtcEngine.setMicrophoneMuted(isMuted) }
+    }
+    LaunchedEffect(webRtcEngine, isCameraEnabled) {
+        if (isVideoCall) {
+            runCatching { webRtcEngine.setVideoEnabled(isCameraEnabled) }
+        }
+    }
+
+    // Sync active remote peers whenever call connects or group participants join/leave
+    val remoteActivePeerUids = remember(
+        callSession.status,
+        callSession.isGroupCall,
+        callSession.isIncoming,
+        callSession.callerUid,
+        callSession.calleeUid,
+        callSession.activeParticipantUids,
+        resolvedLocalUid
+    ) {
+        if (callSession.status != CallStatus.CONNECTED && callSession.status != CallStatus.CONNECTING) {
+            emptyList()
+        } else if (callSession.isGroupCall) {
+            callSession.activeParticipantUids.filter { it.isNotBlank() && it != resolvedLocalUid }.distinct()
+        } else {
+            val peer = if (callSession.callerUid == resolvedLocalUid) callSession.calleeUid else callSession.callerUid
+            listOf(peer).filter { it.isNotBlank() && it != resolvedLocalUid }
+        }
+    }
+
+    LaunchedEffect(webRtcEngine, engineState.isInitialized, remoteActivePeerUids, callSession.status) {
+        if (engineState.isInitialized && remoteActivePeerUids.isNotEmpty()) {
+            webRtcEngine.syncActivePeers(
+                remotePeerUids = remoteActivePeerUids,
+                forceInitiateForOneToOne = !callSession.isGroupCall && !callSession.isIncoming
+            )
+        }
+    }
+
+    // Feed real Firestore WebRTC SDP Offer/Answer & ICE candidate signals into engine
+    LaunchedEffect(webRtcEngine, engineState.isInitialized, webRtcSignals) {
+        if (engineState.isInitialized && webRtcSignals.isNotEmpty()) {
+            webRtcEngine.handleIncomingSignals(webRtcSignals)
+        }
+    }
+
+    // Real Android AudioManager communication mode + speaker/earpiece/Bluetooth routing
     DisposableEffect(callSession.callId) {
         val audioManager = runCatching {
             context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -217,9 +290,9 @@ fun InAppCallScreen(
         }
     }
 
-    // Real ringback tone while RINGING (stopped immediately on CONNECTED / ENDED / DECLINED)
-    LaunchedEffect(callSession.status) {
-        if (callSession.status == CallStatus.RINGING) {
+    // Outgoing ringback tone while RINGING (stopped immediately on CONNECTED/ENDED/DECLINED)
+    LaunchedEffect(callSession.status, callSession.isIncoming) {
+        if (callSession.status == CallStatus.RINGING && !callSession.isIncoming) {
             var toneGen: ToneGenerator? = null
             try {
                 toneGen = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55)
@@ -228,7 +301,7 @@ fun InAppCallScreen(
                     delay(2800L)
                 }
             } catch (t: Throwable) {
-                Log.w("InAppCallScreen", "Ringtone tone skipped: ${t.message}")
+                Log.w("InAppCallScreen", "Ringback tone skipped: ${t.message}")
             } finally {
                 runCatching { toneGen?.stopTone() }
                 runCatching { toneGen?.release() }
@@ -236,7 +309,7 @@ fun InAppCallScreen(
         }
     }
 
-    // Real connected call timer (ticks ONLY when real Firestore call status is CONNECTED)
+    // Real connected call duration timer
     LaunchedEffect(callSession.callId, callSession.status, callSession.connectedAtMillis) {
         if (callSession.status == CallStatus.CONNECTED) {
             val startAt = if (callSession.connectedAtMillis > 0L) callSession.connectedAtMillis else System.currentTimeMillis()
@@ -249,71 +322,46 @@ fun InAppCallScreen(
         }
     }
 
-    // Real live microphone amplitude reading via Android AudioRecord when audio permission granted & unmuted
-    LaunchedEffect(hasAudioPermission, isMuted, callSession.status) {
-        if (!hasAudioPermission || isMuted || callSession.status == CallStatus.ENDED || callSession.status == CallStatus.DECLINED) {
-            micAmplitudeLevel = 0f
-            return@LaunchedEffect
-        }
-        withContext(Dispatchers.IO) {
-            var recorder: AudioRecord? = null
-            try {
-                val sampleRate = 8000
-                val minBuf = AudioRecord.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                )
-                if (minBuf > 0) {
-                    @SuppressLint("MissingPermission")
-                    val created = AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        minBuf
-                    )
-                    if (created.state == AudioRecord.STATE_INITIALIZED) {
-                        recorder = created
-                        created.startRecording()
-                        val buffer = ShortArray(minBuf / 2)
-                        while (isActive) {
-                            val read = created.read(buffer, 0, buffer.size)
-                            if (read > 0) {
-                                var peak = 0
-                                for (i in 0 until read) {
-                                    val v = abs(buffer[i].toInt())
-                                    if (v > peak) peak = v
-                                }
-                                val normalized = (peak / 18000f).coerceIn(0f, 1f)
-                                micAmplitudeLevel = normalized
-                            }
-                            delay(90L)
-                        }
-                    } else {
-                        created.release()
-                    }
-                }
-            } catch (t: Throwable) {
-                Log.w("InAppCallScreen", "AudioRecord telemetry warning: ${t.message}")
-            } finally {
-                runCatching { recorder?.stop() }
-                runCatching { recorder?.release() }
-                micAmplitudeLevel = 0f
-            }
-        }
-    }
-
-    val animatedVoiceRingScale by animateFloatAsState(
-        targetValue = 1f + (micAmplitudeLevel * 0.24f),
-        label = "voice_ring_scale"
-    )
-
     val formattedDuration = remember(elapsedSeconds) {
         val mins = elapsedSeconds / 60
         val secs = elapsedSeconds % 60
         String.format(Locale.US, "%02d:%02d", mins, secs)
     }
+
+    // Compute real waiting/remaining member names for State & District Group Calls
+    val remainingInvitedNames = remember(
+        callSession.isGroupCall,
+        callSession.invitedParticipantNames,
+        callSession.participantUids,
+        callSession.activeParticipantUids,
+        callSession.activeParticipantNames,
+        allMembers
+    ) {
+        if (!callSession.isGroupCall) {
+            emptyList()
+        } else {
+            val joinedUidSet = callSession.activeParticipantUids.toSet()
+            val joinedNameSet = callSession.activeParticipantNames.map { it.trim().lowercase() }.toSet()
+            val memberNameByUid = allMembers.associate { it.uid to it.fullName }
+
+            val fromInvitedNames = callSession.invitedParticipantNames.filter { name ->
+                name.isNotBlank() && name.trim().lowercase() !in joinedNameSet
+            }
+            if (fromInvitedNames.isNotEmpty()) {
+                fromInvitedNames.distinct()
+            } else {
+                callSession.participantUids
+                    .filter { it.isNotBlank() && it !in joinedUidSet }
+                    .mapNotNull { uid -> memberNameByUid[uid]?.takeIf { it.isNotBlank() } }
+                    .distinct()
+            }
+        }
+    }
+
+    val remoteVideoEntries = remember(engineState.remoteVideoTracks) {
+        engineState.remoteVideoTracks.entries.toList()
+    }
+    val localVideoTrack = engineState.localVideoTrack
 
     Box(
         modifier = Modifier
@@ -325,14 +373,82 @@ fun InAppCallScreen(
             )
             .testTag("in_app_call_screen")
     ) {
-        // 1. LIVE CAMERA PREVIEW BACKGROUND (FOR VIDEO CALLS WHEN CAMERA GRANTED & ENABLED)
-        if (isVideoCall && isCameraEnabled && hasCameraPermission) {
-            _LiveCameraXPreview(
-                useFrontCamera = useFrontCamera,
-                onCameraError = { msg -> cameraErrorText = msg },
-                modifier = Modifier.fillMaxSize()
-            )
-            // Subtle readability scrim over live video feed
+        // 1. LIVE TWO-WAY WEBRTC VIDEO STAGE
+        if (isVideoCall) {
+            if (remoteVideoEntries.isNotEmpty()) {
+                if (remoteVideoEntries.size == 1) {
+                    _WebRtcVideoRendererView(
+                        videoTrack = remoteVideoEntries.first().value,
+                        eglBaseContext = webRtcEngine.eglBase.eglBaseContext,
+                        mirror = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    // Responsive Multi-Peer Group Video Grid (up to 4 simultaneous live tiles)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 150.dp, bottom = 140.dp, start = 8.dp, end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        remoteVideoEntries.take(4).chunked(2).forEach { rowEntries ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                rowEntries.forEach { (peerUid, track) ->
+                                    val peerLabel = allMembers.firstOrNull { it.uid == peerUid }?.fullName
+                                        ?: callSession.activeParticipantNames.firstOrNull()
+                                        ?: "सदस्य"
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(1.2.dp, HeritageGold, RoundedCornerShape(14.dp))
+                                    ) {
+                                        _WebRtcVideoRendererView(
+                                            videoTrack = track,
+                                            eglBaseContext = webRtcEngine.eglBase.eglBaseContext,
+                                            mirror = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(6.dp)
+                                        ) {
+                                            Text(
+                                                text = peerLabel,
+                                                color = Color.White,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (isCameraEnabled && hasCameraPermission && localVideoTrack != null) {
+                // While waiting for remote video track to arrive, show full-screen local camera stream
+                _WebRtcVideoRendererView(
+                    videoTrack = localVideoTrack,
+                    eglBaseContext = webRtcEngine.eglBase.eglBaseContext,
+                    mirror = engineState.isUsingFrontCamera,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Readability scrim over video stage
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -342,11 +458,48 @@ fun InAppCallScreen(
                                 Color.Black.copy(alpha = 0.62f),
                                 Color.Transparent,
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.78f)
+                                Color.Black.copy(alpha = 0.80f)
                             )
                         )
                     )
             )
+
+            // Picture-in-Picture Local Camera Preview when remote video is active
+            if (remoteVideoEntries.isNotEmpty() && isCameraEnabled && hasCameraPermission && localVideoTrack != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 128.dp)
+                        .width(106.dp)
+                        .height(148.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(2.dp, BrightGold, RoundedCornerShape(14.dp))
+                ) {
+                    _WebRtcVideoRendererView(
+                        videoTrack = localVideoTrack,
+                        eglBaseContext = webRtcEngine.eglBase.eglBaseContext,
+                        mirror = engineState.isUsingFrontCamera,
+                        isOverlay = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "आप (You)",
+                            color = BrightGold,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
         }
 
         Column(
@@ -354,19 +507,19 @@ fun InAppCallScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 2. TOP CALL HEADER & LIVE SIGNALING STATUS
+            // 2. TOP CALL HEADER, LIVE STATUS & STATE/DISTRICT GROUP MEMBER COUNTS
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = Color.Black.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.7f))
+                    color = Color.Black.copy(alpha = 0.50f),
+                    border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.75f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -392,12 +545,12 @@ fun InAppCallScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = callSession.displayPeerTitle,
                     color = Color.White,
-                    fontSize = 23.sp,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
@@ -407,7 +560,10 @@ fun InAppCallScreen(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 val statusText = when (callSession.status) {
-                    CallStatus.CONNECTED -> "🟢 ${callSession.status.hindiLabel} • $formattedDuration"
+                    CallStatus.CONNECTED -> {
+                        val peerNote = if (engineState.connectedPeerUids.isNotEmpty()) "लाइव WebRTC" else callSession.status.hindiLabel
+                        "🟢 $peerNote • $formattedDuration"
+                    }
                     CallStatus.CONNECTING -> "🟡 ${callSession.status.hindiLabel}"
                     CallStatus.RINGING -> if (callSession.isIncoming) "📲 इनकमिंग कॉल आ रही है..." else "📞 ${callSession.status.hindiLabel}"
                     CallStatus.DECLINED -> "🔴 ${callSession.status.hindiLabel}"
@@ -417,61 +573,120 @@ fun InAppCallScreen(
 
                 Surface(
                     color = when (callSession.status) {
-                        CallStatus.CONNECTED -> CallGreen.copy(alpha = 0.85f)
-                        CallStatus.RINGING, CallStatus.CONNECTING -> SaffronPrimary.copy(alpha = 0.85f)
-                        else -> CallRed.copy(alpha = 0.85f)
+                        CallStatus.CONNECTED -> CallGreen.copy(alpha = 0.88f)
+                        CallStatus.RINGING, CallStatus.CONNECTING -> SaffronPrimary.copy(alpha = 0.88f)
+                        else -> CallRed.copy(alpha = 0.88f)
                     },
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text(
                         text = statusText,
                         color = Color.White,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                     )
                 }
 
-                if (callSession.isGroupCall && callSession.activeParticipantNames.isNotEmpty()) {
+                // STATE & DISTRICT GROUP CALL REAL-TIME MEMBER COUNTS & PARTICIPANT LIST
+                if (callSession.isGroupCall) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.58f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.2.dp, HeritageGold.copy(alpha = 0.75f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("group_call_member_stats_card")
                     ) {
-                        items(callSession.activeParticipantNames) { participantName ->
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                Text(
-                                    text = "👤 $participantName",
-                                    color = SoftGoldCream,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                _GroupCallCountBadge(
+                                    label = "कुल सदस्य",
+                                    count = callSession.resolvedTotalGroupCount,
+                                    accentColor = BrightGold,
+                                    testTag = "group_call_total_count"
                                 )
+                                _GroupCallCountBadge(
+                                    label = "जुड़ चुके",
+                                    count = callSession.joinedMembersCount,
+                                    accentColor = Color(0xFF69F0AE),
+                                    testTag = "group_call_joined_count"
+                                )
+                                _GroupCallCountBadge(
+                                    label = "बाकी सदस्य",
+                                    count = callSession.remainingGroupMembersCount,
+                                    accentColor = Color(0xFFFFCC80),
+                                    testTag = "group_call_remaining_count"
+                                )
+                            }
+
+                            if (callSession.activeParticipantNames.isNotEmpty()) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                ) {
+                                    items(callSession.activeParticipantNames.distinct()) { joinedName ->
+                                        Surface(
+                                            color = CallGreen.copy(alpha = 0.35f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, Color(0xFF69F0AE).copy(alpha = 0.7f))
+                                        ) {
+                                            Text(
+                                                text = "🟢 $joinedName",
+                                                color = Color.White,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    items(remainingInvitedNames.take(12)) { waitingName ->
+                                        Surface(
+                                            color = Color.White.copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, SoftGoldCream.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                text = "⏳ $waitingName",
+                                                color = SoftGoldCream,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 3. CENTER AVATAR / VOICE ACTIVITY / PERMISSION REQUEST BANNER
+            // 3. CENTER AVATAR / PERMISSION PROMPT / WEBRTC TELEMETRY PILL
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (!isVideoCall || !isCameraEnabled || !hasCameraPermission) {
+                val showCenterAvatar = !isVideoCall ||
+                    (remoteVideoEntries.isEmpty() && (!isCameraEnabled || !hasCameraPermission || localVideoTrack == null))
+
+                if (showCenterAvatar) {
                     Box(contentAlignment = Alignment.Center) {
-                        // Real-time audio amplitude reactive aura
                         Box(
                             modifier = Modifier
-                                .size(152.dp)
-                                .scale(animatedVoiceRingScale)
+                                .size(144.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    BrightGold.copy(alpha = if (isMuted) 0.08f else 0.16f + micAmplitudeLevel * 0.28f)
+                                    BrightGold.copy(
+                                        alpha = if (engineState.connectedPeerUids.isNotEmpty()) 0.22f else 0.12f
+                                    )
                                 )
                                 .border(
                                     width = 2.dp,
@@ -482,7 +697,7 @@ fun InAppCallScreen(
                         if (callSession.isGroupCall) {
                             Box(
                                 modifier = Modifier
-                                    .size(118.dp)
+                                    .size(114.dp)
                                     .clip(CircleShape)
                                     .background(Brush.linearGradient(listOf(RoyalMaroon, DeepSaffron)))
                                     .border(2.5.dp, BrightGold, CircleShape),
@@ -492,13 +707,13 @@ fun InAppCallScreen(
                                     imageVector = Icons.Default.Groups,
                                     contentDescription = "Group Call",
                                     tint = BrightGold,
-                                    modifier = Modifier.size(58.dp)
+                                    modifier = Modifier.size(56.dp)
                                 )
                             }
                         } else {
                             RoyalMemberAvatar(
                                 initials = callSession.displayPeerTitle.firstOrNull()?.toString() ?: "ओ",
-                                size = 118.dp,
+                                size = 114.dp,
                                 isVerified = true,
                                 photoUrl = callSession.displayPeerPhotoUrl
                             )
@@ -508,7 +723,7 @@ fun InAppCallScreen(
 
                 if (!hasAudioPermission || (isVideoCall && !hasCameraPermission)) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.72f),
+                        color = Color.Black.copy(alpha = 0.78f),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.2.dp, BrightGold)
                     ) {
@@ -518,9 +733,9 @@ fun InAppCallScreen(
                         ) {
                             Text(
                                 text = if (isVideoCall) {
-                                    "लाइव वीडियो कॉल के लिए माइक्रोफोन व कैमरा अनुमति आवश्यक है"
+                                    "दो-तरफ़ा वीडियो कॉल के लिए माइक्रोफोन व कैमरा अनुमति आवश्यक है"
                                 } else {
-                                    "वॉइस कॉल के लिए माइक्रोफोन अनुमति आवश्यक है"
+                                    "दो-तरफ़ा वॉइस कॉल के लिए माइक्रोफोन अनुमति आवश्यक है"
                                 },
                                 color = SoftGoldCream,
                                 fontSize = 12.sp,
@@ -540,30 +755,32 @@ fun InAppCallScreen(
                     }
                 }
 
-                if (!cameraErrorText.isNullOrBlank()) {
+                if (!engineState.lastError.isNullOrBlank()) {
                     Text(
-                        text = cameraErrorText.orEmpty(),
+                        text = engineState.lastError.orEmpty(),
                         color = SoftGoldCream,
                         fontSize = 11.5.sp,
                         textAlign = TextAlign.Center
                     )
                 }
 
-                // Live Firestore signaling confirmation pill
                 Surface(
-                    color = Color.Black.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(12.dp)
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.45f))
                 ) {
                     Text(
                         text = buildString {
-                            append("🔐 लाइव Firebase सिग्नलिंग")
-                            if (callSession.iceCandidatesCount > 0) {
-                                append(" • ICE: ${callSession.iceCandidatesCount}")
+                            append("🔒 नंबर गोपनीय • ")
+                            append(engineState.iceStatusLabel)
+                            if (engineState.connectedPeerUids.isNotEmpty()) {
+                                append(" (${engineState.connectedPeerUids.size} लाइव)")
                             }
                             if (isMuted) append(" • माइक म्यूट")
                         },
-                        color = SoftGoldCream.copy(alpha = 0.9f),
+                        color = SoftGoldCream,
                         fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
@@ -572,16 +789,15 @@ fun InAppCallScreen(
             // 4. BOTTOM CALL CONTROLS BAR
             Surface(
                 shape = RoundedCornerShape(28.dp),
-                color = Color.Black.copy(alpha = 0.62f),
+                color = Color.Black.copy(alpha = 0.68f),
                 border = BorderStroke(1.2.dp, BrightGold.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Incoming Call Accept / Decline row when still ringing
                     if (callSession.isIncoming && callSession.status == CallStatus.RINGING) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -597,14 +813,13 @@ fun InAppCallScreen(
                             )
                             _CallControlCircleButton(
                                 icon = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
-                                label = "रिसीव करें",
+                                label = if (callSession.isGroupCall) "जुड़ें (Join)" else "रिसीव करें",
                                 containerColor = CallGreen,
                                 onClick = onAcceptCall,
                                 testTag = "call_accept_button"
                             )
                         }
                     } else {
-                        // Active / Outgoing Call Controls: Mute, Speaker, Video Toggle, Camera Switch, End Call
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -643,7 +858,7 @@ fun InAppCallScreen(
                                     label = "कैमरा बदलें",
                                     containerColor = Color.White.copy(alpha = 0.18f),
                                     iconTint = Color.White,
-                                    onClick = { useFrontCamera = !useFrontCamera },
+                                    onClick = { webRtcEngine.switchCamera() },
                                     testTag = "call_camera_switch_button"
                                 )
                             }
@@ -664,8 +879,86 @@ fun InAppCallScreen(
     }
 }
 
+@Composable
+private fun _GroupCallCountBadge(
+    label: String,
+    count: Int,
+    accentColor: Color,
+    testTag: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Text(
+            text = "$count",
+            color = accentColor,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+            text = label,
+            color = SoftGoldCream,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun _WebRtcVideoRendererView(
+    videoTrack: VideoTrack,
+    eglBaseContext: EglBase.Context,
+    mirror: Boolean,
+    isOverlay: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+
+    DisposableEffect(videoTrack, rendererRef) {
+        val renderer = rendererRef
+        if (renderer != null) {
+            runCatching { videoTrack.addSink(renderer) }
+        }
+        onDispose {
+            if (renderer != null) {
+                runCatching { videoTrack.removeSink(renderer) }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { rendererRef?.release() }
+            rendererRef = null
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            SurfaceViewRenderer(ctx).apply {
+                runCatching {
+                    init(eglBaseContext, null)
+                    setEnableHardwareScaler(true)
+                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                    setMirror(mirror)
+                    if (isOverlay) {
+                        setZOrderMediaOverlay(true)
+                    }
+                }
+                rendererRef = this
+                runCatching { videoTrack.addSink(this) }
+            }
+        },
+        update = { view ->
+            runCatching { view.setMirror(mirror) }
+        },
+        modifier = modifier
+    )
+}
+
 /**
- * Floating Incoming Call Popup Dialog shown anywhere in the app when another member initiates a real Firestore call.
+ * Floating Incoming Call Popup Dialog shown in-app whenever another member initiates a real call.
  */
 @Composable
 fun IncomingCallOverlayDialog(
@@ -723,13 +1016,26 @@ fun IncomingCallOverlayDialog(
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
-                if (callSession.isGroupCall && callSession.callerName.isNotBlank()) {
+                if (callSession.isGroupCall) {
                     Text(
-                        text = "${callSession.callerName} द्वारा प्रारंभ",
+                        text = buildString {
+                            if (callSession.callerName.isNotBlank()) {
+                                append("${callSession.callerName} द्वारा प्रारंभ • ")
+                            }
+                            append("जुड़ चुके: ${callSession.joinedMembersCount}/${callSession.resolvedTotalGroupCount}")
+                        },
                         color = SoftGoldCream,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
                     )
                 }
+
+                Text(
+                    text = "🔒 मोबाइल नंबर गोपनीय • दो-तरफ़ा सुरक्षित ऐप कॉल",
+                    color = Color(0xFFA5D6A7),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
 
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -793,70 +1099,6 @@ private fun _CallControlCircleButton(
             maxLines = 1
         )
     }
-}
-
-@Composable
-private fun _LiveCameraXPreview(
-    useFrontCamera: Boolean,
-    onCameraError: (String?) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember(context) {
-        PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-        }
-    }
-
-    DisposableEffect(useFrontCamera, lifecycleOwner) {
-        var cameraProvider: ProcessCameraProvider? = null
-        val providerFuture = runCatching { ProcessCameraProvider.getInstance(context) }.getOrNull()
-        val mainExecutor = ContextCompat.getMainExecutor(context)
-
-        providerFuture?.addListener(
-            {
-                try {
-                    val provider = providerFuture.get()
-                    cameraProvider = provider
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
-                    val preferredSelector = if (useFrontCamera) {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    }
-                    val selector = when {
-                        provider.hasCamera(preferredSelector) -> preferredSelector
-                        provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
-                        provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
-                        else -> null
-                    }
-                    provider.unbindAll()
-                    if (selector != null) {
-                        provider.bindToLifecycle(lifecycleOwner, selector, preview)
-                        onCameraError(null)
-                    } else {
-                        onCameraError("इस डिवाइस में कैमरा उपलब्ध नहीं है।")
-                    }
-                } catch (t: Throwable) {
-                    Log.w("InAppCallScreen", "CameraX bind error: ${t.message}")
-                    onCameraError("कैमरा प्रारंभ नहीं हो सका — ऑडियो कॉल जारी है।")
-                }
-            },
-            mainExecutor
-        )
-
-        onDispose {
-            runCatching { cameraProvider?.unbindAll() }
-        }
-    }
-
-    AndroidView(
-        factory = { previewView },
-        modifier = modifier
-    )
 }
 
 private fun applyAudioOutputRouting(audioManager: AudioManager?, enableSpeaker: Boolean) {

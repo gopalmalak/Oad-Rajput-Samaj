@@ -123,7 +123,7 @@ fun HomeHistoryScreen(
     onToggleReelLike: (String) -> Unit,
     onAddReelComment: (reelId: String, commentText: String) -> Unit,
     onStoryViewed: (String) -> Unit,
-    onPublishOwnStory: (title: String, subtitle: String, useMaaJasmaPhoto: Boolean) -> Unit,
+    onPublishOwnStory: (title: String, subtitle: String, useMaaJasmaPhoto: Boolean, mediaUri: String?) -> Unit,
     onSelectHistorySection: (Int) -> Unit,
     onLineageSearchQueryChange: (String) -> Unit,
     onSelectLineageEra: (LineageEraPart?) -> Unit,
@@ -147,7 +147,9 @@ fun HomeHistoryScreen(
     onDeleteReel: (reel: SocialReel) -> Unit = {},
     onRefreshData: () -> Unit = {},
     onSelectLanguage: (AppLanguage) -> Unit = {},
-    onReconnectWebSocket: () -> Unit = {}
+    onReconnectWebSocket: () -> Unit = {},
+    onStartRadarVoiceCall: (com.example.model.SamajMember) -> Unit = {},
+    onStartRadarVideoCall: (com.example.model.SamajMember) -> Unit = {}
 ) {
     // Interactive local state for Stories, Upload Modal, Comments Bottom Sheet, and local block fallback
     var activeStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
@@ -181,75 +183,50 @@ fun HomeHistoryScreen(
             .fillMaxSize()
             .background(IvoryBackground)
     ) {
-        // 1. HOME TOP QUICK BAR (Live WebSocket Status + Quick Language Switcher) & SUITE SWITCHER BAR
+        // 1. HOME TOP MODE SWITCHER BAR (Posts-Only Feed, Separate Dashboard, Reels, Stories, History)
         val strings = uiState.localizedStrings
         Surface(
             color = CardPureWhite,
             shadowElevation = 2.dp,
             border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f))
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SoftGoldCream)
+                    .border(1.3.dp, HeritageGold, RoundedCornerShape(14.dp))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RealtimeLiveStatusPill(
-                        wsSnapshot = uiState.wsSnapshot,
-                        strings = strings,
-                        onClickSync = {
-                            onReconnectWebSocket()
-                            onRefreshData()
-                        }
-                    )
-                    QuickLanguageSelectorPill(
-                        selectedLanguage = uiState.selectedLanguage,
-                        onSelectLanguage = onSelectLanguage,
-                        onDarkSurface = false
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SoftGoldCream)
-                        .border(1.3.dp, HeritageGold, RoundedCornerShape(14.dp))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    val homeModes = listOf(
-                        0 to "📱 ${strings.homeModeFeed}",
-                        1 to "🎬 ${strings.homeModeReels}",
-                        3 to "⭕ स्टोरीज़",
-                        2 to "📜 ${strings.homeModeHistory}"
-                    )
-                    homeModes.forEach { (modeIdx, label) ->
-                        val isSelected = uiState.homeFeedMode == modeIdx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) SaffronPrimary else Color.Transparent)
-                                .clickable { onSelectHomeFeedMode(modeIdx) }
-                                .padding(vertical = 8.dp, horizontal = 3.dp)
-                                .testTag("home_mode_tab_$modeIdx"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) Color.White else RoyalMaroon,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.2.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
-                        }
+                val homeModes = listOf(
+                    0 to "📱 ${strings.homeModeFeed}",
+                    4 to "📊 ${strings.homeModeDashboard}",
+                    1 to "🎬 ${strings.homeModeReels}",
+                    3 to "⭕ स्टोरीज़",
+                    2 to "📜 ${strings.homeModeHistory}"
+                )
+                homeModes.forEach { (modeIdx, label) ->
+                    val isSelected = uiState.homeFeedMode == modeIdx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) SaffronPrimary else Color.Transparent)
+                            .clickable { onSelectHomeFeedMode(modeIdx) }
+                            .padding(vertical = 8.dp, horizontal = 10.dp)
+                            .testTag("home_mode_tab_$modeIdx"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (isSelected) Color.White else RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -306,29 +283,57 @@ fun HomeHistoryScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .testTag("home_history_list"),
-                contentPadding = PaddingValues(bottom = 88.dp),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Non-Government Entity Compliance Disclaimer Banner
-                item {
-                    NonGovtEntityDisclaimerBanner(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                    )
-                }
+                if (uiState.homeFeedMode == 4) {
+                    // =========================================================================
+                    // SEPARATE DASHBOARD TAB (Mode 4): Live Status, All-India Stats, Banners,
+                    // Royal Hero, Live Location Radar, Samaj Services Hub & Compliance Notice
+                    // =========================================================================
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RealtimeLiveStatusPill(
+                                wsSnapshot = uiState.wsSnapshot,
+                                strings = strings,
+                                onClickSync = {
+                                    onReconnectWebSocket()
+                                    onRefreshData()
+                                }
+                            )
+                            QuickLanguageSelectorPill(
+                                selectedLanguage = uiState.selectedLanguage,
+                                onSelectLanguage = onSelectLanguage,
+                                onDarkSurface = false
+                            )
+                        }
+                    }
 
-                // ALL INDIA MALE / FEMALE COUNT ONLY OVERVIEW (Zero individual PII / bio-data)
-                item {
-                    AllIndiaGenderCountOnlyCard(
-                        totalMembers = uiState.allIndiaTotalMembersCount,
-                        maleCount = uiState.allIndiaMaleCount,
-                        femaleCount = uiState.allIndiaFemaleCount,
-                        strings = uiState.localizedStrings,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                }
+                    item {
+                        NonGovtEntityDisclaimerBanner(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
+                    }
 
-                // SUPER ADMIN DYNAMIC TOP ANNOUNCEMENT & ALERT BANNERS
-                if (activeHomeBanners.isNotEmpty()) {
+                    // ALL INDIA MALE / FEMALE COUNT ONLY OVERVIEW (Zero individual PII / bio-data)
+                    item {
+                        AllIndiaGenderCountOnlyCard(
+                            totalMembers = uiState.allIndiaTotalMembersCount,
+                            maleCount = uiState.allIndiaMaleCount,
+                            femaleCount = uiState.allIndiaFemaleCount,
+                            strings = uiState.localizedStrings,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                    }
+
+                    // SUPER ADMIN DYNAMIC TOP ANNOUNCEMENT & ALERT BANNERS
+                    if (activeHomeBanners.isNotEmpty()) {
                     item {
                         Column(
                             modifier = Modifier
@@ -509,34 +514,37 @@ fun HomeHistoryScreen(
                     }
                 }
 
-                // TWO-WAY LIVE EMERGENCY COMMUNITY RADAR & ROUTE TRACKING BANNER
-                item {
-                    NearbyEmergencyRadarHomeBannerCard(
-                        uiState = uiState,
-                        onDispatchSignalToHelper = { helper, _ ->
-                            onDispatchEmergencyToHelper(helper)
-                        },
-                        onOpenFullRadarModule = {
-                            onOpenServiceModule(SamajServiceModule.EMERGENCY_RADAR)
-                        },
-                        onResumeActiveTracking = onOpenLiveTrackingScreen
-                    )
+                    // TWO-WAY LIVE EMERGENCY COMMUNITY RADAR & ROUTE TRACKING BANNER
+                    item {
+                        NearbyEmergencyRadarHomeBannerCard(
+                            uiState = uiState,
+                            onDispatchSignalToHelper = { helper, _ ->
+                                onDispatchEmergencyToHelper(helper)
+                            },
+                            onOpenFullRadarModule = {
+                                onOpenServiceModule(SamajServiceModule.EMERGENCY_RADAR)
+                            },
+                            onResumeActiveTracking = onOpenLiveTrackingScreen,
+                            onStartVoiceCall = onStartRadarVoiceCall,
+                            onStartVideoCall = onStartRadarVideoCall
+                        )
+                    }
+
+                    // SAMAJ SERVICES QUICK-ACCESS DASHBOARD + EMERGENCY BLOOD SOS BANNER
+                    item {
+                        SamajServicesQuickDashboardCard(
+                            activeDonorsCount = uiState.bloodDonors.count { it.isAvailableNow },
+                            urgentSosCount = uiState.bloodSosRequests.size,
+                            matrimonyCount = uiState.matrimonyProfiles.size,
+                            jobsAndBizCount = uiState.jobListings.size + uiState.businessListings.size,
+                            eventsCount = uiState.calendarEvents.size + uiState.condolenceNotices.size,
+                            mentorsCount = uiState.mentorProfiles.size,
+                            onOpenServiceModule = onOpenServiceModule
+                        )
+                    }
                 }
 
-                // SAMAJ SERVICES QUICK-ACCESS DASHBOARD + EMERGENCY BLOOD SOS BANNER
-                item {
-                    SamajServicesQuickDashboardCard(
-                        activeDonorsCount = uiState.bloodDonors.count { it.isAvailableNow },
-                        urgentSosCount = uiState.bloodSosRequests.size,
-                        matrimonyCount = uiState.matrimonyProfiles.size,
-                        jobsAndBizCount = uiState.jobListings.size + uiState.businessListings.size,
-                        eventsCount = uiState.calendarEvents.size + uiState.condolenceNotices.size,
-                        mentorsCount = uiState.mentorProfiles.size,
-                        onOpenServiceModule = onOpenServiceModule
-                    )
-                }
-
-                // TIMELINE POSTS SECTION (Shown in Social Feed Mode 0)
+                // TIMELINE POSTS SECTION ONLY (Strict Posts-Only Feed Mode 0 — zero dashboard/history mixing)
                 if (uiState.homeFeedMode == 0) {
                     item {
                         Surface(
@@ -724,8 +732,9 @@ fun HomeHistoryScreen(
                     }
                 }
 
-        // 2. KNOWLEDGE HUB HEADER, FONT-SIZE SCALER & 3 CATEGORY TABS
-        item {
+                // 2. DEDICATED HISTORY & KNOWLEDGE HUB MODE (Mode 2 — shown only in इतिहास tab)
+                if (uiState.homeFeedMode == 2) {
+                    item {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -991,9 +1000,10 @@ fun HomeHistoryScreen(
             }
         }
 
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-        }
+                    item {
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
             }
         }
     }
@@ -1017,8 +1027,8 @@ fun HomeHistoryScreen(
     // 24-HOUR TEMPORARY STORY UPLOAD MODAL ("➕ आपकी स्टोरी")
     if (showUploadStoryModal) {
         UploadStoryModalDialog(
-            onPublishStory = { title, subtitle, useMaaJasma ->
-                onPublishOwnStory(title, subtitle, useMaaJasma)
+            onPublishStory = { title, subtitle, useMaaJasma, mediaUri ->
+                onPublishOwnStory(title, subtitle, useMaaJasma, mediaUri)
                 showUploadStoryModal = false
                 activeStoryViewerIndex = 0
             },

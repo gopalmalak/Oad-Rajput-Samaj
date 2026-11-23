@@ -68,7 +68,10 @@ data class SamajMember(
     val adminRole: AdminRole = AdminRole.NONE,
     val adminState: String = "",
     val adminDistrict: String = "",
-    val gender: MemberGender = MemberGender.UNSPECIFIED
+    val gender: MemberGender = MemberGender.UNSPECIFIED,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationUpdatedAtMillis: Long = 0L
 ) {
     val formattedLocation: String
         get() = listOf(villageOrWard, tehsilOrCity, district, state)

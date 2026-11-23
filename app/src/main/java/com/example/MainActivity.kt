@@ -159,6 +159,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var playInAppUpdateController: PlayInAppUpdateController? = null
+    private var pendingCallAction by mutableStateOf<Pair<String, String>?>(null)
 
     private val playUpdateResultLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -179,6 +180,7 @@ class MainActivity : ComponentActivity() {
         }
 
         runCatching { enableEdgeToEdge() }
+        handleCallActionIntent(intent)
 
         // Initialize Google Play In-App Update (Flexible flow) safely — never crashes on non-Play/offline
         val updateController = runCatching {
@@ -196,6 +198,8 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme {
                 Box(modifier = Modifier.fillMaxSize()) {
                     OadRajputSamajAppRoot(
+                        pendingCallAction = pendingCallAction,
+                        onConsumePendingCallAction = { pendingCallAction = null },
                         onCheckForPlayUpdate = { onResult ->
                             val ctrl = playInAppUpdateController
                             if (ctrl != null) {
@@ -222,6 +226,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleCallActionIntent(intent)
+    }
+
+    private fun handleCallActionIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(com.example.call.SamajCallForegroundService.EXTRA_CALL_ACTION).orEmpty()
+        val callId = intent?.getStringExtra(com.example.call.SamajCallForegroundService.EXTRA_CALL_ID).orEmpty()
+        if (action.isNotBlank() && callId.isNotBlank()) {
+            pendingCallAction = action to callId
+            intent?.removeExtra(com.example.call.SamajCallForegroundService.EXTRA_CALL_ACTION)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         runCatching {
@@ -240,6 +259,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun OadRajputSamajAppRoot(
     samajViewModel: SamajViewModel = viewModel(),
+    pendingCallAction: Pair<String, String>? = null,
+    onConsumePendingCallAction: () -> Unit = {},
     onCheckForPlayUpdate: ((String) -> Unit) -> Unit = {}
 ) {
     val uiState by samajViewModel.uiState.collectAsStateWithLifecycle()
@@ -429,10 +450,26 @@ fun OadRajputSamajAppRoot(
         }
     }
 
+    LaunchedEffect(signedInUser.uid, pendingCallAction) {
+        val actionPair = pendingCallAction ?: return@LaunchedEffect
+        val (action, callId) = actionPair
+        if (action == "ACCEPT") {
+            samajViewModel.acceptIncomingCallById(callId)
+        } else if (action == "DECLINE") {
+            samajViewModel.declineIncomingCallById(callId)
+        }
+        onConsumePendingCallAction()
+    }
+
     val activeCall = uiState.activeCallSession
     if (activeCall != null) {
         InAppCallScreen(
             callSession = activeCall,
+            currentUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
+            currentUserName = uiState.currentUser.fullName.ifBlank { "समाज सदस्य" },
+            webRtcSignals = uiState.activeCallSignals,
+            onSendWebRtcSignal = samajViewModel::sendWebRtcCallSignal,
+            allMembers = uiState.allMembers,
             onAcceptCall = samajViewModel::acceptIncomingCall,
             onEndOrDeclineCall = samajViewModel::endActiveCall
         )
@@ -643,7 +680,13 @@ fun OadRajputSamajAppRoot(
                                 },
                                 onRefreshData = { samajViewModel.forceRefreshAllData(context) },
                                 onSelectLanguage = { lang -> samajViewModel.setAppLanguage(context, lang) },
-                                onReconnectWebSocket = samajViewModel::reconnectRealtimeWebSocket
+                                onReconnectWebSocket = samajViewModel::reconnectRealtimeWebSocket,
+                                onStartRadarVoiceCall = { member ->
+                                    samajViewModel.startDirectCall(member, CallType.AUDIO)
+                                },
+                                onStartRadarVideoCall = { member ->
+                                    samajViewModel.startDirectCall(member, CallType.VIDEO)
+                                }
                             )
                         }
                     }
@@ -707,8 +750,8 @@ fun OadRajputSamajAppRoot(
                         }
                         if (showReelsTabUploadStoryModal) {
                             UploadStoryModalDialog(
-                                onPublishStory = { title, subtitle, useMaaJasma ->
-                                    samajViewModel.publishOwnStory(title, subtitle, useMaaJasma)
+                                onPublishStory = { title, subtitle, useMaaJasma, mediaUri ->
+                                    samajViewModel.publishOwnStory(title, subtitle, useMaaJasma, mediaUri)
                                     showReelsTabUploadStoryModal = false
                                     activeReelsTabStoryViewerIndex = 0
                                 },

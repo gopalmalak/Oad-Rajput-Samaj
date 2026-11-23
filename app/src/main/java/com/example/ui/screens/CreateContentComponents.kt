@@ -152,7 +152,8 @@ fun CreateContentBottomSheet(
     onPublishStory: (
         title: String,
         subtitle: String,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String?
     ) -> Unit,
     onStartLiveStream: (
         streamTitle: String,
@@ -300,8 +301,8 @@ fun CreateContentBottomSheet(
                 2 -> {
                     _CreateStoryForm(
                         currentUser = currentUser,
-                        onSubmit = { title, subtitle, useMaaJasma ->
-                            onPublishStory(title, subtitle, useMaaJasma)
+                        onSubmit = { title, subtitle, useMaaJasma, mediaUri ->
+                            onPublishStory(title, subtitle, useMaaJasma, mediaUri)
                             onDismiss()
                         },
                         onCancel = onDismiss
@@ -581,13 +582,13 @@ private fun _CreateFeedPostForm(
                     }
                 }
 
-                // Option 3: Gallery Photo Picker
+                // Option 3: Gallery Photo / Video Picker
                 Card(
                     modifier = Modifier
                         .weight(1f)
                         .clickable {
                             photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         }
                         .testTag("choose_gallery_photo"),
@@ -614,7 +615,7 @@ private fun _CreateFeedPostForm(
                             if (selectedMediaUri != null) {
                                 AsyncImage(
                                     model = selectedMediaUri,
-                                    contentDescription = "चुनी गई पोस्ट फोटो",
+                                    contentDescription = "चुनी गई पोस्ट मीडिया",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -631,7 +632,7 @@ private fun _CreateFeedPostForm(
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = if (customGalleryPhotoPicked) "गैलरी फोटो ✓" else "गैलरी से चुनें",
+                            text = if (customGalleryPhotoPicked) "मीडिया चुना ✓" else "फोटो / वीडियो",
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.5.sp,
                             color = if (customGalleryPhotoPicked) PrivacyGreen else RoyalMaroon,
@@ -1060,13 +1061,24 @@ private fun _CreateStoryForm(
     onSubmit: (
         title: String,
         subtitle: String,
-        useMaaJasmaPhoto: Boolean
+        useMaaJasmaPhoto: Boolean,
+        mediaUri: String?
     ) -> Unit,
     onCancel: () -> Unit
 ) {
     var storyTitle by remember { mutableStateOf("॥ जय सती शिरोमणि माता जसमा ओडन ॥") }
     var storySubtitle by remember { mutableStateOf("ओड राजपूत समाज परिवार की ओर से हार्दिक शुभकामनाएं!") }
-    var useMaaJasmaPhoto by remember { mutableStateOf(true) }
+    var useMaaJasmaPhoto by remember { mutableStateOf(false) }
+    var selectedStoryMediaUri by remember { mutableStateOf<String?>(null) }
+
+    val storyMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedStoryMediaUri = uri.toString()
+            useMaaJasmaPhoto = false
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         OutlinedTextField(
@@ -1104,6 +1116,85 @@ private fun _CreateStoryForm(
             maxLines = 3
         )
 
+        // Gallery Photo / Video Picker for Story
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    storyMediaPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                }
+                .testTag("choose_story_gallery_media"),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (selectedStoryMediaUri != null) SoftGoldCream else CardPureWhite
+            ),
+            border = BorderStroke(
+                width = if (selectedStoryMediaUri != null) 1.8.dp else 1.2.dp,
+                color = if (selectedStoryMediaUri != null) PrivacyGreen else HeritageGold
+            )
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (selectedStoryMediaUri != null) Icons.Default.CheckCircle else Icons.Default.PhotoLibrary,
+                        contentDescription = null,
+                        tint = if (selectedStoryMediaUri != null) PrivacyGreen else SaffronPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (selectedStoryMediaUri != null) "स्टोरी फोटो / वीडियो चुना गया ✓" else "गैलरी से स्टोरी फोटो या वीडियो चुनें",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = if (selectedStoryMediaUri != null) PrivacyGreen else RoyalMaroon
+                        )
+                        Text(
+                            text = "असली फोटो/वीडियो स्टोरी व्यूअर में साफ़ दिखाई देगा",
+                            fontSize = 11.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+                if (selectedStoryMediaUri != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    ) {
+                        AsyncImage(
+                            model = selectedStoryMediaUri,
+                            contentDescription = "स्टोरी पूर्वावलोकन",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .clickable { selectedStoryMediaUri = null }
+                        ) {
+                            Text(
+                                text = "✕ हटाएं",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1129,7 +1220,10 @@ private fun _CreateStoryForm(
             }
             Switch(
                 checked = useMaaJasmaPhoto,
-                onCheckedChange = { useMaaJasmaPhoto = it },
+                onCheckedChange = {
+                    useMaaJasmaPhoto = it
+                    if (it) selectedStoryMediaUri = null
+                },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = SaffronPrimary
@@ -1165,7 +1259,7 @@ private fun _CreateStoryForm(
                 onClick = {
                     val cleanTitle = storyTitle.trim().ifBlank { "॥ जय सती शिरोमणि माता जसमा ओडन ॥" }
                     val cleanSub = storySubtitle.trim().ifBlank { "ओड राजपूत समाज की २४-घंटे की लाइव स्टोरी।" }
-                    onSubmit(cleanTitle, cleanSub, useMaaJasmaPhoto)
+                    onSubmit(cleanTitle, cleanSub, useMaaJasmaPhoto, selectedStoryMediaUri)
                 },
                 enabled = acceptedGuidelines,
                 modifier = Modifier

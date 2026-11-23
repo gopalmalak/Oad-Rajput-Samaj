@@ -105,10 +105,13 @@ import com.example.model.SocialPost
 import com.example.model.SocialReel
 import com.example.model.SocialStory
 import com.example.ui.components.CommunityGuidelinesAgreementCheckbox
+import com.example.ui.components.InAppVideoPlayerBox
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.RobustRemoteMediaImage
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.UgcThreeDotsMenuButton
 import com.example.ui.components.isRenderableMediaUrl
+import com.example.ui.components.isVideoMediaUrl
 import com.example.ui.components.toCoilImageModel
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -821,37 +824,43 @@ fun FullScreenStoryViewerDialog(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                            val hasRealStoryMedia = isRenderableMediaUrl(currentStory.mediaUrl)
+                            val isStoryVideo = isVideoMediaUrl(currentStory.mediaUrl, currentStory.mediaType)
 
-                            if (currentStory.useMaaJasmaPhoto) {
+                            if (hasRealStoryMedia) {
+                                if (isStoryVideo) {
+                                    InAppVideoPlayerBox(
+                                        videoUrl = currentStory.mediaUrl,
+                                        autoPlay = true,
+                                        loop = true,
+                                        showControls = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(300.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .border(1.5.dp, BrightGold, RoundedCornerShape(16.dp))
+                                    )
+                                } else {
+                                    RobustRemoteMediaImage(
+                                        url = currentStory.mediaUrl,
+                                        contentDescription = currentStory.titleHindi,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(300.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .border(1.5.dp, BrightGold, RoundedCornerShape(16.dp))
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(14.dp))
+                            } else if (currentStory.useMaaJasmaPhoto) {
                                 MaaJasmaDivinePortraitFrame(
                                     frameWidth = 175.dp,
                                     frameHeight = 225.dp,
                                     showCaptionBanner = true
                                 )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(130.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.radialGradient(
-                                                colors = listOf(BrightGold, SaffronPrimary, DeepMaroon)
-                                            )
-                                        )
-                                        .border(3.dp, BrightGold, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.WbSunny,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(68.dp)
-                                    )
-                                }
+                                Spacer(modifier = Modifier.height(16.dp))
                             }
-
-                            Spacer(modifier = Modifier.height(18.dp))
 
                             Text(
                                 text = currentStory.titleHindi,
@@ -976,15 +985,25 @@ fun FullScreenStoryViewerDialog(
 
 @Composable
 fun UploadStoryModalDialog(
-    onPublishStory: (title: String, subtitle: String, useMaaJasmaPhoto: Boolean) -> Unit,
+    onPublishStory: (title: String, subtitle: String, useMaaJasmaPhoto: Boolean, mediaUri: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     var storyTitle by remember { mutableStateOf("॥ जय सती शिरोमणि माता जसमा ओडन ॥") }
     var storySubtitle by remember {
         mutableStateOf("हमारे गाँव एवं शहर के सभी ओड राजपूत समाज बंधुओं को सादर जय माता जसमा जी की!")
     }
-    var includeMaaJasmaPhoto by remember { mutableStateOf(true) }
+    var includeMaaJasmaPhoto by remember { mutableStateOf(false) }
+    var selectedStoryMediaUri by remember { mutableStateOf<String?>(null) }
     var acceptedGuidelines by remember { mutableStateOf(true) }
+
+    val storyMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedStoryMediaUri = uri.toString()
+            includeMaaJasmaPhoto = false
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -993,7 +1012,11 @@ fun UploadStoryModalDialog(
             border = BorderStroke(2.dp, HeritageGold),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1012,12 +1035,75 @@ fun UploadStoryModalDialog(
                 }
 
                 Text(
-                    text = "२४ घंटे के लिए अपनी फोटो या संदेश स्टोरी में साझा करें:",
+                    text = "२४ घंटे के लिए अपनी असली फोटो, वीडियो या संदेश स्टोरी में साझा करें:",
                     fontSize = 12.5.sp,
                     color = TextMutedBrown
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        storyMediaPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("story_modal_pick_media_btn"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.3.dp, if (selectedStoryMediaUri != null) PrivacyGreen else SaffronPrimary)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddPhotoAlternate,
+                        contentDescription = null,
+                        tint = if (selectedStoryMediaUri != null) PrivacyGreen else DeepSaffron,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (selectedStoryMediaUri != null) "फोटो / वीडियो चुना गया ✓ (बदलें)" else "गैलरी से फोटो / वीडियो चुनें",
+                        fontWeight = FontWeight.Bold,
+                        color = if (selectedStoryMediaUri != null) PrivacyGreen else RoyalMaroon,
+                        fontSize = 12.5.sp
+                    )
+                }
+
+                if (selectedStoryMediaUri != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.2.dp, PrivacyGreen, RoundedCornerShape(12.dp))
+                    ) {
+                        AsyncImage(
+                            model = selectedStoryMediaUri,
+                            contentDescription = "स्टोरी मीडिया प्रीव्यू",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .clickable { selectedStoryMediaUri = null }
+                        ) {
+                            Text(
+                                text = "✕ हटाएं",
+                                color = Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 OutlinedTextField(
                     value = storyTitle,
@@ -1055,7 +1141,10 @@ fun UploadStoryModalDialog(
                     )
                     Switch(
                         checked = includeMaaJasmaPhoto,
-                        onCheckedChange = { includeMaaJasmaPhoto = it },
+                        onCheckedChange = {
+                            includeMaaJasmaPhoto = it
+                            if (it) selectedStoryMediaUri = null
+                        },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = SaffronPrimary
@@ -1075,7 +1164,7 @@ fun UploadStoryModalDialog(
 
                 Button(
                     onClick = {
-                        onPublishStory(storyTitle, storySubtitle, includeMaaJasmaPhoto)
+                        onPublishStory(storyTitle, storySubtitle, includeMaaJasmaPhoto, selectedStoryMediaUri)
                     },
                     enabled = acceptedGuidelines,
                     modifier = Modifier
@@ -1265,98 +1354,145 @@ fun SocialTimelinePostCard(
                 )
             }
 
-            // 2. Main Visual Media / Artwork Banner inside the Post
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = when (post.visualThemeId % 3) {
-                                0 -> listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
-                                1 -> listOf(Color(0xFF1F2B46), Color(0xFF331B3F), RoyalMaroon)
-                                else -> listOf(Color(0xFF3B1D0A), DeepMaroon, Color(0xFF8D3B09))
-                            }
-                        )
-                    )
-                    .clickable { onToggleLike() }
-                    .padding(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, BrightGold)
-                        ) {
-                            Text(
-                                text = post.categoryTag,
-                                color = BrightGold,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
+            // 2. Main Visual Media OR Clean Text-Only Layout (Zero Blank Media Boxes!)
+            val hasRealPostMedia = isRenderableMediaUrl(post.mediaUrl)
+            val isPostVideo = isVideoMediaUrl(post.mediaUrl, post.mediaType)
 
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.clickable { onOpenReelsPlayer() }
+            if (hasRealPostMedia) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    if (post.categoryTag.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                color = SoftGoldCream,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, HeritageGold)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayCircleFilled,
-                                    contentDescription = null,
-                                    tint = BrightGold,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "रील्स देखें",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = post.categoryTag,
+                                    color = RoyalMaroon,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
+                            }
+                            if (isPostVideo) {
+                                Surface(
+                                    color = SaffronPrimary,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "🎬 वीडियो पोस्ट",
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    if (isPostVideo) {
+                        InAppVideoPlayerBox(
+                            videoUrl = post.mediaUrl,
+                            autoPlay = false,
+                            loop = true,
+                            showControls = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(265.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.2.dp, HeritageGold, RoundedCornerShape(14.dp))
+                        )
+                    } else {
+                        RobustRemoteMediaImage(
+                            url = post.mediaUrl,
+                            contentDescription = post.bannerTitleHindi.ifBlank { "समाज पोस्ट फोटो" },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(265.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.2.dp, HeritageGold, RoundedCornerShape(14.dp))
+                                .clickable { onToggleLike() }
+                        )
+                    }
 
-                    val hasRealPostMedia = isRenderableMediaUrl(post.mediaUrl)
-
-                    if (hasRealPostMedia) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            AsyncImage(
-                                model = toCoilImageModel(post.mediaUrl),
-                                contentDescription = post.bannerTitleHindi,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(250.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .border(1.2.dp, BrightGold.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    if (post.bannerTitleHindi.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = post.bannerTitleHindi,
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.5.sp
+                        )
+                    }
+                    if (post.bannerSubtitleHindi.isNotBlank() && post.bannerSubtitleHindi != post.captionHindi) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = post.bannerSubtitleHindi,
+                            color = TextMutedBrown,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            } else if (post.useMaaJasmaPhoto) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
                             )
-                            if (post.bannerTitleHindi.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = post.bannerTitleHindi,
-                                    color = BrightGold,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.sp
-                                )
+                        )
+                        .clickable { onToggleLike() }
+                        .padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MaaJasmaDivinePortraitFrame(
+                            frameWidth = 112.dp,
+                            frameHeight = 142.dp,
+                            showCaptionBanner = false
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            if (post.categoryTag.isNotBlank()) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.35f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, BrightGold)
+                                ) {
+                                    Text(
+                                        text = post.categoryTag,
+                                        color = BrightGold,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
                             }
+                            Text(
+                                text = post.bannerTitleHindi,
+                                color = BrightGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp
+                            )
                             if (post.bannerSubtitleHindi.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(5.dp))
                                 Text(
                                     text = post.bannerSubtitleHindi,
                                     color = Color.White,
@@ -1365,60 +1501,51 @@ fun SocialTimelinePostCard(
                                 )
                             }
                         }
-                    } else if (post.useMaaJasmaPhoto) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            MaaJasmaDivinePortraitFrame(
-                                frameWidth = 116.dp,
-                                frameHeight = 148.dp,
-                                showCaptionBanner = false
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = post.bannerTitleHindi,
-                                    color = BrightGold,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.5.sp
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = post.bannerSubtitleHindi,
-                                    color = Color.White,
-                                    fontSize = 12.8.sp,
-                                    lineHeight = 18.sp
-                                )
-                            }
-                        }
-                    } else {
+                    }
+                }
+            } else {
+                // Clean, crisp text-only post header (NO oversized empty gradient frame)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SoftGoldCream.copy(alpha = 0.55f))
+                        .border(1.dp, HeritageGold.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    if (post.categoryTag.isNotBlank()) {
                         Surface(
-                            color = Color.White.copy(alpha = 0.1f),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.2.dp, BrightGold.copy(alpha = 0.7f)),
-                            modifier = Modifier.fillMaxWidth()
+                            color = CardPureWhite,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, HeritageGold)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = post.bannerTitleHindi,
-                                    color = BrightGold,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.5.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = post.bannerSubtitleHindi,
-                                    color = SoftGoldCream,
-                                    fontSize = 12.8.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                            Text(
+                                text = post.categoryTag,
+                                color = RoyalMaroon,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
                         }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                    if (post.bannerTitleHindi.isNotBlank()) {
+                        Text(
+                            text = post.bannerTitleHindi,
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp
+                        )
+                    }
+                    if (post.bannerSubtitleHindi.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = post.bannerSubtitleHindi,
+                            color = TextMutedBrown,
+                            fontSize = 12.sp
+                        )
                     }
                 }
             }
@@ -1862,6 +1989,7 @@ fun VerticalReelsPlayerSection(
                 reel = reel,
                 pageIndex = pageIndex,
                 totalReels = visibleReels.size,
+                isActivePage = pagerState.currentPage == pageIndex,
                 isFollowing = reel.authorId in followedAuthorIds,
                 onToggleFollow = { onToggleFollow(reel.authorId) },
                 onToggleLike = { onToggleReelLike(reel.id) },
@@ -1888,6 +2016,7 @@ private fun _SingleReelFullScreenPage(
     reel: SocialReel,
     pageIndex: Int,
     totalReels: Int,
+    isActivePage: Boolean,
     isFollowing: Boolean,
     onToggleFollow: () -> Unit,
     onToggleLike: () -> Unit,
@@ -1903,6 +2032,7 @@ private fun _SingleReelFullScreenPage(
     var showEditReelDialog by remember { mutableStateOf(false) }
 
     val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
+    val isReelVideo = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
 
     Box(
         modifier = Modifier
@@ -1919,21 +2049,31 @@ private fun _SingleReelFullScreenPage(
             )
     ) {
         if (hasRealReelMedia) {
-            AsyncImage(
-                model = toCoilImageModel(reel.mediaUrl),
-                contentDescription = reel.reelTitleHindi,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (isReelVideo) {
+                InAppVideoPlayerBox(
+                    videoUrl = reel.mediaUrl,
+                    autoPlay = isActivePage,
+                    loop = true,
+                    showControls = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                RobustRemoteMediaImage(
+                    url = reel.mediaUrl,
+                    contentDescription = reel.reelTitleHindi,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.45f),
+                                Color.Black.copy(alpha = 0.42f),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f)
+                                Color.Black.copy(alpha = 0.70f)
                             )
                         )
                     )
@@ -2108,7 +2248,7 @@ private fun _SingleReelFullScreenPage(
                         OutlinedButton(
                             onClick = {
                                 reelImagePicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                 )
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -2118,7 +2258,7 @@ private fun _SingleReelFullScreenPage(
                             Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (editedMediaUri != null) "नई इमेज चुनी गई (बदलें)" else "रील इमेज/कवर बदलें",
+                                text = if (editedMediaUri != null) "नया मीडिया चुना गया (बदलें)" else "रील फोटो / वीडियो बदलें",
                                 fontWeight = FontWeight.Bold,
                                 color = RoyalMaroon,
                                 fontSize = 12.5.sp

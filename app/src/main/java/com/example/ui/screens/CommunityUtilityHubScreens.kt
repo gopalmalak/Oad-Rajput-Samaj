@@ -791,7 +791,13 @@ fun SamajServiceModuleHostScreen(
                         },
                         onEndTrackingSession = samajViewModel::endEmergencyTrackingSession,
                         onLiveLocationUpdated = samajViewModel::updateLiveUserGpsLocation,
-                        onRefreshData = { samajViewModel.forceRefreshAllData(radarContext) }
+                        onRefreshData = { samajViewModel.forceRefreshAllData(radarContext) },
+                        onStartVoiceCall = { member ->
+                            samajViewModel.startDirectCall(member, com.example.model.CallType.AUDIO)
+                        },
+                        onStartVideoCall = { member ->
+                            samajViewModel.startDirectCall(member, com.example.model.CallType.VIDEO)
+                        }
                     )
                 }
             }

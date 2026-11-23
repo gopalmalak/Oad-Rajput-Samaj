@@ -24,7 +24,8 @@ data class SocialStory(
     val isViewed: Boolean = false,
     val visualThemeId: Int = 0,
     val useMaaJasmaPhoto: Boolean = false,
-    val mediaUrl: String = ""
+    val mediaUrl: String = "",
+    val mediaType: String = "TEXT"
 )
 
 data class SocialPost(
@@ -46,6 +47,7 @@ data class SocialPost(
     val visualThemeId: Int = 0,
     val useMaaJasmaPhoto: Boolean = false,
     val mediaUrl: String = "",
+    val mediaType: String = "TEXT",
     val comments: List<SocialComment> = emptyList()
 )
 
@@ -66,6 +68,7 @@ data class SocialReel(
     val visualThemeId: Int = 0,
     val useMaaJasmaPhoto: Boolean = false,
     val mediaUrl: String = "",
+    val mediaType: String = "TEXT",
     val comments: List<SocialComment> = emptyList()
 )
 

@@ -22,9 +22,23 @@ data class CallIceCandidate(
     val candidate: String = ""
 )
 
+data class CallSignalMessage(
+    val id: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val targetUid: String = "",
+    val signalType: String = "ICE", // OFFER, ANSWER, ICE
+    val sdp: String = "",
+    val sdpMid: String = "0",
+    val sdpMLineIndex: Int = 0,
+    val candidate: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
 /**
  * Live Firestore-backed Voice / Video Call Session (1-on-1 or State/District Group Call).
- * All state transitions (RINGING -> CONNECTING -> CONNECTED -> ENDED/DECLINED) sync in real time via Firestore.
+ * All state transitions (RINGING -> CONNECTING -> CONNECTED -> ENDED/DECLINED) sync in real time via Firestore,
+ * while two-way real audio & video streams run over WebRTC PeerConnection(s).
  */
 data class CallSession(
     val callId: String = "",
@@ -39,6 +53,8 @@ data class CallSession(
     val calleePhotoUrl: String? = null,
     val groupTitle: String = "",
     val participantUids: List<String> = emptyList(),
+    val invitedParticipantNames: List<String> = emptyList(),
+    val totalGroupMembersCount: Int = 0,
     val activeParticipantUids: List<String> = emptyList(),
     val activeParticipantNames: List<String> = emptyList(),
     val status: CallStatus = CallStatus.RINGING,
@@ -58,4 +74,13 @@ data class CallSession(
 
     val displayPeerPhotoUrl: String?
         get() = if (isIncoming) callerPhotoUrl else calleePhotoUrl
+
+    val joinedMembersCount: Int
+        get() = activeParticipantUids.distinct().size.coerceAtLeast(if (status == CallStatus.CONNECTED) 1 else 0)
+
+    val resolvedTotalGroupCount: Int
+        get() = maxOf(totalGroupMembersCount, participantUids.distinct().size, joinedMembersCount)
+
+    val remainingGroupMembersCount: Int
+        get() = (resolvedTotalGroupCount - joinedMembersCount).coerceAtLeast(0)
 }

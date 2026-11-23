@@ -425,4 +425,140 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
     // Audit logs are immutable even for admins
     await assertFails(superAdminDb.collection("audit_logs").doc("aud_1").delete());
   });
+
+  it("supports WebRTC call signaling, live GPS location, FCM token, and social mediaType", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const now = pastDate();
+
+    // User profile with FCM token and live GPS location succeeds
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").set({
+        uid: "alice",
+        fullName: "ठाकुर एलिस",
+        fcmToken: "fcm_token_sample_123456",
+        latitude: 26.9124,
+        longitude: 75.7873,
+        liveLocationLabel: "जयपुर, राजस्थान",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Public member entry with liveLocationLabel succeeds
+    await assertSucceeds(
+      aliceDb.collection("members").doc("alice").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        fullName: "ठाकुर एलिस",
+        latitude: 26.9124,
+        longitude: 75.7873,
+        liveLocationLabel: "जयपुर, राजस्थान",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Video reel and image story with valid mediaType succeed; invalid mediaType fails
+    await assertSucceeds(
+      aliceDb.collection("reels").doc("reel_vid_1").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        authorName: "ठाकुर एलिस",
+        reelTitleHindi: "समाज कार्यक्रम वीडियो",
+        mediaUrl: "https://firebasestorage.googleapis.com/v0/b/demo/o/reel.mp4",
+        mediaType: "VIDEO",
+        likesCount: 0,
+        viewsCount: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      aliceDb.collection("stories").doc("story_bad_1").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        authorName: "ठाकुर एलिस",
+        titleHindi: "अवैध प्रकार",
+        mediaType: "EXECUTABLE",
+        viewsCount: 1,
+        createdAt: now,
+      })
+    );
+
+    // Create 1-on-1 call and exchange WebRTC SDP/ICE signals securely
+    await assertSucceeds(
+      aliceDb.collection("calls").doc("call_webrtc_1").set({
+        callId: "call_webrtc_1",
+        roomId: "dm_alice_bob",
+        isGroupCall: false,
+        callType: "VIDEO",
+        callerUid: "alice",
+        callerName: "एलिस",
+        calleeUid: "bob",
+        calleeName: "बॉब",
+        participantUids: ["alice", "bob"],
+        activeParticipantUids: ["alice"],
+        status: "RINGING",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    await assertSucceeds(
+      aliceDb
+        .collection("calls")
+        .doc("call_webrtc_1")
+        .collection("signals")
+        .doc("sig_offer_1")
+        .set({
+          senderUid: "alice",
+          senderName: "एलिस",
+          targetUid: "bob",
+          type: "OFFER",
+          payload: "v=0\r\no=- 12345 2 IN IP4 127.0.0.1",
+          createdAt: now,
+        })
+    );
+
+    // Spoofed senderUid inside signal fails
+    await assertFails(
+      bobDb
+        .collection("calls")
+        .doc("call_webrtc_1")
+        .collection("signals")
+        .doc("sig_spoof")
+        .set({
+          senderUid: "alice",
+          targetUid: "bob",
+          type: "ANSWER",
+          payload: "spoofed",
+          createdAt: now,
+        })
+    );
+
+    // Legitimate callee signal succeeds & caller can read it
+    await assertSucceeds(
+      bobDb
+        .collection("calls")
+        .doc("call_webrtc_1")
+        .collection("signals")
+        .doc("sig_answer_1")
+        .set({
+          senderUid: "bob",
+          senderName: "बॉब",
+          targetUid: "alice",
+          type: "ANSWER",
+          payload: "v=0\r\no=- 67890 2 IN IP4 127.0.0.1",
+          createdAt: now,
+        })
+    );
+    await assertSucceeds(
+      aliceDb
+        .collection("calls")
+        .doc("call_webrtc_1")
+        .collection("signals")
+        .get()
+    );
+  });
 });

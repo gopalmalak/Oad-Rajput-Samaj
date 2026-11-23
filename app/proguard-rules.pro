@@ -130,3 +130,12 @@
 # ------------------------------------------------------------------------------
 -keep class com.google.android.play.core.** { *; }
 -dontwarn com.google.android.play.core.**
+
+# ------------------------------------------------------------------------------
+# WebRTC Two-Way Audio/Video Engine & Incoming Call Services
+# ------------------------------------------------------------------------------
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class com.example.call.** { *; }
+-keep class com.google.firebase.messaging.** { *; }
+-dontwarn com.google.firebase.messaging.**

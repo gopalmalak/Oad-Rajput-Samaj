@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -472,6 +476,50 @@ fun SettingsScreen(
                                 permissionsLauncher.launch(perms)
                             },
                             testTag = "settings_permissions_row"
+                        )
+
+                        val canFullScreenCallAlert = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            runCatching {
+                                (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                                    ?.canUseFullScreenIntent() == true
+                            }.getOrDefault(false)
+                        } else {
+                            true
+                        }
+                        _SettingsActionRow(
+                            icon = Icons.Default.NotificationsActive,
+                            title = "लॉक-स्क्रीन इनकमिंग कॉल अलर्ट (Full-Screen Call Alerts)",
+                            subtitle = if (canFullScreenCallAlert) {
+                                "✅ सक्रिय — फोन लॉक होने पर भी कॉल स्क्रीन व रिंगटोन दिखेगी"
+                            } else {
+                                "⚠️ लॉक स्क्रीन पर रिंग व कॉल दिखाने हेतु अनुमति चालू करें"
+                            },
+                            onClick = {
+                                val opened = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                                Uri.parse("package:${context.packageName}")
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                        true
+                                    }.getOrDefault(false)
+                                } else {
+                                    false
+                                }
+                                if (!opened) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            testTag = "settings_fullscreen_call_alert_row"
                         )
 
                         _SettingsActionRow(

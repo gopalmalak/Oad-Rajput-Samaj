@@ -146,6 +146,7 @@ dependencies {
   // Uncomment to use Firestore:
   implementation(libs.firebase.firestore)
   implementation("com.google.firebase:firebase-storage")
+  implementation(libs.firebase.messaging)
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
   // Sign-In via Credential Manager:
@@ -160,6 +161,7 @@ dependencies {
   implementation("com.google.android.gms:play-services-ads:23.6.0")
   implementation(libs.play.app.update)
   implementation(libs.play.app.update.ktx)
+  implementation(libs.stream.webrtc.android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)

@@ -16,6 +16,7 @@ import com.example.model.BloodSosRequest
 import com.example.model.BroadcastTargetScope
 import com.example.model.CallIceCandidate
 import com.example.model.CallSession
+import com.example.model.CallSignalMessage
 import com.example.model.CallStatus
 import com.example.model.CallType
 import com.example.model.ChatMediaType
@@ -102,6 +103,19 @@ class FirebaseSamajRepository(context: Context) {
         const val NAMED_FIRESTORE_DATABASE_ID = "ai-studio-android-oadrajpu-aeb87885-7ae6-46cc-92ad-c4ca018efa83"
         const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
         const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
+
+        fun getFirestoreInstance(context: Context): FirebaseFirestore {
+            val appCtx = context.applicationContext
+            com.example.SamajApplication.ensureFirebaseInitialized(appCtx)
+            val dbId = runCatching {
+                appCtx.getString(R.string.firestore_database_id).trim()
+            }.getOrDefault(NAMED_FIRESTORE_DATABASE_ID).ifBlank { NAMED_FIRESTORE_DATABASE_ID }
+            return try {
+                FirebaseFirestore.getInstance(dbId)
+            } catch (_: Throwable) {
+                FirebaseFirestore.getInstance()
+            }
+        }
     }
 
     private val appContext: Context = context.applicationContext
@@ -264,6 +278,65 @@ class FirebaseSamajRepository(context: Context) {
         }
 
         return Result.failure(IllegalArgumentException("अमान्य मीडिया प्रकार"))
+    }
+
+    /**
+     * Detects whether a picked social URI (Post / Reel / Story) is an IMAGE or VIDEO and uploads it cleanly:
+     * - Video (video MIME or video file extension): uploads directly to Firebase Storage with proper video MIME & extension.
+     * - Image (image MIME): uploads to Firebase Storage with compressed JPEG base64 fallback so images ALWAYS render reliably.
+     * Returns Pair(downloadUrl, mediaType) where mediaType is "VIDEO" or "IMAGE".
+     */
+    suspend fun uploadSocialMedia(
+        localUri: Uri,
+        folder: String,
+        uid: String
+    ): Result<Pair<String, String>> {
+        val safeUid = uid.ifBlank { "member" }
+        val mimeType = runCatching { appContext.contentResolver.getType(localUri) }.getOrNull().orEmpty()
+        val uriStr = localUri.toString().lowercase(Locale.ROOT)
+        val isVideo = mimeType.startsWith("video/", ignoreCase = true) ||
+            uriStr.contains("/video/") ||
+            uriStr.endsWith(".mp4") ||
+            uriStr.endsWith(".mov") ||
+            uriStr.endsWith(".webm") ||
+            uriStr.endsWith(".3gp") ||
+            uriStr.endsWith(".mkv")
+
+        if (isVideo) {
+            return try {
+                val resolvedMime = mimeType.takeIf { it.startsWith("video/", ignoreCase = true) } ?: "video/mp4"
+                val ext = when {
+                    resolvedMime.contains("webm", ignoreCase = true) -> "webm"
+                    resolvedMime.contains("3gpp", ignoreCase = true) -> "3gp"
+                    else -> "mp4"
+                }
+                val fileSizeBytes = runCatching {
+                    appContext.contentResolver.openAssetFileDescriptor(localUri, "r")?.use { it.length } ?: -1L
+                }.getOrDefault(-1L)
+                if (fileSizeBytes > 50L * 1024L * 1024L) {
+                    return Result.failure(IllegalArgumentException("वीडियो फ़ाइल 50 MB से छोटी होनी चाहिए।"))
+                }
+                val storageRef = FirebaseStorage.getInstance().reference
+                    .child("$folder/$safeUid/${UUID.randomUUID()}.$ext")
+                val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                    .setContentType(resolvedMime)
+                    .build()
+                storageRef.putFile(localUri, metadata).await()
+                val downloadUrl = storageRef.downloadUrl.await().toString()
+                if (downloadUrl.isNotBlank()) {
+                    Result.success(downloadUrl to "VIDEO")
+                } else {
+                    Result.failure(IllegalStateException("वीडियो अपलोड लिंक प्राप्त नहीं हुआ।"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("FirebaseSamajRepo", "Social video upload failed: ${e.message}")
+                Result.failure(IllegalStateException("वीडियो अपलोड नहीं हो सका: ${e.localizedMessage ?: "नेटवर्क जाँचें"}"))
+            }
+        }
+
+        return uploadMediaToStorage(localUri, folder, safeUid).map { url -> url to "IMAGE" }
     }
 
     private fun encodeCompressedImageDataUri(localUri: Uri): String? {
@@ -706,9 +779,73 @@ class FirebaseSamajRepository(context: Context) {
                 emit(emptyList())
             }
 
+    suspend fun saveUserFcmToken(uid: String, token: String): Result<Unit> = try {
+        if (uid.isBlank() || token.isBlank()) {
+            Result.success(Unit)
+        } else {
+            val userRef = db.collection("users").document(uid)
+            val snap = runCatching { userRef.get().await() }.getOrNull()
+            if (snap != null && snap.exists()) {
+                userRef.update(
+                    mapOf(
+                        "fcmToken" to token.trim(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "saveUserFcmToken skipped: ${e.message}")
+        Result.failure(e)
+    }
+
+    suspend fun updateUserLiveLocation(
+        uid: String,
+        latitude: Double,
+        longitude: Double,
+        locationLabel: String = ""
+    ): Result<Unit> = try {
+        if (uid.isBlank()) {
+            Result.success(Unit)
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val locUpdates = mutableMapOf<String, Any>(
+                "latitude" to latitude,
+                "longitude" to longitude,
+                "locationUpdatedAtMillis" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (locationLabel.isNotBlank()) {
+                locUpdates["liveLocationLabel"] = locationLabel.take(160)
+            }
+            val userRef = db.collection("users").document(uid)
+            val userSnap = runCatching { userRef.get().await() }.getOrNull()
+            if (userSnap != null && userSnap.exists()) {
+                runCatching { userRef.update(locUpdates).await() }
+            }
+            val memberRef = db.collection("members").document(uid)
+            val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
+            if (memberSnap != null && memberSnap.exists()) {
+                runCatching { memberRef.update(locUpdates).await() }
+            }
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "updateUserLiveLocation skipped: ${e.message}")
+        Result.failure(e)
+    }
+
     private fun DocumentSnapshot.toSamajMember(fallbackUid: String): SamajMember {
         val phoneVal = extractPhoneFromSnapshot(this)
         val masked = if (phoneVal.length >= 4) "+91 ••••• ••${phoneVal.takeLast(3)}" else ""
+        val latVal = (get("latitude") as? Number)?.toDouble()
+        val lngVal = (get("longitude") as? Number)?.toDouble()
+        val locUpdatedAt = longVal("locationUpdatedAtMillis", 0L)
         return SamajMember(
             uid = str("uid").ifBlank { str("ownerUid").ifBlank { fallbackUid } },
             fullName = str("fullName", "सदस्य"),
@@ -731,7 +868,10 @@ class FirebaseSamajRepository(context: Context) {
             isVerifiedMember = boolVal("isVerifiedMember", false),
             avatarStyleId = intVal("avatarStyleId", 0),
             photoStatusLabel = str("photoUrl").takeIf { it.isNotBlank() },
-            gender = MemberGender.fromStoredValue(str("gender"))
+            gender = MemberGender.fromStoredValue(str("gender")),
+            latitude = latVal?.takeIf { it != 0.0 },
+            longitude = lngVal?.takeIf { it != 0.0 },
+            locationUpdatedAtMillis = locUpdatedAt
         )
     }
 
@@ -766,6 +906,9 @@ class FirebaseSamajRepository(context: Context) {
                         visualThemeId = doc.intVal("visualThemeId", 0),
                         useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
                         mediaUrl = doc.str("mediaUrl"),
+                        mediaType = doc.str("mediaType").ifBlank {
+                            if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
+                        },
                         comments = doc.parseComments()
                     )
                 }.sortedWith(compareByDescending<Pair<Long, SocialPost>> { it.first }.thenByDescending { it.second.id })
@@ -777,9 +920,17 @@ class FirebaseSamajRepository(context: Context) {
                 emit(emptyList())
             }
 
-    suspend fun createPost(uid: String, post: SocialPost, mediaUrl: String = ""): Result<Unit> = try {
+    suspend fun createPost(
+        uid: String,
+        post: SocialPost,
+        mediaUrl: String = "",
+        mediaType: String = ""
+    ): Result<Unit> = try {
         val docId = post.id.ifBlank { "post_${System.currentTimeMillis()}" }
         val resolvedMediaUrl = mediaUrl.ifBlank { post.mediaUrl }
+        val resolvedMediaType = mediaType.ifBlank { post.mediaType }.ifBlank {
+            if (resolvedMediaUrl.isNotBlank()) "IMAGE" else "TEXT"
+        }
         val data = mapOf(
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
@@ -792,6 +943,7 @@ class FirebaseSamajRepository(context: Context) {
             "bannerSubtitleHindi" to post.bannerSubtitleHindi,
             "captionHindi" to post.captionHindi.ifBlank { post.bannerTitleHindi.ifBlank { "समाज अपडेट" } },
             "mediaUrl" to resolvedMediaUrl,
+            "mediaType" to resolvedMediaType,
             "likesCount" to 0,
             "sharesCount" to 0,
             "viewsCount" to 1,
@@ -817,7 +969,8 @@ class FirebaseSamajRepository(context: Context) {
         subtitleHindi: String,
         captionHindi: String,
         categoryTag: String? = null,
-        mediaUrl: String? = null
+        mediaUrl: String? = null,
+        mediaType: String? = null
     ): Result<Unit> = try {
         val updates = mutableMapOf<String, Any>(
             "bannerTitleHindi" to titleHindi.trim(),
@@ -833,6 +986,9 @@ class FirebaseSamajRepository(context: Context) {
             if (mediaUrl.isNotBlank()) {
                 updates["useMaaJasmaPhoto"] = false
             }
+        }
+        if (!mediaType.isNullOrBlank()) {
+            updates["mediaType"] = mediaType.trim()
         }
         db.collection("posts").document(postId).update(updates).await()
         Result.success(Unit)
@@ -921,6 +1077,9 @@ class FirebaseSamajRepository(context: Context) {
                         visualThemeId = doc.intVal("visualThemeId", 0),
                         useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
                         mediaUrl = doc.str("mediaUrl"),
+                        mediaType = doc.str("mediaType").ifBlank {
+                            if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
+                        },
                         comments = doc.parseComments()
                     )
                 }.sortedWith(compareByDescending<Pair<Long, SocialReel>> { it.first }.thenByDescending { it.second.id })
@@ -932,9 +1091,17 @@ class FirebaseSamajRepository(context: Context) {
                 emit(emptyList())
             }
 
-    suspend fun createReel(uid: String, reel: SocialReel, mediaUrl: String = ""): Result<Unit> = try {
+    suspend fun createReel(
+        uid: String,
+        reel: SocialReel,
+        mediaUrl: String = "",
+        mediaType: String = ""
+    ): Result<Unit> = try {
         val docId = reel.id.ifBlank { "reel_${System.currentTimeMillis()}" }
         val resolvedMediaUrl = mediaUrl.ifBlank { reel.mediaUrl }
+        val resolvedMediaType = mediaType.ifBlank { reel.mediaType }.ifBlank {
+            if (resolvedMediaUrl.isNotBlank()) "IMAGE" else "TEXT"
+        }
         val data = mapOf(
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
@@ -945,6 +1112,7 @@ class FirebaseSamajRepository(context: Context) {
             "captionHindi" to reel.captionHindi,
             "audioTrackName" to reel.audioTrackName,
             "mediaUrl" to resolvedMediaUrl,
+            "mediaType" to resolvedMediaType,
             "likesCount" to 0,
             "viewsCount" to 1,
             "sharesCount" to 0,
@@ -969,7 +1137,8 @@ class FirebaseSamajRepository(context: Context) {
         titleHindi: String,
         captionHindi: String,
         audioTrackName: String,
-        mediaUrl: String? = null
+        mediaUrl: String? = null,
+        mediaType: String? = null
     ): Result<Unit> = try {
         val updates = mutableMapOf<String, Any>(
             "reelTitleHindi" to titleHindi.trim(),
@@ -982,6 +1151,9 @@ class FirebaseSamajRepository(context: Context) {
             if (mediaUrl.isNotBlank()) {
                 updates["useMaaJasmaPhoto"] = false
             }
+        }
+        if (!mediaType.isNullOrBlank()) {
+            updates["mediaType"] = mediaType.trim()
         }
         db.collection("reels").document(reelId).update(updates).await()
         Result.success(Unit)
@@ -1065,7 +1237,10 @@ class FirebaseSamajRepository(context: Context) {
                         isViewed = false,
                         visualThemeId = doc.intVal("visualThemeId", 0),
                         useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
-                        mediaUrl = doc.str("mediaUrl")
+                        mediaUrl = doc.str("mediaUrl"),
+                        mediaType = doc.str("mediaType").ifBlank {
+                            if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
+                        }
                     )
                 }.sortedByDescending { it.id }
             }
@@ -1075,9 +1250,17 @@ class FirebaseSamajRepository(context: Context) {
                 emit(emptyList())
             }
 
-    suspend fun createStory(uid: String, story: SocialStory, mediaUrl: String = ""): Result<Unit> = try {
+    suspend fun createStory(
+        uid: String,
+        story: SocialStory,
+        mediaUrl: String = "",
+        mediaType: String = ""
+    ): Result<Unit> = try {
         val docId = story.id.ifBlank { "story_${System.currentTimeMillis()}" }
         val resolvedMediaUrl = mediaUrl.ifBlank { story.mediaUrl }
+        val resolvedMediaType = mediaType.ifBlank { story.mediaType }.ifBlank {
+            if (resolvedMediaUrl.isNotBlank()) "IMAGE" else "TEXT"
+        }
         val data = mapOf(
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
@@ -1088,6 +1271,7 @@ class FirebaseSamajRepository(context: Context) {
             "subtitleHindi" to story.subtitleHindi,
             "badgeText" to story.badgeText,
             "mediaUrl" to resolvedMediaUrl,
+            "mediaType" to resolvedMediaType,
             "viewsCount" to 1,
             "visualThemeId" to story.visualThemeId,
             "useMaaJasmaPhoto" to story.useMaaJasmaPhoto,
@@ -2819,7 +3003,7 @@ class FirebaseSamajRepository(context: Context) {
     }
 
     // =========================================================================
-    // REAL-TIME VOICE & VIDEO CALL SIGNALING (/calls/{callId})
+    // REAL-TIME VOICE & VIDEO CALL SIGNALING (/calls/{callId} + /signals)
     // =========================================================================
     private fun DocumentSnapshot.toCallSession(currentUid: String): CallSession {
         val caller = str("callerUid")
@@ -2827,6 +3011,9 @@ class FirebaseSamajRepository(context: Context) {
         val typeEnum = runCatching { CallType.valueOf(str("callType", "AUDIO")) }.getOrDefault(CallType.AUDIO)
         val createdAtTs = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         val connectedAtTs = getTimestamp("connectedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val participantUids = strList("participantUids")
+        val invitedNames = strList("invitedParticipantNames")
+        val totalMembersCount = intVal("totalGroupMembersCount", participantUids.distinct().size)
         return CallSession(
             callId = str("callId", id),
             roomId = str("roomId"),
@@ -2839,7 +3026,9 @@ class FirebaseSamajRepository(context: Context) {
             calleeName = str("calleeName", "समाज सदस्य"),
             calleePhotoUrl = str("calleePhotoUrl").takeIf { it.isNotBlank() },
             groupTitle = str("groupTitle"),
-            participantUids = strList("participantUids"),
+            participantUids = participantUids,
+            invitedParticipantNames = invitedNames,
+            totalGroupMembersCount = totalMembersCount,
             activeParticipantUids = strList("activeParticipantUids"),
             activeParticipantNames = strList("activeParticipantNames"),
             status = statusEnum,
@@ -2852,11 +3041,23 @@ class FirebaseSamajRepository(context: Context) {
         )
     }
 
+    suspend fun getCallById(callId: String, currentUid: String): CallSession? = try {
+        if (callId.isBlank()) null
+        else {
+            val doc = db.collection("calls").document(callId).get().await()
+            if (doc.exists()) doc.toCallSession(currentUid) else null
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     suspend fun initiateCall(session: CallSession): Result<CallSession> = try {
         val callId = session.callId.ifBlank { "call_${System.currentTimeMillis()}" }
         val initialStatus = if (session.isGroupCall) CallStatus.CONNECTED else CallStatus.RINGING
-        val sdpOfferPayload = "v=0\r\no=oadsamaj ${System.currentTimeMillis()} 2 IN IP4 127.0.0.1\r\ns=${session.callType.name}\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111" +
-            if (session.callType == CallType.VIDEO) "\r\nm=video 9 UDP/TLS/RTP/SAVPF 96" else ""
+        val distinctParticipants = session.participantUids.distinct()
+        val resolvedTotal = maxOf(session.totalGroupMembersCount, distinctParticipants.size, 1)
 
         val payload = hashMapOf<String, Any>(
             "callId" to callId,
@@ -2870,13 +3071,15 @@ class FirebaseSamajRepository(context: Context) {
             "calleeName" to session.calleeName,
             "calleePhotoUrl" to (session.calleePhotoUrl ?: ""),
             "groupTitle" to session.groupTitle,
-            "participantUids" to session.participantUids.distinct(),
+            "participantUids" to distinctParticipants,
+            "invitedParticipantNames" to session.invitedParticipantNames.distinct().take(120),
+            "totalGroupMembersCount" to resolvedTotal,
             "activeParticipantUids" to listOf(session.callerUid),
             "activeParticipantNames" to listOf(session.callerName.ifBlank { "सदस्य" }),
             "status" to initialStatus.name,
-            "sdpOffer" to sdpOfferPayload,
+            "sdpOffer" to "",
             "sdpAnswer" to "",
-            "iceCandidatesCount" to 1,
+            "iceCandidatesCount" to 0,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -2886,28 +3089,15 @@ class FirebaseSamajRepository(context: Context) {
 
         db.collection("calls").document(callId).set(payload).await()
 
-        // Publish caller's initial ICE signaling candidate
-        runCatching {
-            val candId = "ice_${session.callerUid.take(8)}_${System.currentTimeMillis()}"
-            db.collection("calls").document(callId).collection("candidates").document(candId).set(
-                mapOf(
-                    "senderUid" to session.callerUid,
-                    "sdpMid" to if (session.callType == CallType.VIDEO) "video" else "audio",
-                    "sdpMLineIndex" to 0,
-                    "candidate" to "candidate:1 1 udp 2122260223 typ host generation 0",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        }
-
         Result.success(
             session.copy(
                 callId = callId,
                 status = initialStatus,
-                sdpOffer = sdpOfferPayload,
+                participantUids = distinctParticipants,
+                totalGroupMembersCount = resolvedTotal,
                 activeParticipantUids = listOf(session.callerUid),
                 activeParticipantNames = listOf(session.callerName.ifBlank { "सदस्य" }),
-                iceCandidatesCount = 1,
+                iceCandidatesCount = 0,
                 connectedAtMillis = if (session.isGroupCall) System.currentTimeMillis() else 0L
             )
         )
@@ -2970,30 +3160,15 @@ class FirebaseSamajRepository(context: Context) {
         userName: String,
         callType: CallType
     ): Result<Unit> = try {
-        val sdpAnswer = "v=0\r\no=oadsamaj_ans ${System.currentTimeMillis()} 2 IN IP4 127.0.0.1\r\ns=${callType.name}\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111"
         db.collection("calls").document(callId).update(
             mapOf(
                 "status" to CallStatus.CONNECTED.name,
-                "sdpAnswer" to sdpAnswer,
                 "activeParticipantUids" to FieldValue.arrayUnion(uid),
                 "activeParticipantNames" to FieldValue.arrayUnion(userName.ifBlank { "सदस्य" }),
-                "iceCandidatesCount" to FieldValue.increment(1),
                 "connectedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
-        runCatching {
-            val candId = "ice_ans_${uid.take(8)}_${System.currentTimeMillis()}"
-            db.collection("calls").document(callId).collection("candidates").document(candId).set(
-                mapOf(
-                    "senderUid" to uid,
-                    "sdpMid" to if (callType == CallType.VIDEO) "video" else "audio",
-                    "sdpMLineIndex" to 0,
-                    "candidate" to "candidate:2 1 udp 2122260222 typ srflx generation 0",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -3001,6 +3176,78 @@ class FirebaseSamajRepository(context: Context) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "calls/$callId")
         Result.failure(e)
     }
+
+    /**
+     * Publishes a genuine WebRTC signaling message (SDP OFFER / ANSWER / ICE candidate)
+     * to `/calls/{callId}/signals/{signalId}` for real-time two-way audio & video establishment.
+     */
+    suspend fun sendCallSignal(callId: String, signal: CallSignalMessage): Result<Unit> = try {
+        val sigId = signal.id.ifBlank {
+            "sig_${signal.signalType.lowercase(Locale.ROOT)}_${signal.senderUid.take(6)}_${UUID.randomUUID().toString().take(8)}"
+        }
+        val payload = mapOf(
+            "senderUid" to signal.senderUid,
+            "senderName" to signal.senderName,
+            "targetUid" to signal.targetUid,
+            "signalType" to signal.signalType,
+            "sdp" to signal.sdp,
+            "sdpMid" to signal.sdpMid,
+            "sdpMLineIndex" to signal.sdpMLineIndex,
+            "candidate" to signal.candidate,
+            "createdAtMillis" to System.currentTimeMillis(),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("calls").document(callId)
+            .collection("signals").document(sigId)
+            .set(payload)
+            .await()
+
+        if (signal.signalType == "ICE") {
+            runCatching {
+                db.collection("calls").document(callId).update(
+                    mapOf(
+                        "iceCandidatesCount" to FieldValue.increment(1),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "sendCallSignal failed: ${e.message}")
+        Result.failure(e)
+    }
+
+    fun observeCallSignals(callId: String, currentUid: String): Flow<List<CallSignalMessage>> =
+        db.collection("calls").document(callId)
+            .collection("signals")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    val sender = doc.str("senderUid")
+                    val target = doc.str("targetUid")
+                    if (sender.isBlank() || sender == currentUid) return@mapNotNull null
+                    if (target.isNotBlank() && target != currentUid) return@mapNotNull null
+                    CallSignalMessage(
+                        id = doc.id,
+                        senderUid = sender,
+                        senderName = doc.str("senderName"),
+                        targetUid = target,
+                        signalType = doc.str("signalType", "ICE"),
+                        sdp = doc.str("sdp"),
+                        sdpMid = doc.str("sdpMid", "0"),
+                        sdpMLineIndex = doc.intVal("sdpMLineIndex", 0),
+                        candidate = doc.str("candidate"),
+                        createdAtMillis = doc.longVal("createdAtMillis", 0L)
+                    )
+                }.sortedBy { it.createdAtMillis }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                emit(emptyList())
+            }
 
     suspend fun endOrDeclineCall(
         callId: String,
