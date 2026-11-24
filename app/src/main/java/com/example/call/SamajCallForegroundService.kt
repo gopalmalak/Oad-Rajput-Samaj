@@ -65,6 +65,10 @@ class SamajCallForegroundService : Service() {
         var currentRingingCallId: String? = null
             private set
 
+        @Volatile
+        var currentOngoingCallId: String? = null
+            private set
+
         fun startIncomingCall(
             context: Context,
             callId: String,
@@ -74,7 +78,7 @@ class SamajCallForegroundService : Service() {
             groupTitle: String
         ) {
             if (callId.isBlank()) return
-            if (currentRingingCallId == callId) return
+            if (currentRingingCallId == callId || currentOngoingCallId == callId) return
             currentRingingCallId = callId
             val intent = Intent(context.applicationContext, SamajCallForegroundService::class.java).apply {
                 action = ACTION_INCOMING_CALL
@@ -92,9 +96,13 @@ class SamajCallForegroundService : Service() {
             callId: String,
             peerTitle: String,
             callType: String,
-            isGroupCall: Boolean
+            isGroupCall: Boolean,
+            forceRefresh: Boolean = false
         ) {
+            if (callId.isBlank()) return
+            if (!forceRefresh && currentOngoingCallId == callId) return
             currentRingingCallId = null
+            currentOngoingCallId = callId
             val intent = Intent(context.applicationContext, SamajCallForegroundService::class.java).apply {
                 action = ACTION_ONGOING_CALL
                 putExtra(EXTRA_CALL_ID, callId)
@@ -107,6 +115,7 @@ class SamajCallForegroundService : Service() {
 
         fun stopCallService(context: Context) {
             currentRingingCallId = null
+            currentOngoingCallId = null
             runCatching {
                 val intent = Intent(context.applicationContext, SamajCallForegroundService::class.java).apply {
                     action = ACTION_STOP_SERVICE
@@ -241,28 +250,30 @@ class SamajCallForegroundService : Service() {
     override fun onDestroy() {
         stopRingtoneAndVibration()
         currentRingingCallId = null
+        currentOngoingCallId = null
         super.onDestroy()
     }
 
     private fun startForegroundSafely(notification: Notification, isOngoing: Boolean, isVideo: Boolean) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                var serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                if (isOngoing) {
-                    val hasMic = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    val hasCam = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.CAMERA
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (hasMic) {
-                        serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    }
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                val hasCam = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+
+                val serviceTypes = if (isOngoing && hasMic) {
+                    var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     if (isVideo && hasCam) {
-                        serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                        types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
                     }
+                    types
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
                 }
                 ServiceCompat.startForeground(this, NOTIFICATION_ID_CALL, notification, serviceTypes)
             } else {

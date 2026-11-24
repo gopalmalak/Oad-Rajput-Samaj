@@ -84,12 +84,18 @@ class RealtimeWebSocketManager(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .pingInterval(25, TimeUnit.SECONDS)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSockets
-        .retryOnConnectionFailure(true)
-        .build()
+    private val okHttpClient: OkHttpClient? by lazy {
+        runCatching {
+            OkHttpClient.Builder()
+                .pingInterval(25, TimeUnit.SECONDS)
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSockets
+                .retryOnConnectionFailure(true)
+                .build()
+        }.onFailure { t ->
+            Log.w(TAG, "OkHttpClient lazy init warning: ${t.message}")
+        }.getOrNull()
+    }
 
     private val _snapshot = MutableStateFlow(WebSocketUiSnapshot())
     val snapshot: StateFlow<WebSocketUiSnapshot> = _snapshot.asStateFlow()
@@ -194,14 +200,21 @@ class RealtimeWebSocketManager(
 
     private fun openSocketInternal() {
         if (!shouldStayConnected || activeUid.isBlank()) return
-        closeSocketOnly()
+        runCatching { closeSocketOnly() }
+        val client = okHttpClient ?: run {
+            markFirestoreLivePulse("फायरबेस लाइव सिंक सक्रिय")
+            return
+        }
 
-        val request = Request.Builder()
-            .url(relayEndpointUrl)
-            .header("X-Samaj-Client-Uid", activeUid)
-            .build()
+        val request = runCatching {
+            Request.Builder()
+                .url(relayEndpointUrl)
+                .header("X-Samaj-Client-Uid", activeUid)
+                .build()
+        }.getOrNull() ?: return
 
-        webSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+        webSocket = runCatching {
+            client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 reconnectAttemptCount = 0
                 Log.i(TAG, "WebSocket connected for uid=$activeUid")
@@ -235,6 +248,9 @@ class RealtimeWebSocketManager(
                 handleSocketDrop("नेटवर्क पुनः प्रयास")
             }
         })
+        }.onFailure { t ->
+            Log.w(TAG, "WebSocket open skipped safely: ${t.message}")
+        }.getOrNull()
     }
 
     private fun sendHelloHandshake(ws: WebSocket) {

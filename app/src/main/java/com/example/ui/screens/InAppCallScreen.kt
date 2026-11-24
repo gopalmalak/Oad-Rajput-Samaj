@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
@@ -35,6 +37,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -43,8 +47,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.filled.VolumeDown
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -79,6 +81,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.call.WebRtcCallEngine
 import com.example.model.CallSession
@@ -122,11 +127,14 @@ fun InAppCallScreen(
     currentUserName: String = "",
     webRtcSignals: List<CallSignalMessage> = emptyList(),
     onSendWebRtcSignal: (CallSignalMessage) -> Unit = {},
+    onPeerConnected: () -> Unit = {},
+    onAudioPermissionGranted: () -> Unit = {},
     allMembers: List<SamajMember> = emptyList(),
     onAcceptCall: () -> Unit,
     onEndOrDeclineCall: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isVideoCall = callSession.callType == CallType.VIDEO
     val resolvedLocalUid = currentUserUid.ifBlank {
         if (callSession.isIncoming) callSession.calleeUid else callSession.callerUid
@@ -135,6 +143,8 @@ fun InAppCallScreen(
         if (callSession.isIncoming) callSession.calleeName else callSession.callerName
     }
     val latestSendSignal by rememberUpdatedState(onSendWebRtcSignal)
+    val latestOnPeerConnected by rememberUpdatedState(onPeerConnected)
+    val latestOnAudioPermissionGranted by rememberUpdatedState(onAudioPermissionGranted)
 
     var isMuted by remember(callSession.callId) { mutableStateOf(false) }
     var isSpeakerOn by remember(callSession.callId) { mutableStateOf(isVideoCall) }
@@ -163,14 +173,58 @@ fun InAppCallScreen(
         }.toTypedArray()
     }
 
+    // Real Two-Way WebRTC Engine lifecycle-scoped to callId
+    val webRtcEngine = remember(callSession.callId, resolvedLocalUid, callSession.callType) {
+        WebRtcCallEngine(
+            context = context.applicationContext,
+            localUid = resolvedLocalUid.ifBlank { "member_local" },
+            localUserName = resolvedLocalName.ifBlank { "समाज सदस्य" },
+            callType = callSession.callType,
+            onSendSignal = { signal -> latestSendSignal(signal) },
+            onPeerConnected = { latestOnPeerConnected() }
+        )
+    }
+    val engineState by webRtcEngine.state.collectAsStateWithLifecycle()
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        hasAudioPermission = grants[Manifest.permission.RECORD_AUDIO] == true ||
+        val audioNowGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        hasCameraPermission = !isVideoCall ||
+        val camNowGranted = !isVideoCall ||
             grants[Manifest.permission.CAMERA] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        hasAudioPermission = audioNowGranted
+        hasCameraPermission = camNowGranted
+        runCatching { webRtcEngine.startLocalMedia() }
+        if (audioNowGranted) {
+            latestOnAudioPermissionGranted()
+            runCatching {
+                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager?.isMicrophoneMute = isMuted
+                applyAudioOutputRouting(audioManager, isSpeakerOn)
+            }
+        }
+    }
+
+    // Re-check permissions when returning from Android Settings during an active call
+    DisposableEffect(lifecycleOwner, isVideoCall) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val audioNow = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val camNow = !isVideoCall ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (audioNow != hasAudioPermission || camNow != hasCameraPermission) {
+                    hasAudioPermission = audioNow
+                    hasCameraPermission = camNow
+                    runCatching { webRtcEngine.startLocalMedia() }
+                    if (audioNow) latestOnAudioPermissionGranted()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Request runtime audio/camera permissions immediately when entering the call screen
@@ -186,29 +240,15 @@ fun InAppCallScreen(
         // Prevent accidental swipe-back drop without tapping End Call
     }
 
-    // Real Two-Way WebRTC Engine lifecycle-scoped to callId
-    val webRtcEngine = remember(callSession.callId, resolvedLocalUid, callSession.callType) {
-        WebRtcCallEngine(
-            context = context.applicationContext,
-            localUid = resolvedLocalUid.ifBlank { "member_local" },
-            localUserName = resolvedLocalName.ifBlank { "समाज सदस्य" },
-            callType = callSession.callType,
-            onSendSignal = { signal -> latestSendSignal(signal) }
-        )
-    }
-    val engineState by webRtcEngine.state.collectAsStateWithLifecycle()
-
     DisposableEffect(webRtcEngine) {
         onDispose {
             runCatching { webRtcEngine.release() }
         }
     }
 
-    // Start WebRTC local audio/video tracks as soon as permissions are granted
+    // Always initialize WebRTC engine immediately (and attach mic/camera tracks as soon as permissions are granted)
     LaunchedEffect(webRtcEngine, hasAudioPermission, hasCameraPermission) {
-        if (hasAudioPermission || (isVideoCall && hasCameraPermission)) {
-            runCatching { webRtcEngine.startLocalMedia() }
-        }
+        runCatching { webRtcEngine.startLocalMedia() }
     }
 
     // Sync mute and camera enabled state with WebRTC engine
@@ -242,10 +282,13 @@ fun InAppCallScreen(
     }
 
     LaunchedEffect(webRtcEngine, engineState.isInitialized, remoteActivePeerUids, callSession.status) {
-        if (engineState.isInitialized && remoteActivePeerUids.isNotEmpty()) {
+        if (engineState.isInitialized &&
+            (callSession.status == CallStatus.CONNECTED || callSession.status == CallStatus.CONNECTING)
+        ) {
             webRtcEngine.syncActivePeers(
                 remotePeerUids = remoteActivePeerUids,
-                forceInitiateForOneToOne = !callSession.isGroupCall && !callSession.isIncoming
+                isGroupCall = callSession.isGroupCall,
+                isCallerForOneToOne = !callSession.isGroupCall && callSession.callerUid == resolvedLocalUid
             )
         }
     }
@@ -257,8 +300,13 @@ fun InAppCallScreen(
         }
     }
 
-    // Real Android AudioManager communication mode + speaker/earpiece/Bluetooth routing + AudioFocus
+    // Real Android AudioManager communication mode + speaker/earpiece/Bluetooth routing + AudioFocus + hardware volume key binding
     DisposableEffect(callSession.callId) {
+        val activity = context.findHostActivity()
+        val previousVolumeStream = runCatching { activity?.volumeControlStream ?: AudioManager.USE_DEFAULT_STREAM_TYPE }
+            .getOrDefault(AudioManager.USE_DEFAULT_STREAM_TYPE)
+        runCatching { activity?.volumeControlStream = AudioManager.STREAM_VOICE_CALL }
+
         val audioManager = runCatching {
             context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         }.getOrNull()
@@ -272,6 +320,7 @@ fun InAppCallScreen(
             AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(playbackAttributes)
                 .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener { }
                 .build()
         } else null
 
@@ -283,18 +332,25 @@ fun InAppCallScreen(
                 audioManager?.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             }
             audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-            applyAudioOutputRouting(audioManager, isVideoCall)
             audioManager?.isMicrophoneMute = false
+            applyAudioOutputRouting(audioManager, isVideoCall)
         }
 
         onDispose {
             runCatching {
+                activity?.volumeControlStream = previousVolumeStream
                 audioManager?.isMicrophoneMute = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     audioManager?.clearCommunicationDevice()
+                } else {
+                    @Suppress("DEPRECATION")
+                    if (audioManager?.isBluetoothScoOn == true) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
+                    }
+                    @Suppress("DEPRECATION")
+                    audioManager?.isSpeakerphoneOn = false
                 }
-                @Suppress("DEPRECATION")
-                audioManager?.isSpeakerphoneOn = false
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
                     audioManager?.abandonAudioFocusRequest(audioFocusRequest)
@@ -307,9 +363,11 @@ fun InAppCallScreen(
         }
     }
 
-    LaunchedEffect(isMuted, isSpeakerOn) {
+    // Re-assert MODE_IN_COMMUNICATION, mute, and speaker/earpiece routing on toggle, on call connect, and on ICE connect
+    LaunchedEffect(isMuted, isSpeakerOn, callSession.status, engineState.connectedPeerUids.size) {
         runCatching {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
             audioManager?.isMicrophoneMute = isMuted
             applyAudioOutputRouting(audioManager, isSpeakerOn)
         }
@@ -900,7 +958,7 @@ fun InAppCallScreen(
                             )
 
                             _CallControlCircleButton(
-                                icon = if (isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
+                                icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeDown,
                                 label = if (isSpeakerOn) "स्पीकर ऑन" else "स्पीकर",
                                 containerColor = if (isSpeakerOn) BrightGold else Color.White.copy(alpha = 0.18f),
                                 iconTint = if (isSpeakerOn) DeepMaroon else Color.White,
@@ -1166,12 +1224,15 @@ private fun _CallControlCircleButton(
     }
 }
 
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
 private fun applyAudioOutputRouting(audioManager: AudioManager?, enableSpeaker: Boolean) {
     if (audioManager == null) return
     runCatching {
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = enableSpeaker
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val devices = audioManager.availableCommunicationDevices
             val targetDevice = if (enableSpeaker) {
@@ -1179,14 +1240,39 @@ private fun applyAudioOutputRouting(audioManager: AudioManager?, enableSpeaker: 
             } else {
                 devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
                 } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
             }
-            if (targetDevice != null) {
+            val routed = if (targetDevice != null) {
                 audioManager.setCommunicationDevice(targetDevice)
             } else {
                 audioManager.clearCommunicationDevice()
+                false
             }
+            if (!routed) {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = enableSpeaker
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if (!enableSpeaker && audioManager.isBluetoothScoAvailableOffCall) {
+                runCatching {
+                    audioManager.startBluetoothSco()
+                    audioManager.isBluetoothScoOn = true
+                }
+            } else {
+                runCatching {
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
+                    }
+                }
+            }
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = enableSpeaker
         }
     }
 }

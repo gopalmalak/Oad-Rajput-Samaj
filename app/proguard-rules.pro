@@ -1,8 +1,9 @@
 # ==============================================================================
 # ProGuard / R8 Production Rules for Oad Rajput Samaj
-# Enables full R8 DEX code optimization & obfuscation for Play Console while
-# preserving every runtime-reflected, JNI, Compose, Serialization, Firebase,
-# WebRTC, Play App Update, and Model class/member safely.
+# Enables R8 DEX code optimization & obfuscation for Play Console while safely
+# preserving every startup entrypoint, ViewModel, Firebase ComponentRegistrar,
+# Coroutines MainDispatcherFactory, Compose, Serialization, WebRTC, AdMob,
+# Coil, Play App Update, and Model class/member.
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
@@ -10,17 +11,26 @@
 # ------------------------------------------------------------------------------
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
--keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeInvisibleParameterAnnotations
+-keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod,Exceptions,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeInvisibleParameterAnnotations
 
 # ------------------------------------------------------------------------------
-# 2. App Data Models, Enums & Manifest Entrypoints
+# 2. Android Entrypoints, App Startup Initializers & App Models/Data
 # ------------------------------------------------------------------------------
--keep class com.example.model.** { *; }
+-keep public class * extends android.app.Application
+-keep public class * extends android.app.Activity
+-keep public class * extends android.app.Service
+-keep public class * extends android.content.BroadcastReceiver
+-keep public class * extends android.content.ContentProvider
+-keep class * implements androidx.startup.Initializer { *; }
+
+-keep class com.example.BuildConfig { *; }
 -keep class com.example.SamajApplication { *; }
 -keep class com.example.MainActivity { *; }
 -keep class com.example.call.IncomingCallActivity { *; }
 -keep class com.example.call.SamajCallForegroundService { *; }
 -keep class com.example.call.SamajFirebaseMessagingService { *; }
+-keep class com.example.model.** { *; }
+-keep class com.example.data.** { *; }
 
 -keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers class * {
@@ -34,16 +44,18 @@
 }
 
 # ------------------------------------------------------------------------------
-# 3. Jetpack Compose & AndroidX Lifecycle / ViewModel
+# 3. Jetpack Compose & AndroidX Lifecycle / ViewModel (Reflection Safety)
 # ------------------------------------------------------------------------------
-# ViewModel constructors instantiated via ViewModelProvider reflection
-# (Methods and fields remain obfuscated & optimized by R8)
--keepclassmembers class * extends androidx.lifecycle.ViewModel {
+# Compose viewModel() instantiates ViewModels via reflection (getDeclaredConstructor)
+-keep public class * extends androidx.lifecycle.ViewModel {
     public <init>(...);
 }
--keepclassmembers class * extends androidx.lifecycle.AndroidViewModel {
+-keep public class * extends androidx.lifecycle.AndroidViewModel {
     public <init>(...);
 }
+-keep public class com.example.viewmodel.SamajViewModel { *; }
+-keep public class com.example.viewmodel.SamajUiState { *; }
+-keep public class com.example.viewmodel.MainTab { *; }
 
 # Compose Runtime & UI reflection / Saver / Parcelable safety
 -keepclassmembers class androidx.compose.runtime.** {
@@ -85,7 +97,10 @@
 }
 -dontwarn kotlinx.serialization.**
 
-# Kotlin Coroutines (ServiceLoader & AtomicFU/volatile fields)
+# Kotlin Coroutines (ServiceLoader MainDispatcherFactory & AtomicFU/volatile fields)
+-keep class kotlinx.coroutines.android.AndroidDispatcherFactory { *; }
+-keep class * implements kotlinx.coroutines.internal.MainDispatcherFactory { *; }
+-keep class * implements kotlinx.coroutines.CoroutineExceptionHandler { *; }
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -keepclassmembernames class kotlinx.** {
@@ -95,10 +110,20 @@
 -dontwarn kotlin.reflect.**
 
 # ------------------------------------------------------------------------------
-# 5. Firebase (Firestore, Auth, Storage, Messaging, Crashlytics)
-#    Note: Firebase AARs include official consumer ProGuard rules; targeted rules
-#    below protect reflection annotations while letting R8 optimize DEX code.
+# 5. Firebase (App, ComponentRegistrars, Auth, Firestore, Storage, Messaging, Crashlytics)
 # ------------------------------------------------------------------------------
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+-keep class com.google.firebase.provider.** { *; }
+-keep class com.google.firebase.FirebaseApp { *; }
+-keep class com.google.firebase.FirebaseOptions { *; }
+-keep class com.google.firebase.FirebaseOptions$Builder { *; }
+-keep class com.google.firebase.auth.** { *; }
+-keep class com.google.firebase.firestore.** { *; }
+-keep class com.google.firebase.storage.** { *; }
+-keep class com.google.firebase.messaging.** { *; }
+-keep class com.google.firebase.crashlytics.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
+
 -keepclassmembers class * {
     @com.google.firebase.firestore.DocumentId *;
     @com.google.firebase.firestore.ServerTimestamp *;
@@ -119,7 +144,6 @@
 # ------------------------------------------------------------------------------
 # 6. WebRTC Two-Way Audio/Video Engine (JNI @CalledByNative Safety)
 # ------------------------------------------------------------------------------
-# WebRTC native C++ libraries invoke Java classes/methods directly via JNI
 -keep class org.webrtc.** { *; }
 -keepclassmembers class * {
     @org.webrtc.CalledByNative *;
@@ -140,7 +164,7 @@
 # ------------------------------------------------------------------------------
 # 8. AndroidX Credentials, Google Identity Sign-In & CameraX
 # ------------------------------------------------------------------------------
--keep class androidx.credentials.playservices.** { *; }
+-keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
 -dontwarn androidx.credentials.**
@@ -155,6 +179,7 @@
 -keep public class com.google.ads.** {
     public *;
 }
+-keep class com.google.android.gms.dynamite.** { *; }
 -keep class com.google.android.gms.common.annotation.KeepName
 -keep @com.google.android.gms.common.annotation.KeepName class *
 -keepclassmembers class * {
@@ -169,6 +194,9 @@
 # ------------------------------------------------------------------------------
 # 10. Networking (OkHttp / Okio), Coil & JSON (Gson)
 # ------------------------------------------------------------------------------
+-keep class * implements coil.util.DecoderServiceLoaderTarget { *; }
+-keep class * implements coil.util.FetcherServiceLoaderTarget { *; }
+-keep class okhttp3.** { *; }
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }

@@ -183,19 +183,19 @@ class MainActivity : ComponentActivity() {
 
         runCatching { enableEdgeToEdge() }
         runCatching { SamajNotificationHelper.ensureNotificationChannels(this) }
-        handleCallActionIntent(intent)
-        handleNotificationDeepLinkIntent(intent)
+        runCatching { handleCallActionIntent(intent) }
+        runCatching { handleNotificationDeepLinkIntent(intent) }
 
         // Initialize Google Play In-App Update (Flexible flow) safely — never crashes on non-Play/offline
         val updateController = runCatching {
             PlayInAppUpdateController(this, playUpdateResultLauncher)
         }.getOrNull()
         playInAppUpdateController = updateController
-        updateController?.checkForFlexibleUpdate(isManualCheck = false)
+        runCatching { updateController?.checkForFlexibleUpdate(isManualCheck = false) }
 
         // Prepare WebView cache directories and initialize MobileAds safely once on IO thread
         lifecycleScope.launch(Dispatchers.IO) {
-            AdMobConfig.initializeSdkSafely(applicationContext)
+            runCatching { AdMobConfig.initializeSdkSafely(applicationContext) }
         }
 
         setContent {
@@ -321,10 +321,12 @@ fun OadRajputSamajAppRoot(
             null
         }
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            val user = auth.currentUser
-            firebaseUser = user
-            if (user == null) {
-                samajViewModel.stopLiveFirestoreSync()
+            runCatching {
+                val user = auth.currentUser
+                firebaseUser = user
+                if (user == null) {
+                    samajViewModel.stopLiveFirestoreSync()
+                }
             }
         }
         try {
@@ -472,10 +474,12 @@ fun OadRajputSamajAppRoot(
     LaunchedEffect(signedInUser.uid, pendingCallAction) {
         val actionPair = pendingCallAction ?: return@LaunchedEffect
         val (action, callId) = actionPair
-        if (action == "ACCEPT") {
-            samajViewModel.acceptIncomingCallById(callId)
-        } else if (action == "DECLINE") {
-            samajViewModel.declineIncomingCallById(callId)
+        runCatching {
+            if (action == "ACCEPT") {
+                samajViewModel.acceptIncomingCallById(callId)
+            } else if (action == "DECLINE") {
+                samajViewModel.declineIncomingCallById(callId)
+            }
         }
         onConsumePendingCallAction()
     }
@@ -483,10 +487,12 @@ fun OadRajputSamajAppRoot(
     LaunchedEffect(signedInUser.uid, pendingNotificationDeepLink) {
         val linkPair = pendingNotificationDeepLink ?: return@LaunchedEffect
         val (deepLinkType, targetId) = linkPair
-        if (deepLinkType.equals(SamajNotificationHelper.TYPE_REEL, ignoreCase = true)) {
-            showDedicatedStoriesInReelsTab = false
+        runCatching {
+            if (deepLinkType.equals(SamajNotificationHelper.TYPE_REEL, ignoreCase = true)) {
+                showDedicatedStoriesInReelsTab = false
+            }
+            samajViewModel.handleNotificationDeepLink(deepLinkType, targetId)
         }
-        samajViewModel.handleNotificationDeepLink(deepLinkType, targetId)
         onConsumePendingNotificationDeepLink()
     }
 
@@ -498,6 +504,8 @@ fun OadRajputSamajAppRoot(
             currentUserName = uiState.currentUser.fullName.ifBlank { "समाज सदस्य" },
             webRtcSignals = uiState.activeCallSignals,
             onSendWebRtcSignal = samajViewModel::sendWebRtcCallSignal,
+            onPeerConnected = samajViewModel::onWebRtcPeerConnected,
+            onAudioPermissionGranted = samajViewModel::refreshOngoingCallForegroundService,
             allMembers = uiState.allMembers,
             onAcceptCall = samajViewModel::acceptIncomingCall,
             onEndOrDeclineCall = samajViewModel::endActiveCall
@@ -925,13 +933,15 @@ fun OadRajputSamajAppRoot(
             releaseNotesHindi = uiState.versionControlConfig.releaseNotesHindi,
             playStoreUrl = uiState.versionControlConfig.playStoreUrl,
             onSimulateUpdateToLatest = {
-                samajViewModel.setSimulatedClientVersionCode(11)
+                samajViewModel.setSimulatedClientVersionCode(12)
             }
         )
     }
 
     // MANDATORY POST-OTP LOGIN BIO-DATA & MOBILE NUMBER UPDATE MODAL PANEL
     val showPostLoginBioModal = uiState.showPostLoginBioDataModal &&
+        !uiState.isLoadingProfile &&
+        !uiState.firebaseAuthUid.isNullOrBlank() &&
         !uiState.isShowingAdminDashboard &&
         !uiState.isShowingLoginScreen &&
         !uiState.maintenanceConfig.isMaintenanceModeEnabled &&

@@ -2812,11 +2812,11 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 11, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.10", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 12, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.11", isForceUpdateActive = false)
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 11,
+                    currentClientVersionCode = 12,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.10"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.11"),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -2825,7 +2825,7 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 11, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.10", isForceUpdateActive = false))
+                emit(AppVersionControlConfig(currentClientVersionCode = 12, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.11", isForceUpdateActive = false))
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {
@@ -3283,11 +3283,13 @@ class FirebaseSamajRepository(context: Context) {
         userName: String,
         callType: CallType
     ): Result<Unit> = try {
+        val cleanName = userName.ifBlank { "सदस्य" }
         db.collection("calls").document(callId).update(
             mapOf(
                 "status" to CallStatus.CONNECTED.name,
+                "participantUids" to FieldValue.arrayUnion(uid),
                 "activeParticipantUids" to FieldValue.arrayUnion(uid),
-                "activeParticipantNames" to FieldValue.arrayUnion(userName.ifBlank { "सदस्य" }),
+                "activeParticipantNames" to FieldValue.arrayUnion(cleanName),
                 "connectedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -3305,14 +3307,16 @@ class FirebaseSamajRepository(context: Context) {
      * to `/calls/{callId}/signals/{signalId}` for real-time two-way audio & video establishment.
      */
     suspend fun sendCallSignal(callId: String, signal: CallSignalMessage): Result<Unit> = try {
+        val safeType = signal.signalType.uppercase(Locale.ROOT).ifBlank { "ICE" }
+        val safeSenderPrefix = signal.senderUid.replace(Regex("[^a-zA-Z0-9]"), "").take(8).ifBlank { "usr" }
         val sigId = signal.id.ifBlank {
-            "sig_${signal.signalType.lowercase(Locale.ROOT)}_${signal.senderUid.take(6)}_${UUID.randomUUID().toString().take(8)}"
+            "sig_${safeType.lowercase(Locale.ROOT)}_${safeSenderPrefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
         }
         val payload = mapOf(
             "senderUid" to signal.senderUid,
             "senderName" to signal.senderName,
             "targetUid" to signal.targetUid,
-            "signalType" to signal.signalType,
+            "signalType" to safeType,
             "sdp" to signal.sdp,
             "sdpMid" to signal.sdpMid,
             "sdpMLineIndex" to signal.sdpMLineIndex,
@@ -3324,17 +3328,6 @@ class FirebaseSamajRepository(context: Context) {
             .collection("signals").document(sigId)
             .set(payload)
             .await()
-
-        if (signal.signalType == "ICE") {
-            runCatching {
-                db.collection("calls").document(callId).update(
-                    mapOf(
-                        "iceCandidatesCount" to FieldValue.increment(1),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -3353,6 +3346,9 @@ class FirebaseSamajRepository(context: Context) {
                     val target = doc.str("targetUid")
                     if (sender.isBlank() || sender == currentUid) return@mapNotNull null
                     if (target.isNotBlank() && target != currentUid) return@mapNotNull null
+                    val tsMillis = doc.longVal("createdAtMillis", 0L).takeIf { it > 0L }
+                        ?: doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+                        ?: 0L
                     CallSignalMessage(
                         id = doc.id,
                         senderUid = sender,
@@ -3363,9 +3359,18 @@ class FirebaseSamajRepository(context: Context) {
                         sdpMid = doc.str("sdpMid", "0"),
                         sdpMLineIndex = doc.intVal("sdpMLineIndex", 0),
                         candidate = doc.str("candidate"),
-                        createdAtMillis = doc.longVal("createdAtMillis", 0L)
+                        createdAtMillis = tsMillis
                     )
-                }.sortedBy { it.createdAtMillis }
+                }.sortedWith(
+                    compareBy<CallSignalMessage> { it.createdAtMillis }
+                        .thenBy {
+                            when (it.signalType.uppercase(Locale.ROOT)) {
+                                "OFFER" -> 0
+                                "ANSWER" -> 1
+                                else -> 2
+                            }
+                        }
+                )
             }
             .catch { e ->
                 if (e is CancellationException) throw e

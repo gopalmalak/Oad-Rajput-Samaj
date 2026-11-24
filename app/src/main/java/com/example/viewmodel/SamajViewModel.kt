@@ -207,12 +207,12 @@ data class SamajUiState(
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
-        currentClientVersionCode = 11,
+        currentClientVersionCode = 12,
         minimumSupportedVersionCode = 1,
-        latestPlayStoreVersionName = "1.0.10",
+        latestPlayStoreVersionName = "1.0.11",
         isForceUpdateActive = false
     ),
-    val simulatedClientVersionCode: Int = 11,
+    val simulatedClientVersionCode: Int = 12,
     val isRefreshing: Boolean = false,
     val adminUsersByUid: Map<String, SamajMember> = emptyMap(),
     val liveUserLocationLatLng: EmergencyLatLng? = null,
@@ -818,7 +818,7 @@ class SamajViewModel : ViewModel() {
         activeSyncedUid = uid
 
         // 0. Connect Real-Time WebSocket Engine (Heartbeat + Auto-Reconnect + Live Event Bus)
-        webSocketManager.connect(uid)
+        runCatching { webSocketManager.connect(uid) }
         activeListenerJobs += launchSafeSync {
             webSocketManager.snapshot.collect { snap ->
                 _uiState.update { it.copy(wsSnapshot = snap) }
@@ -827,7 +827,9 @@ class SamajViewModel : ViewModel() {
         activeListenerJobs += launchSafeSync {
             webSocketManager.incomingEvents.collect { evt ->
                 if (evt.type != RealtimeEventType.HEARTBEAT) {
-                    webSocketManager.markFirestoreLivePulse(evt.summaryHindi.ifBlank { "लाइव अपडेट सिंक हुआ" })
+                    runCatching {
+                        webSocketManager.markFirestoreLivePulse(evt.summaryHindi.ifBlank { "लाइव अपडेट सिंक हुआ" })
+                    }
                 }
             }
         }
@@ -837,7 +839,7 @@ class SamajViewModel : ViewModel() {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
                 if (!token.isNullOrBlank()) {
                     viewModelScope.launch(safeSyncExceptionHandler) {
-                        repo.saveUserFcmToken(uid, token)
+                        runCatching { repo.saveUserFcmToken(uid, token) }
                     }
                 }
             }
@@ -3211,8 +3213,9 @@ class SamajViewModel : ViewModel() {
         val sortedIds = listOf(myUid, member.uid).sorted()
         val dmRoomId = "dm_${sortedIds[0]}_${sortedIds[1]}".replace(Regex("[^a-zA-Z0-9_.-]"), "_")
         val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
+        val safeUidPrefix = myUid.replace(Regex("[^a-zA-Z0-9]"), "").take(8).ifBlank { "usr" }
         val draftSession = CallSession(
-            callId = "call_${System.currentTimeMillis()}_${myUid.take(6)}",
+            callId = "call_${System.currentTimeMillis()}_$safeUidPrefix",
             roomId = dmRoomId,
             isGroupCall = false,
             callType = callType,
@@ -3232,6 +3235,7 @@ class SamajViewModel : ViewModel() {
             it.copy(
                 activeCallSession = draftSession,
                 incomingCallSession = null,
+                activeCallSignals = emptyList(),
                 selectedMemberBioModal = null
             )
         }
@@ -3243,6 +3247,7 @@ class SamajViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         activeCallSession = null,
+                        activeCallSignals = emptyList(),
                         statusBannerMessage = "कॉल कनेक्ट नहीं हो सकी: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
                     )
                 }
@@ -3295,19 +3300,39 @@ class SamajViewModel : ViewModel() {
         val existingLiveCall = state.liveGroupCallsByRoomId[room.chatId]
         if (existingLiveCall != null) {
             val joinedLocal = existingLiveCall.copy(
-                status = CallStatus.CONNECTING,
-                isIncoming = false
+                status = CallStatus.CONNECTED,
+                isIncoming = false,
+                participantUids = (existingLiveCall.participantUids + myUid).distinct(),
+                activeParticipantUids = (existingLiveCall.activeParticipantUids + myUid).distinct(),
+                activeParticipantNames = (existingLiveCall.activeParticipantNames + myName).distinct(),
+                connectedAtMillis = if (existingLiveCall.connectedAtMillis > 0L) existingLiveCall.connectedAtMillis else System.currentTimeMillis()
             )
-            _uiState.update { it.copy(activeCallSession = joinedLocal, incomingCallSession = null) }
+            _uiState.update {
+                it.copy(
+                    activeCallSession = joinedLocal,
+                    incomingCallSession = null,
+                    activeCallSignals = emptyList()
+                )
+            }
+            // Start observing live call & signals immediately so zero offers/ICE are missed
+            observeLiveActiveCall(existingLiveCall.callId, myUid)
+            appContextRef?.let { ctx ->
+                SamajCallForegroundService.startOngoingCall(
+                    context = ctx,
+                    callId = existingLiveCall.callId,
+                    peerTitle = existingLiveCall.groupTitle.ifBlank { room.title.ifBlank { "समाज ग्रुप कॉल" } },
+                    callType = existingLiveCall.callType.name,
+                    isGroupCall = true
+                )
+            }
             viewModelScope.launch(safeSyncExceptionHandler) {
                 repo.acceptOrJoinCall(existingLiveCall.callId, myUid, myName, existingLiveCall.callType)
-                    .onSuccess {
-                        observeLiveActiveCall(existingLiveCall.callId, myUid)
-                    }
                     .onFailure { err ->
+                        appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
                         _uiState.update {
                             it.copy(
                                 activeCallSession = null,
+                                activeCallSignals = emptyList(),
                                 statusBannerMessage = "ग्रुप कॉल से जुड़ने में त्रुटि: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
                             )
                         }
@@ -3339,9 +3364,10 @@ class SamajViewModel : ViewModel() {
             .filter { it.isNotBlank() }
             .distinct()
         val resolvedTotalCount = maxOf(participants.size, invitedNames.size, 1)
+        val safeRoomPrefix = room.chatId.replace(Regex("[^a-zA-Z0-9_.-]"), "_").take(28).ifBlank { "room" }
 
         val draftGroupCall = CallSession(
-            callId = "gcall_${room.chatId.take(28)}_${System.currentTimeMillis()}",
+            callId = "gcall_${safeRoomPrefix}_${System.currentTimeMillis()}",
             roomId = room.chatId,
             isGroupCall = true,
             callType = callType,
@@ -3356,8 +3382,9 @@ class SamajViewModel : ViewModel() {
             totalGroupMembersCount = resolvedTotalCount,
             activeParticipantUids = listOf(myUid),
             activeParticipantNames = listOf(myName),
-            status = CallStatus.CONNECTING,
-            isIncoming = false
+            status = CallStatus.CONNECTED,
+            isIncoming = false,
+            connectedAtMillis = System.currentTimeMillis()
         )
         _uiState.update { it.copy(activeCallSession = draftGroupCall, incomingCallSession = null, activeCallSignals = emptyList()) }
         viewModelScope.launch(safeSyncExceptionHandler) {
@@ -3380,9 +3407,45 @@ class SamajViewModel : ViewModel() {
         val state = _uiState.value
         val activeCallId = state.activeCallSession?.callId.orEmpty()
         val repo = firebaseRepo ?: return
-        if (activeCallId.isBlank()) return
+        val myUid = (state.firebaseAuthUid ?: state.currentUser.uid).ifBlank { signal.senderUid }
+        if (activeCallId.isBlank() || myUid.isBlank()) return
+        val authAlignedSignal = signal.copy(senderUid = myUid)
         viewModelScope.launch(safeSyncExceptionHandler) {
-            repo.sendCallSignal(activeCallId, signal)
+            repo.sendCallSignal(activeCallId, authAlignedSignal)
+        }
+    }
+
+    fun onWebRtcPeerConnected() {
+        val state = _uiState.value
+        val active = state.activeCallSession ?: return
+        if (active.status == CallStatus.CONNECTING || active.status == CallStatus.RINGING) {
+            _uiState.update { s ->
+                val cur = s.activeCallSession ?: return@update s
+                s.copy(
+                    activeCallSession = cur.copy(
+                        status = CallStatus.CONNECTED,
+                        connectedAtMillis = if (cur.connectedAtMillis > 0L) cur.connectedAtMillis else System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    fun refreshOngoingCallForegroundService() {
+        val ctx = appContextRef ?: return
+        val active = _uiState.value.activeCallSession ?: return
+        val myUid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (active.status == CallStatus.CONNECTED || active.status == CallStatus.CONNECTING) {
+            SamajCallForegroundService.startOngoingCall(
+                context = ctx,
+                callId = active.callId,
+                peerTitle = active.groupTitle.ifBlank {
+                    if (active.callerUid == myUid) active.calleeName else active.callerName
+                }.ifBlank { "समाज कॉल" },
+                callType = active.callType.name,
+                isGroupCall = active.isGroupCall,
+                forceRefresh = true
+            )
         }
     }
 
@@ -3392,6 +3455,7 @@ class SamajViewModel : ViewModel() {
         val myUid = state.firebaseAuthUid ?: state.currentUser.uid
         val myName = state.currentUser.fullName.ifBlank { "समाज सदस्य" }
         val repo = firebaseRepo ?: return
+        if (myUid.isBlank()) return
 
         appContextRef?.let { ctx ->
             SamajCallForegroundService.startOngoingCall(
@@ -3403,20 +3467,30 @@ class SamajViewModel : ViewModel() {
             )
         }
 
+        val nowMs = System.currentTimeMillis()
+        val connectedLocal = session.copy(
+            status = CallStatus.CONNECTED,
+            participantUids = (session.participantUids + myUid).distinct(),
+            activeParticipantUids = (session.activeParticipantUids + myUid).distinct(),
+            activeParticipantNames = (session.activeParticipantNames + myName).distinct(),
+            connectedAtMillis = if (session.connectedAtMillis > 0L) session.connectedAtMillis else nowMs
+        )
         _uiState.update {
             it.copy(
-                activeCallSession = session.copy(status = CallStatus.CONNECTING),
+                activeCallSession = connectedLocal,
                 incomingCallSession = null,
                 activeCallSignals = emptyList()
             )
         }
+        // Start observing live signals immediately BEFORE/ALONGSIDE Firestore update so caller's OFFER is never missed
+        observeLiveActiveCall(session.callId, myUid)
+
         viewModelScope.launch(safeSyncExceptionHandler) {
             repo.acceptOrJoinCall(session.callId, myUid, myName, session.callType)
-                .onSuccess {
-                    observeLiveActiveCall(session.callId, myUid)
-                }
                 .onFailure { err ->
                     appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
+                    activeCallJob?.cancel()
+                    activeCallSignalsJob?.cancel()
                     _uiState.update {
                         it.copy(
                             activeCallSession = null,
@@ -3451,17 +3525,26 @@ class SamajViewModel : ViewModel() {
                     isGroupCall = loaded.isGroupCall
                 )
             }
+            val nowMs = System.currentTimeMillis()
             _uiState.update {
                 it.copy(
-                    activeCallSession = loaded.copy(status = CallStatus.CONNECTING),
+                    activeCallSession = loaded.copy(
+                        status = CallStatus.CONNECTED,
+                        participantUids = (loaded.participantUids + myUid).distinct(),
+                        activeParticipantUids = (loaded.activeParticipantUids + myUid).distinct(),
+                        activeParticipantNames = (loaded.activeParticipantNames + myName).distinct(),
+                        connectedAtMillis = if (loaded.connectedAtMillis > 0L) loaded.connectedAtMillis else nowMs
+                    ),
                     incomingCallSession = null,
                     activeCallSignals = emptyList()
                 )
             }
+            observeLiveActiveCall(loaded.callId, myUid)
             repo.acceptOrJoinCall(loaded.callId, myUid, myName, loaded.callType)
-                .onSuccess { observeLiveActiveCall(loaded.callId, myUid) }
                 .onFailure {
                     appContextRef?.let { SamajCallForegroundService.stopCallService(it) }
+                    activeCallJob?.cancel()
+                    activeCallSignalsJob?.cancel()
                     _uiState.update { st -> st.copy(activeCallSession = null, activeCallSignals = emptyList()) }
                 }
         }
@@ -3563,7 +3646,27 @@ class SamajViewModel : ViewModel() {
                     _uiState.update { it.copy(activeCallSession = null, activeCallSignals = emptyList()) }
                     return@collect
                 }
-                _uiState.update { it.copy(activeCallSession = liveCall) }
+                _uiState.update { currentState ->
+                    val existing = currentState.activeCallSession
+                    // Never regress locally accepted CONNECTED state back to stale RINGING snapshot before server ACK
+                    val resolvedCall = if (
+                        existing != null &&
+                        existing.callId == liveCall.callId &&
+                        existing.status == CallStatus.CONNECTED &&
+                        liveCall.status == CallStatus.RINGING &&
+                        currentUid in existing.activeParticipantUids
+                    ) {
+                        liveCall.copy(
+                            status = CallStatus.CONNECTED,
+                            activeParticipantUids = (liveCall.activeParticipantUids + currentUid).distinct(),
+                            activeParticipantNames = (liveCall.activeParticipantNames + existing.activeParticipantNames).distinct(),
+                            connectedAtMillis = if (liveCall.connectedAtMillis > 0L) liveCall.connectedAtMillis else existing.connectedAtMillis
+                        )
+                    } else {
+                        liveCall
+                    }
+                    currentState.copy(activeCallSession = resolvedCall)
+                }
                 if (liveCall.status == CallStatus.CONNECTED) {
                     appContextRef?.let { ctx ->
                         SamajCallForegroundService.startOngoingCall(
@@ -6608,7 +6711,7 @@ class SamajViewModel : ViewModel() {
     ) {
         val nextConfig = _uiState.value.versionControlConfig.copy(
             minimumSupportedVersionCode = minVersionCode.coerceAtLeast(1),
-            latestPlayStoreVersionName = latestVersionName.ifBlank { "1.0.10" },
+            latestPlayStoreVersionName = latestVersionName.ifBlank { "1.0.11" },
             releaseNotesHindi = releaseNotesHindi.ifBlank { "नवीनतम सुरक्षा व वंशावली अपडेट" }
         )
         _uiState.update { state ->

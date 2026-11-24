@@ -3,13 +3,15 @@ package com.example.call
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.model.CallSignalMessage
 import com.example.model.CallType
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,14 +41,17 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class WebRtcCallState(
     val isInitialized: Boolean = false,
+    val hasLocalAudioTrack: Boolean = false,
+    val remoteAudioPeerUids: Set<String> = emptySet(),
     val localVideoTrack: VideoTrack? = null,
     val remoteVideoTracks: Map<String, VideoTrack> = emptyMap(),
     val connectedPeerUids: Set<String> = emptySet(),
-    val iceStatusLabel: String = "तैयार हो रहा है...",
+    val iceStatusLabel: String = "कॉल तैयार हो रही है...",
     val isUsingFrontCamera: Boolean = true,
     val isMicMuted: Boolean = false,
     val isVideoEnabled: Boolean = false,
@@ -56,19 +61,28 @@ data class WebRtcCallState(
 /**
  * Production Two-Way WebRTC Audio & Video Call Engine for Oad Rajput Samaj.
  *
- * - Uses real org.webrtc PeerConnection + JavaAudioDeviceModule (hardware AEC + NS) for crisp two-way voice.
- * - Uses real Camera2Enumerator + Hardware VideoEncoder/VideoDecoder for live two-way video.
- * - Supports both 1-on-1 calls and multi-peer mesh State/District group calls over Firestore signaling.
+ * Key guarantees:
+ * - Single-threaded sequential signaling executor eliminates SDP/ICE concurrency races.
+ * - Clean UNIFIED_PLAN transceiver & track management (zero duplicate empty audio m-lines).
+ * - Proper JavaAudioDeviceModule with VOICE_COMMUNICATION source/attributes + AEC/NS + explicit unmute.
+ * - Strict 1-on-1 caller-only offer initiation + Group Call deterministic UID mesh + Perfect Negotiation glare rollback.
+ * - Dynamic mid-call microphone/camera attachment & renegotiation if runtime permission is granted during the call.
+ * - STUN + public TURN relay fallback + automatic ICE restart for Indian 4G/5G carrier NATs.
  */
 class WebRtcCallEngine(
     context: Context,
     private val localUid: String,
     private val localUserName: String,
     private val callType: CallType,
-    private val onSendSignal: (CallSignalMessage) -> Unit
+    private val onSendSignal: (CallSignalMessage) -> Unit,
+    private val onPeerConnected: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val signalExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "SamajWebRtcSignalThread").apply { isDaemon = true }
+    }
+    private val signalDispatcher = signalExecutor.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + signalDispatcher)
     private val released = AtomicBoolean(false)
 
     val eglBase: EglBase = EglBase.create()
@@ -88,17 +102,37 @@ class WebRtcCallEngine(
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
 
     private val peerConnections = ConcurrentHashMap<String, PeerConnection>()
+    private val remoteAudioTracks = ConcurrentHashMap<String, AudioTrack>()
     private val pendingIceCandidates = ConcurrentHashMap<String, MutableList<IceCandidate>>()
     private val remoteDescriptionApplied = ConcurrentHashMap<String, Boolean>()
     private val offeredPeers = ConcurrentHashMap.newKeySet<String>()
+    private val makingOfferPeers = ConcurrentHashMap.newKeySet<String>()
+    private val iceRestartAttemptedPeers = ConcurrentHashMap.newKeySet<String>()
     private val processedSignalIds = ConcurrentHashMap.newKeySet<String>()
 
     private val iceServers: List<PeerConnection.IceServer> = listOf(
+        // Direct STUN servers (low-latency P2P when NAT allows)
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun4.l.google.com:19302").createIceServer()
+        PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
+        // Public TURN relay fallback (UDP + TCP + TLS 443 for strict mobile 4G/5G carrier symmetric NATs)
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turns:openrelay.metered.ca:443?transport=tcp")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer()
     )
 
     companion object {
@@ -120,16 +154,33 @@ class WebRtcCallEngine(
         }
     }
 
-    @Synchronized
+    /**
+     * Initializes PeerConnectionFactory and starts/attaches local audio & video tracks
+     * based on currently granted runtime permissions. Safe to call repeatedly (e.g., after
+     * RECORD_AUDIO or CAMERA permission is granted mid-call).
+     */
     fun startLocalMedia() {
+        if (released.get()) return
+        scope.launch {
+            startLocalMediaInternal()
+        }
+    }
+
+    private fun startLocalMediaInternal() {
         if (released.get()) return
         if (peerConnectionFactory == null) {
             ensureFactoryGlobals(appContext)
             try {
                 val useHardwareAec = JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
                 val useHardwareNs = JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
+                val voiceAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
 
                 val adm = JavaAudioDeviceModule.builder(appContext)
+                    .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                    .setAudioAttributes(voiceAttributes)
                     .setUseHardwareAcousticEchoCanceler(useHardwareAec)
                     .setUseHardwareNoiseSuppressor(useHardwareNs)
                     .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
@@ -165,6 +216,10 @@ class WebRtcCallEngine(
                         }
                     })
                     .createAudioDeviceModule()
+                runCatching {
+                    adm.setSpeakerMute(false)
+                    adm.setMicrophoneMute(_state.value.isMicMuted)
+                }
                 audioDeviceModule = adm
 
                 val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
@@ -183,6 +238,8 @@ class WebRtcCallEngine(
         }
 
         val factory = peerConnectionFactory ?: return
+        var newlyCreatedAudio = false
+        var newlyCreatedVideo = false
 
         // 1. Local Microphone AudioTrack
         val hasAudioPerm = ContextCompat.checkSelfPermission(
@@ -197,10 +254,16 @@ class WebRtcCallEngine(
                     mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
                 }
-                localAudioSource = factory.createAudioSource(audioConstraints)
-                localAudioTrack = factory.createAudioTrack("ARDAMSa0_$localUid", localAudioSource).apply {
+                val aSource = factory.createAudioSource(audioConstraints)
+                val aTrack = factory.createAudioTrack("ARDAMSa0_$localUid", aSource).apply {
                     setEnabled(!_state.value.isMicMuted)
                 }
+                localAudioSource = aSource
+                localAudioTrack = aTrack
+                newlyCreatedAudio = true
+                runCatching { audioDeviceModule?.setMicrophoneMute(_state.value.isMicMuted) }
+                runCatching { audioDeviceModule?.setSpeakerMute(false) }
+                Log.i(TAG, "Local microphone AudioTrack created & enabled=${!_state.value.isMicMuted}")
             }.onFailure {
                 Log.w(TAG, "Local audio track creation failed: ${it.message}")
             }
@@ -232,6 +295,7 @@ class WebRtcCallEngine(
                             setEnabled(_state.value.isVideoEnabled)
                         }
                         localVideoTrack = vTrack
+                        newlyCreatedVideo = true
                         _state.update {
                             it.copy(
                                 localVideoTrack = vTrack,
@@ -247,14 +311,21 @@ class WebRtcCallEngine(
             }
         }
 
-        // Attach newly created tracks to any existing PeerConnections
-        peerConnections.values.forEach { pc ->
-            attachLocalTracksToPeerConnection(pc)
+        // Attach newly created tracks to any existing PeerConnections and renegotiate if needed
+        if (newlyCreatedAudio || newlyCreatedVideo) {
+            peerConnections.forEach { (remoteUid, pc) ->
+                val needsRenegotiation = attachLocalTracksToPeerConnection(pc)
+                if (needsRenegotiation && pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                    Log.i(TAG, "Triggering mid-call renegotiation for newly granted media with $remoteUid")
+                    createAndSendOffer(remoteUid, pc, iceRestart = false)
+                }
+            }
         }
 
         _state.update {
             it.copy(
                 isInitialized = true,
+                hasLocalAudioTrack = localAudioTrack != null,
                 iceStatusLabel = if (peerConnections.isEmpty()) "कॉल कनेक्ट हो रही है..." else it.iceStatusLabel
             )
         }
@@ -262,12 +333,17 @@ class WebRtcCallEngine(
 
     fun setMicrophoneMuted(muted: Boolean) {
         _state.update { it.copy(isMicMuted = muted) }
-        runCatching { localAudioTrack?.setEnabled(!muted) }
+        scope.launch {
+            runCatching { localAudioTrack?.setEnabled(!muted) }
+            runCatching { audioDeviceModule?.setMicrophoneMute(muted) }
+        }
     }
 
     fun setVideoEnabled(enabled: Boolean) {
         _state.update { it.copy(isVideoEnabled = enabled) }
-        runCatching { localVideoTrack?.setEnabled(enabled) }
+        scope.launch {
+            runCatching { localVideoTrack?.setEnabled(enabled) }
+        }
     }
 
     fun switchCamera() {
@@ -286,75 +362,136 @@ class WebRtcCallEngine(
 
     /**
      * Ensures WebRTC peer connections exist for every active remote participant.
-     * Uses deterministic UID ordering (`localUid < remoteUid`) or explicit `forceInitiate` for 1-on-1 caller.
+     * - 1-on-1 calls (`!isGroupCall`): ONLY the caller (`isCallerForOneToOne == true`) initiates the offer;
+     *   the receiver creates its PeerConnection and waits cleanly for the caller's offer (zero offer glare!).
+     * - Group calls (`isGroupCall == true`): deterministic UID ordering (`localUid < remoteUid`) selects
+     *   exactly one offerer per pair in the mesh.
      */
-    fun syncActivePeers(remotePeerUids: Collection<String>, forceInitiateForOneToOne: Boolean = false) {
+    fun syncActivePeers(
+        remotePeerUids: Collection<String>,
+        isGroupCall: Boolean,
+        isCallerForOneToOne: Boolean
+    ) {
         if (released.get()) return
         val distinctRemotes = remotePeerUids.filter { it.isNotBlank() && it != localUid }.distinct()
-
-        // Close stale peer connections for participants who left
-        val currentKeys = peerConnections.keys.toList()
-        currentKeys.forEach { uid ->
-            if (uid !in distinctRemotes) {
-                closePeerConnection(uid)
+        scope.launch {
+            if (released.get()) return@launch
+            if (peerConnectionFactory == null) {
+                startLocalMediaInternal()
             }
-        }
 
-        // Establish connections with active remote peers
-        distinctRemotes.forEach { remoteUid ->
-            val shouldOffer = forceInitiateForOneToOne || localUid < remoteUid
-            if (shouldOffer && offeredPeers.add(remoteUid)) {
-                val pc = getOrCreatePeerConnection(remoteUid) ?: return@forEach
-                createAndSendOffer(remoteUid, pc)
-            } else {
-                // Ensure PC exists and is ready for incoming offer
-                getOrCreatePeerConnection(remoteUid)
+            // Close stale peer connections for participants who left
+            val currentKeys = peerConnections.keys.toList()
+            currentKeys.forEach { uid ->
+                if (uid !in distinctRemotes) {
+                    closePeerConnectionInternal(uid)
+                }
+            }
+
+            // Establish connections with active remote peers
+            distinctRemotes.forEach { remoteUid ->
+                val shouldOffer = if (isGroupCall) {
+                    localUid < remoteUid
+                } else {
+                    isCallerForOneToOne
+                }
+                val pc = getOrCreatePeerConnectionInternal(remoteUid) ?: return@forEach
+                if (shouldOffer && offeredPeers.add(remoteUid)) {
+                    createAndSendOffer(remoteUid, pc, iceRestart = false)
+                }
             }
         }
     }
 
     /**
-     * Processes incoming Firestore signaling messages (OFFER, ANSWER, ICE) targeted at this device.
+     * Processes incoming Firestore signaling messages (OFFER, ANSWER, ICE) targeted at this device
+     * sequentially on the dedicated signaling thread.
      */
     fun handleIncomingSignals(signals: List<CallSignalMessage>) {
-        if (released.get()) return
-        signals.forEach { signal ->
-            if (signal.senderUid.isBlank() || signal.senderUid == localUid) return@forEach
-            if (signal.targetUid.isNotBlank() && signal.targetUid != localUid) return@forEach
-            val key = signal.id.ifBlank { "${signal.senderUid}_${signal.signalType}_${signal.createdAtMillis}_${signal.candidate.hashCode()}" }
-            if (!processedSignalIds.add(key)) return@forEach
-
-            scope.launch {
-                processSignal(signal)
+        if (released.get() || signals.isEmpty()) return
+        val ordered = signals.sortedWith(
+            compareBy<CallSignalMessage> { it.createdAtMillis }
+                .thenBy { signalOrderPriority(it.signalType) }
+        )
+        scope.launch {
+            if (released.get()) return@launch
+            ordered.forEach { signal ->
+                if (signal.senderUid.isBlank() || signal.senderUid == localUid) return@forEach
+                if (signal.targetUid.isNotBlank() && signal.targetUid != localUid) return@forEach
+                val key = signal.id.ifBlank {
+                    "${signal.senderUid}_${signal.signalType}_${signal.createdAtMillis}_${signal.candidate.hashCode()}"
+                }
+                if (!processedSignalIds.add(key)) return@forEach
+                processSignalInternal(signal)
             }
         }
     }
 
-    private fun processSignal(signal: CallSignalMessage) {
+    private fun signalOrderPriority(type: String): Int = when (type.uppercase()) {
+        "OFFER" -> 0
+        "ANSWER" -> 1
+        else -> 2
+    }
+
+    private fun processSignalInternal(signal: CallSignalMessage) {
         if (released.get()) return
         val remoteUid = signal.senderUid
-        val pc = getOrCreatePeerConnection(remoteUid) ?: return
+        val pc = getOrCreatePeerConnectionInternal(remoteUid) ?: return
 
         when (signal.signalType.uppercase()) {
             "OFFER" -> {
                 if (signal.sdp.isBlank()) return
                 val offerDesc = SessionDescription(SessionDescription.Type.OFFER, signal.sdp)
-                pc.setRemoteDescription(object : SimpleSdpObserver("setRemoteOffer") {
-                    override fun onSetSuccess() {
-                        remoteDescriptionApplied[remoteUid] = true
-                        drainPendingIce(remoteUid, pc)
-                        createAndSendAnswer(remoteUid, pc)
+                val sigState = pc.signalingState()
+                val isOfferCollision = makingOfferPeers.contains(remoteUid) ||
+                    sigState != PeerConnection.SignalingState.STABLE
+
+                if (isOfferCollision) {
+                    val isPolite = localUid > remoteUid
+                    if (!isPolite) {
+                        Log.d(TAG, "Ignoring colliding OFFER from $remoteUid (impolite peer)")
+                        return
                     }
-                }, offerDesc)
+                    Log.d(TAG, "Rolling back local offer for colliding OFFER from $remoteUid (polite peer)")
+                    pc.setLocalDescription(object : SimpleSdpObserver("rollbackLocalOffer") {
+                        override fun onSetSuccess() {
+                            scope.launch {
+                                if (!released.get()) {
+                                    applyRemoteOfferAndAnswer(remoteUid, pc, offerDesc)
+                                }
+                            }
+                        }
+
+                        override fun onSetFailure(error: String?) {
+                            super.onSetFailure(error)
+                            scope.launch {
+                                if (!released.get()) {
+                                    applyRemoteOfferAndAnswer(remoteUid, pc, offerDesc)
+                                }
+                            }
+                        }
+                    }, SessionDescription(SessionDescription.Type.ROLLBACK, ""))
+                } else {
+                    applyRemoteOfferAndAnswer(remoteUid, pc, offerDesc)
+                }
             }
 
             "ANSWER" -> {
                 if (signal.sdp.isBlank()) return
+                if (pc.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                    Log.d(TAG, "Skipping ANSWER from $remoteUid in state ${pc.signalingState()}")
+                    return
+                }
                 val answerDesc = SessionDescription(SessionDescription.Type.ANSWER, signal.sdp)
                 pc.setRemoteDescription(object : SimpleSdpObserver("setRemoteAnswer") {
                     override fun onSetSuccess() {
-                        remoteDescriptionApplied[remoteUid] = true
-                        drainPendingIce(remoteUid, pc)
+                        scope.launch {
+                            if (released.get()) return@launch
+                            remoteDescriptionApplied[remoteUid] = true
+                            makingOfferPeers.remove(remoteUid)
+                            ensureAllTransceiversActive(pc)
+                            drainPendingIceInternal(remoteUid, pc)
+                        }
                     }
                 }, answerDesc)
             }
@@ -372,13 +509,33 @@ class WebRtcCallEngine(
         }
     }
 
-    @Synchronized
-    private fun getOrCreatePeerConnection(remoteUid: String): PeerConnection? {
+    private fun applyRemoteOfferAndAnswer(
+        remoteUid: String,
+        pc: PeerConnection,
+        offerDesc: SessionDescription
+    ) {
+        pc.setRemoteDescription(object : SimpleSdpObserver("setRemoteOffer") {
+            override fun onSetSuccess() {
+                scope.launch {
+                    if (released.get()) return@launch
+                    remoteDescriptionApplied[remoteUid] = true
+                    makingOfferPeers.remove(remoteUid)
+                    // Ensure local audio & video tracks are attached to the negotiated transceivers BEFORE createAnswer!
+                    attachLocalTracksToPeerConnection(pc)
+                    ensureAllTransceiversActive(pc)
+                    drainPendingIceInternal(remoteUid, pc)
+                    createAndSendAnswer(remoteUid, pc)
+                }
+            }
+        }, offerDesc)
+    }
+
+    private fun getOrCreatePeerConnectionInternal(remoteUid: String): PeerConnection? {
         if (released.get()) return null
         peerConnections[remoteUid]?.let { return it }
 
         if (peerConnectionFactory == null) {
-            startLocalMedia()
+            startLocalMediaInternal()
         }
         val factory = peerConnectionFactory ?: return null
 
@@ -389,6 +546,7 @@ class WebRtcCallEngine(
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+            iceCandidatePoolSize = 8
         }
 
         val pc = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -412,28 +570,64 @@ class WebRtcCallEngine(
                 when (newState) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
+                        iceRestartAttemptedPeers.remove(remoteUid)
+                        // Re-assert audio playback & mic enablement once media path is live
+                        runCatching {
+                            audioDeviceModule?.setSpeakerMute(false)
+                            audioDeviceModule?.setMicrophoneMute(_state.value.isMicMuted)
+                            localAudioTrack?.setEnabled(!_state.value.isMicMuted)
+                            remoteAudioTracks[remoteUid]?.apply {
+                                setEnabled(true)
+                                setVolume(1.0)
+                            }
+                        }
                         _state.update { s ->
                             s.copy(
                                 connectedPeerUids = s.connectedPeerUids + remoteUid,
-                                iceStatusLabel = "ऑडियो/वीडियो लाइव कनेक्टेड ✓"
+                                iceStatusLabel = "दो-तरफ़ा ऑडियो लाइव कनेक्टेड ✓"
                             )
                         }
+                        onPeerConnected()
                     }
 
                     PeerConnection.IceConnectionState.CHECKING -> {
                         _state.update { s ->
-                            if (s.connectedPeerUids.isEmpty()) s.copy(iceStatusLabel = "दो-तरफ़ा मीडिया कनेक्ट हो रहा है...") else s
+                            if (s.connectedPeerUids.isEmpty()) {
+                                s.copy(iceStatusLabel = "दो-तरफ़ा मीडिया कनेक्ट हो रहा है...")
+                            } else s
+                        }
+                    }
+
+                    PeerConnection.IceConnectionState.FAILED -> {
+                        _state.update { s ->
+                            val remaining = s.connectedPeerUids - remoteUid
+                            s.copy(
+                                connectedPeerUids = remaining,
+                                iceStatusLabel = if (remaining.isEmpty()) "नेटवर्क पुनः जुड़ रहा है..." else "दो-तरफ़ा ऑडियो लाइव कनेक्टेड ✓"
+                            )
+                        }
+                        // Attempt automatic ICE restart once on transient mobile network failure
+                        scope.launch {
+                            if (!released.get() && iceRestartAttemptedPeers.add(remoteUid)) {
+                                val currentPc = peerConnections[remoteUid] ?: return@launch
+                                if (currentPc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                                    Log.i(TAG, "ICE failed for $remoteUid — triggering ICE restart")
+                                    runCatching { currentPc.restartIce() }
+                                    if (offeredPeers.contains(remoteUid) || localUid < remoteUid) {
+                                        createAndSendOffer(remoteUid, currentPc, iceRestart = true)
+                                    }
+                                }
+                            }
                         }
                     }
 
                     PeerConnection.IceConnectionState.DISCONNECTED,
-                    PeerConnection.IceConnectionState.FAILED,
                     PeerConnection.IceConnectionState.CLOSED -> {
                         _state.update { s ->
                             val remaining = s.connectedPeerUids - remoteUid
                             s.copy(
                                 connectedPeerUids = remaining,
-                                iceStatusLabel = if (remaining.isEmpty()) "नेटवर्क पुनः जुड़ रहा है..." else "ऑडियो/वीडियो लाइव कनेक्टेड ✓"
+                                iceStatusLabel = if (remaining.isEmpty()) "नेटवर्क पुनः जुड़ रहा है..." else "दो-तरफ़ा ऑडियो लाइव कनेक्टेड ✓"
                             )
                         }
                     }
@@ -453,15 +647,22 @@ class WebRtcCallEngine(
             }
 
             override fun onAddStream(stream: MediaStream?) {
-                stream?.audioTracks?.forEach { it.setEnabled(true) }
+                stream?.audioTracks?.forEach { aTrack ->
+                    attachRemoteTrack(remoteUid, aTrack)
+                }
                 stream?.videoTracks?.firstOrNull()?.let { vTrack ->
-                    vTrack.setEnabled(true)
-                    _state.update { s -> s.copy(remoteVideoTracks = s.remoteVideoTracks + (remoteUid to vTrack)) }
+                    attachRemoteTrack(remoteUid, vTrack)
                 }
             }
 
             override fun onRemoveStream(stream: MediaStream?) {
-                _state.update { s -> s.copy(remoteVideoTracks = s.remoteVideoTracks - remoteUid) }
+                remoteAudioTracks.remove(remoteUid)
+                _state.update { s ->
+                    s.copy(
+                        remoteVideoTracks = s.remoteVideoTracks - remoteUid,
+                        remoteAudioPeerUids = s.remoteAudioPeerUids - remoteUid
+                    )
+                }
             }
 
             override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
@@ -472,9 +673,23 @@ class WebRtcCallEngine(
             override fun onRenegotiationNeeded() = Unit
         }) ?: return null
 
-        // Add explicit UNIFIED_PLAN transceivers for two-way audio and video
-        val hasAudioTransceiver = pc.transceivers.any { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
-        if (!hasAudioTransceiver) {
+        // Attach local tracks cleanly (or create a single RECV/SEND_RECV transceiver if track not yet created)
+        attachLocalTracksToPeerConnection(pc)
+        ensureBaseTransceiversPresent(pc)
+
+        peerConnections[remoteUid] = pc
+        return pc
+    }
+
+    /**
+     * Ensures at least one audio (and for video calls, one video) transceiver exists even if
+     * local microphone/camera permission is still pending, WITHOUT duplicating transceivers.
+     */
+    private fun ensureBaseTransceiversPresent(pc: PeerConnection) {
+        val hasAudio = runCatching {
+            pc.transceivers.any { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+        }.getOrDefault(false)
+        if (!hasAudio) {
             runCatching {
                 pc.addTransceiver(
                     MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
@@ -483,8 +698,10 @@ class WebRtcCallEngine(
             }
         }
         if (callType == CallType.VIDEO) {
-            val hasVideoTransceiver = pc.transceivers.any { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
-            if (!hasVideoTransceiver) {
+            val hasVideo = runCatching {
+                pc.transceivers.any { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+            }.getOrDefault(false)
+            if (!hasVideo) {
                 runCatching {
                     pc.addTransceiver(
                         MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
@@ -493,45 +710,120 @@ class WebRtcCallEngine(
                 }
             }
         }
-
-        attachLocalTracksToPeerConnection(pc)
-        peerConnections[remoteUid] = pc
-        return pc
     }
 
-    private fun attachLocalTracksToPeerConnection(pc: PeerConnection) {
+    private fun ensureAllTransceiversActive(pc: PeerConnection) {
+        runCatching {
+            pc.transceivers.forEach { transceiver ->
+                if (transceiver.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO) {
+                    if (localAudioTrack != null) {
+                        transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    } else if (transceiver.direction == RtpTransceiver.RtpTransceiverDirection.INACTIVE) {
+                        transceiver.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                    }
+                } else if (callType == CallType.VIDEO && transceiver.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
+                    if (localVideoTrack != null) {
+                        transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Attaches local audio & video tracks to existing UNIFIED_PLAN transceivers (avoiding duplicate
+     * empty m-lines!). Returns `true` if a track was added/upgraded on an already-negotiated PC
+     * that requires SDP renegotiation.
+     */
+    private fun attachLocalTracksToPeerConnection(pc: PeerConnection): Boolean {
         val streamIds = listOf("ARDAMS_$localUid")
+        var needsRenegotiation = false
+
         localAudioTrack?.let { audio ->
-            val existingSender = pc.senders.firstOrNull { it.track()?.kind() == "audio" }
-            if (existingSender != null) {
-                runCatching { existingSender.setTrack(audio, true) }
+            audio.setEnabled(!_state.value.isMicMuted)
+            val audioTransceiver = runCatching {
+                pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+            }.getOrNull()
+
+            if (audioTransceiver != null) {
+                val currentTrack = audioTransceiver.sender.track()
+                if (currentTrack == null || currentTrack.id() != audio.id()) {
+                    runCatching {
+                        audioTransceiver.sender.setTrack(audio, false)
+                        audioTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    }
+                    val curDir = runCatching { audioTransceiver.currentDirection }.getOrNull()
+                    if (curDir != null && curDir != RtpTransceiver.RtpTransceiverDirection.SEND_RECV && curDir != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) {
+                        needsRenegotiation = true
+                    }
+                } else {
+                    runCatching {
+                        if (audioTransceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV) {
+                            audioTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                            needsRenegotiation = true
+                        }
+                    }
+                }
             } else {
-                val existingTrackIds = runCatching { pc.senders.mapNotNull { it.track()?.id() }.toSet() }.getOrDefault(emptySet())
+                val existingTrackIds = runCatching {
+                    pc.senders.mapNotNull { it.track()?.id() }.toSet()
+                }.getOrDefault(emptySet())
                 if (audio.id() !in existingTrackIds) {
                     runCatching { pc.addTrack(audio, streamIds) }
+                    if (pc.remoteDescription != null) {
+                        needsRenegotiation = true
+                    }
                 }
             }
         }
+
         localVideoTrack?.let { video ->
-            val existingSender = pc.senders.firstOrNull { it.track()?.kind() == "video" }
-            if (existingSender != null) {
-                runCatching { existingSender.setTrack(video, true) }
+            video.setEnabled(_state.value.isVideoEnabled)
+            val videoTransceiver = runCatching {
+                pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+            }.getOrNull()
+
+            if (videoTransceiver != null) {
+                val currentTrack = videoTransceiver.sender.track()
+                if (currentTrack == null || currentTrack.id() != video.id()) {
+                    runCatching {
+                        videoTransceiver.sender.setTrack(video, false)
+                        videoTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    }
+                    val curDir = runCatching { videoTransceiver.currentDirection }.getOrNull()
+                    if (curDir != null && curDir != RtpTransceiver.RtpTransceiverDirection.SEND_RECV && curDir != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) {
+                        needsRenegotiation = true
+                    }
+                }
             } else {
-                val existingTrackIds = runCatching { pc.senders.mapNotNull { it.track()?.id() }.toSet() }.getOrDefault(emptySet())
+                val existingTrackIds = runCatching {
+                    pc.senders.mapNotNull { it.track()?.id() }.toSet()
+                }.getOrDefault(emptySet())
                 if (video.id() !in existingTrackIds) {
                     runCatching { pc.addTrack(video, streamIds) }
+                    if (pc.remoteDescription != null) {
+                        needsRenegotiation = true
+                    }
                 }
             }
         }
+
+        return needsRenegotiation
     }
 
     private fun attachRemoteTrack(remoteUid: String, track: MediaStreamTrack) {
         when (track) {
             is AudioTrack -> {
+                remoteAudioTracks[remoteUid] = track
                 runCatching {
                     track.setEnabled(true)
                     track.setVolume(1.0)
+                    audioDeviceModule?.setSpeakerMute(false)
                 }
+                _state.update { s ->
+                    s.copy(remoteAudioPeerUids = s.remoteAudioPeerUids + remoteUid)
+                }
+                Log.i(TAG, "Remote AudioTrack attached & playing from $remoteUid")
             }
 
             is VideoTrack -> {
@@ -543,7 +835,13 @@ class WebRtcCallEngine(
         }
     }
 
-    private fun createAndSendOffer(remoteUid: String, pc: PeerConnection) {
+    private fun createAndSendOffer(remoteUid: String, pc: PeerConnection, iceRestart: Boolean) {
+        if (released.get()) return
+        attachLocalTracksToPeerConnection(pc)
+        ensureBaseTransceiversPresent(pc)
+        ensureAllTransceiversActive(pc)
+        makingOfferPeers.add(remoteUid)
+
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(
@@ -552,12 +850,20 @@ class WebRtcCallEngine(
                     if (callType == CallType.VIDEO) "true" else "false"
                 )
             )
+            if (iceRestart) {
+                mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            }
         }
         pc.createOffer(object : SimpleSdpObserver("createOffer") {
-            override fun onCreateSuccess(desc: SessionDescription?) {
-                if (desc == null || released.get()) return
+            override fun onCreateSuccess(sessionDescription: SessionDescription?) {
+                val desc = sessionDescription ?: run {
+                    makingOfferPeers.remove(remoteUid)
+                    return
+                }
+                if (released.get()) return
                 pc.setLocalDescription(object : SimpleSdpObserver("setLocalOffer") {
                     override fun onSetSuccess() {
+                        makingOfferPeers.remove(remoteUid)
                         onSendSignal(
                             CallSignalMessage(
                                 senderUid = localUid,
@@ -568,12 +874,23 @@ class WebRtcCallEngine(
                             )
                         )
                     }
+
+                    override fun onSetFailure(error: String?) {
+                        makingOfferPeers.remove(remoteUid)
+                        super.onSetFailure(error)
+                    }
                 }, desc)
+            }
+
+            override fun onCreateFailure(error: String?) {
+                makingOfferPeers.remove(remoteUid)
+                super.onCreateFailure(error)
             }
         }, constraints)
     }
 
     private fun createAndSendAnswer(remoteUid: String, pc: PeerConnection) {
+        if (released.get()) return
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(
@@ -584,8 +901,9 @@ class WebRtcCallEngine(
             )
         }
         pc.createAnswer(object : SimpleSdpObserver("createAnswer") {
-            override fun onCreateSuccess(desc: SessionDescription?) {
-                if (desc == null || released.get()) return
+            override fun onCreateSuccess(sessionDescription: SessionDescription?) {
+                val desc = sessionDescription ?: return
+                if (released.get()) return
                 pc.setLocalDescription(object : SimpleSdpObserver("setLocalAnswer") {
                     override fun onSetSuccess() {
                         onSendSignal(
@@ -603,72 +921,83 @@ class WebRtcCallEngine(
         }, constraints)
     }
 
-    private fun drainPendingIce(remoteUid: String, pc: PeerConnection) {
+    private fun drainPendingIceInternal(remoteUid: String, pc: PeerConnection) {
         val queued = pendingIceCandidates.remove(remoteUid) ?: return
         queued.forEach { ice ->
             runCatching { pc.addIceCandidate(ice) }
         }
     }
 
-    private fun closePeerConnection(remoteUid: String) {
+    private fun closePeerConnectionInternal(remoteUid: String) {
         peerConnections.remove(remoteUid)?.let { pc ->
             runCatching { pc.close() }
             runCatching { pc.dispose() }
         }
+        remoteAudioTracks.remove(remoteUid)
         remoteDescriptionApplied.remove(remoteUid)
         pendingIceCandidates.remove(remoteUid)
         offeredPeers.remove(remoteUid)
+        makingOfferPeers.remove(remoteUid)
+        iceRestartAttemptedPeers.remove(remoteUid)
         _state.update { s ->
             s.copy(
                 remoteVideoTracks = s.remoteVideoTracks - remoteUid,
+                remoteAudioPeerUids = s.remoteAudioPeerUids - remoteUid,
                 connectedPeerUids = s.connectedPeerUids - remoteUid
             )
         }
     }
 
-    @Synchronized
     fun release() {
         if (!released.compareAndSet(false, true)) return
         scope.cancel()
-        peerConnections.keys.toList().forEach { uid ->
-            peerConnections.remove(uid)?.let { pc ->
-                runCatching { pc.close() }
-                runCatching { pc.dispose() }
+        runCatching {
+            signalExecutor.execute {
+                peerConnections.keys.toList().forEach { uid ->
+                    peerConnections.remove(uid)?.let { pc ->
+                        runCatching { pc.close() }
+                        runCatching { pc.dispose() }
+                    }
+                }
+                remoteAudioTracks.clear()
+                pendingIceCandidates.clear()
+                remoteDescriptionApplied.clear()
+                offeredPeers.clear()
+                makingOfferPeers.clear()
+                iceRestartAttemptedPeers.clear()
+
+                runCatching { videoCapturer?.stopCapture() }
+                runCatching { videoCapturer?.dispose() }
+                videoCapturer = null
+
+                runCatching { localVideoTrack?.setEnabled(false) }
+                runCatching { localVideoTrack?.dispose() }
+                localVideoTrack = null
+
+                runCatching { localVideoSource?.dispose() }
+                localVideoSource = null
+
+                runCatching { surfaceTextureHelper?.dispose() }
+                surfaceTextureHelper = null
+
+                runCatching { localAudioTrack?.setEnabled(false) }
+                runCatching { localAudioTrack?.dispose() }
+                localAudioTrack = null
+
+                runCatching { localAudioSource?.dispose() }
+                localAudioSource = null
+
+                runCatching { peerConnectionFactory?.dispose() }
+                peerConnectionFactory = null
+
+                runCatching { audioDeviceModule?.release() }
+                audioDeviceModule = null
+
+                runCatching { eglBase.release() }
+                runCatching { signalDispatcher.close() }
+                runCatching { signalExecutor.shutdown() }
             }
         }
-        pendingIceCandidates.clear()
-        remoteDescriptionApplied.clear()
-        offeredPeers.clear()
-
-        runCatching { videoCapturer?.stopCapture() }
-        runCatching { videoCapturer?.dispose() }
-        videoCapturer = null
-
-        runCatching { localVideoTrack?.setEnabled(false) }
-        runCatching { localVideoTrack?.dispose() }
-        localVideoTrack = null
-
-        runCatching { localVideoSource?.dispose() }
-        localVideoSource = null
-
-        runCatching { surfaceTextureHelper?.dispose() }
-        surfaceTextureHelper = null
-
-        runCatching { localAudioTrack?.setEnabled(false) }
-        runCatching { localAudioTrack?.dispose() }
-        localAudioTrack = null
-
-        runCatching { localAudioSource?.dispose() }
-        localAudioSource = null
-
-        runCatching { peerConnectionFactory?.dispose() }
-        peerConnectionFactory = null
-
-        runCatching { audioDeviceModule?.release() }
-        audioDeviceModule = null
-
-        runCatching { eglBase.release() }
-
         _state.value = WebRtcCallState()
     }
 

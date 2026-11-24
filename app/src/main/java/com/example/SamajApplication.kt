@@ -17,7 +17,17 @@ class SamajApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureFirebaseInitialized(this)
+        try {
+            ensureFirebaseInitialized(this)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Safe Application Firebase init warning: ${t.message}")
+        }
+        runCatching {
+            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                .setCrashlyticsCollectionEnabled(true)
+        }.onFailure { t ->
+            Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
+        }
     }
 
     companion object {
