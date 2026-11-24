@@ -1934,19 +1934,70 @@ private fun _AdminAppOpenPopupBannerManagerCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Image URL Field
-            OutlinedTextField(
-                value = imageUrlInput,
-                onValueChange = { imageUrlInput = it },
-                label = { Text("पॉपअप बैनर छवि URL (Announcement Image URL)", fontSize = 11.sp) },
-                placeholder = { Text("https://example.com/banner.jpg") },
-                leadingIcon = {
-                    Icon(imageVector = Icons.Default.Image, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(18.dp))
-                },
-                modifier = Modifier.fillMaxWidth().testTag("admin_popup_image_url_field"),
-                shape = RoundedCornerShape(10.dp),
-                singleLine = true
-            )
+            // Image URL Field (Never dump Base64 / data:image or local content:// URI as raw text)
+            val isUploadedBinaryOrLocalImage = com.example.ui.components.MediaTextSanitizer.isDataUri(imageUrlInput) ||
+                com.example.ui.components.MediaTextSanitizer.containsRawBase64OrDataUri(imageUrlInput) ||
+                imageUrlInput.startsWith("content://", ignoreCase = true) ||
+                imageUrlInput.startsWith("file://", ignoreCase = true)
+
+            if (isUploadedBinaryOrLocalImage) {
+                Surface(
+                    color = com.example.ui.theme.PrivacyGreenTint,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, com.example.ui.theme.PrivacyGreen.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = com.example.ui.theme.PrivacyGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "गैलरी से बैनर इमेज संलग्न है (ऊपर प्रीव्यू देखें)",
+                                color = com.example.ui.theme.PrivacyGreen,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = { imageUrlInput = "" },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("हटाएं", color = Color(0xFFC62828), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            } else {
+                OutlinedTextField(
+                    value = imageUrlInput,
+                    onValueChange = { incoming ->
+                        if (!com.example.ui.components.MediaTextSanitizer.containsRawBase64OrDataUri(incoming)) {
+                            imageUrlInput = incoming
+                        }
+                    },
+                    label = { Text("पॉपअप बैनर छवि URL (Optional https:// URL)", fontSize = 11.sp) },
+                    placeholder = { Text("https://example.com/banner.jpg") },
+                    leadingIcon = {
+                        Icon(imageVector = Icons.Default.Image, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(18.dp))
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("admin_popup_image_url_field"),
+                    shape = RoundedCornerShape(10.dp),
+                    singleLine = true
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 

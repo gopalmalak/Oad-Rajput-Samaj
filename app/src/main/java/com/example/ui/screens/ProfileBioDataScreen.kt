@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -88,6 +89,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.AreaType
 import com.example.model.BloodGroup
+import com.example.model.GenderChangeRequest
+import com.example.model.GenderChangeRequestStatus
 import com.example.model.LgdLocationRegistry
 import com.example.model.MemberGender
 import com.example.model.SamajMember
@@ -97,6 +100,7 @@ import com.example.ui.components.KeystoreFingerprintDialog
 import com.example.ui.components.PrivacyPolicyAndTermsDialog
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.RoyalSectionCard
+import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -156,6 +160,7 @@ fun ProfileBioDataScreen(
     onToggleDigitalIdOrientation: () -> Unit = {},
     onSetShowDigitalIdModal: (Boolean) -> Unit = {},
     onUpdateBloodDonorStatus: (BloodGroup, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSubmitGenderChangeRequest: (requestedGender: MemberGender, reason: String) -> Unit = { _, _ -> },
     onDeleteAccountAndData: () -> Unit = {}
 ) {
     // 0: मेरी पोस्ट्स व रील्स (Instagram 3-Column Grid ONLY), 1: डिजिटल बायो-डाटा कार्ड (Card ONLY), 2: प्रोफाइल एडिट (Village/District Form ONLY)
@@ -218,14 +223,26 @@ fun ProfileBioDataScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = uiState.currentUser.fullName,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.5.sp,
-                                color = RoyalMaroon,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = uiState.currentUser.fullName,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.5.sp,
+                                    color = RoyalMaroon,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (uiState.isCurrentUserVerifiedSuperAdmin) {
+                                    SuperAdminVerifiedBadge(
+                                        iconSize = 14.dp,
+                                        testTag = "profile_header_super_admin_badge"
+                                    )
+                                }
+                            }
                             Text(
                                 text = "${uiState.currentUser.district}, ${uiState.currentUser.state}",
                                 fontSize = 11.5.sp,
@@ -327,6 +344,7 @@ fun ProfileBioDataScreen(
                 // MODE 2: PROFILE & VILLAGE/DISTRICT LOCATION EDITOR FORM ONLY
                 _ProfileSetupEditorForm(
                     currentUser = uiState.currentUser,
+                    myGenderChangeRequests = uiState.myGenderChangeRequests,
                     statusMessage = uiState.statusBannerMessage,
                     onUpdateProfilePhoto = onUpdateProfilePhoto,
                     onCancel = {
@@ -334,6 +352,7 @@ fun ProfileBioDataScreen(
                         onSetEditingMode(false)
                     },
                     onSaveProfile = onSaveProfile,
+                    onSubmitGenderChangeRequest = onSubmitGenderChangeRequest,
                     onOpenPrivacyPolicy = { showPrivacyPolicyModal = true },
                     onDeleteAccountAndData = onDeleteAccountAndData
                 )
@@ -342,11 +361,14 @@ fun ProfileBioDataScreen(
                 // MODE 1: DIGITAL BIO-DATA CARD ONLY
                 _DigitalBioDataView(
                     user = uiState.currentUser,
+                    myGenderChangeRequests = uiState.myGenderChangeRequests,
+                    isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
                     bloodGroup = uiState.currentUserBloodGroup,
                     isActiveBloodDonor = uiState.isCurrentUserActiveDonor,
                     allowBloodCall = uiState.currentUserAllowBloodCall,
                     statusMessage = uiState.statusBannerMessage,
                     onUpdateBloodDonorStatus = onUpdateBloodDonorStatus,
+                    onSubmitGenderChangeRequest = onSubmitGenderChangeRequest,
                     onEditProfile = {
                         onSelectProfileTab(2)
                         onSetEditingMode(true)
@@ -375,12 +397,31 @@ fun ProfileBioDataScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                Text(
-                                    text = "${uiState.currentUser.fullName} • ${uiState.currentUser.designation}",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp,
-                                    color = RoyalMaroon
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (uiState.currentUser.designation.isNotBlank()) {
+                                            "${uiState.currentUser.fullName} • ${uiState.currentUser.designation}"
+                                        } else {
+                                            uiState.currentUser.fullName
+                                        },
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp,
+                                        color = RoyalMaroon,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (uiState.isCurrentUserVerifiedSuperAdmin) {
+                                        SuperAdminVerifiedBadge(
+                                            iconSize = 13.dp,
+                                            testTag = "profile_bio_super_admin_badge"
+                                        )
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "🚩 ओड राजपूत समाज | कुलदेवी सती शिरोमणि माता जसमा ओडन",
@@ -496,6 +537,7 @@ fun ProfileBioDataScreen(
                                 currentUser = uiState.currentUser,
                                 activeUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
                                 isAdmin = uiState.isAdminLoggedIn,
+                                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
                                 userPosts = uiState.currentUserPosts,
                                 userReels = uiState.currentUserReels,
                                 savedPosts = uiState.savedPosts,
@@ -562,6 +604,7 @@ private fun _ProfileStatMetric(
 @Composable
 private fun _ProfileSetupEditorForm(
     currentUser: SamajMember,
+    myGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
     statusMessage: String?,
     onUpdateProfilePhoto: (styleId: Int, label: String) -> Unit,
     onCancel: () -> Unit,
@@ -585,6 +628,7 @@ private fun _ProfileSetupEditorForm(
         phoneNumber: String,
         gender: MemberGender
     ) -> Unit,
+    onSubmitGenderChangeRequest: (requestedGender: MemberGender, reason: String) -> Unit = { _, _ -> },
     onOpenPrivacyPolicy: () -> Unit = {},
     onDeleteAccountAndData: () -> Unit = {}
 ) {
@@ -621,10 +665,26 @@ private fun _ProfileSetupEditorForm(
         mutableStateOf(if (currentUser.age > 0) currentUser.age.toString() else "")
     }
     var ageError by remember { mutableStateOf<String?>(null) }
+    var phoneError by remember { mutableStateOf<String?>(null) }
     var selectedGender by remember(currentUser.gender) {
         mutableStateOf(currentUser.gender)
     }
     var genderError by remember { mutableStateOf<String?>(null) }
+    var showGenderChangeRequestDialog by remember { mutableStateOf(false) }
+    val isGenderLocked = currentUser.isGenderLocked
+    val pendingGenderRequest = myGenderChangeRequests.firstOrNull { it.status == GenderChangeRequestStatus.PENDING }
+    val latestGenderRequest = myGenderChangeRequests.firstOrNull()
+
+    if (showGenderChangeRequestDialog && isGenderLocked) {
+        _GenderChangeRequestDialog(
+            currentGender = currentUser.gender,
+            onDismiss = { showGenderChangeRequestDialog = false },
+            onSubmit = { requestedGender, reason ->
+                onSubmitGenderChangeRequest(requestedGender, reason)
+                showGenderChangeRequestDialog = false
+            }
+        )
+    }
 
     // Dynamic Rural / Urban Location State (LGD Cascading + Manual Typing Fallback)
     var areaType by remember { mutableStateOf(currentUser.areaType) }
@@ -802,10 +862,12 @@ private fun _ProfileSetupEditorForm(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "फोटो संलग्न है: $photoStatusLabel",
+                                    text = com.example.ui.components.MediaTextSanitizer.safeProfilePhotoStatusText(photoStatusLabel),
                                     color = PrivacyGreen,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -840,69 +902,238 @@ private fun _ProfileSetupEditorForm(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // EXPLICIT GENDER SELECTION (MALE / FEMALE) — REQUIRED FOR BIO-DATA PRIVACY FILTER
+                // EXPLICIT GENDER SELECTION (ONE-TIME LOCKED AFTER FIRST SAVE)
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "लिंग चुनें (Gender — Male / Female) *",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = RoyalMaroon,
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        listOf(MemberGender.MALE, MemberGender.FEMALE).forEach { genderOption ->
-                            val isSelected = selectedGender == genderOption
-                            val accentBg = if (genderOption == MemberGender.MALE) Color(0xFF1565C0) else Color(0xFFAD1457)
+                        Text(
+                            text = if (isGenderLocked) {
+                                "लिंग (Gender — Locked / बदला नहीं जा सकता)"
+                            } else {
+                                "लिंग चुनें (Gender — Male / Female) *"
+                            },
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RoyalMaroon
+                        )
+                        if (isGenderLocked) {
                             Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        selectedGender = genderOption
-                                        genderError = null
-                                    }
-                                    .testTag("profile_gender_${genderOption.name.lowercase()}"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) accentBg else SoftGoldCream.copy(alpha = 0.65f),
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.8.dp else 1.2.dp,
-                                    color = if (isSelected) DeepMaroon else HeritageGold
-                                )
+                                color = SoftGoldCream,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, HeritageGold)
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "जेंडर लॉक है",
+                                        tint = RoyalMaroon,
+                                        modifier = Modifier.size(13.dp)
+                                    )
                                     Text(
-                                        text = if (genderOption == MemberGender.MALE) "♂ पुरुष (Male)" else "♀ महिला (Female)",
-                                        color = if (isSelected) Color.White else RoyalMaroon,
+                                        text = "Locked",
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.sp
+                                        color = RoyalMaroon
                                     )
                                 }
                             }
                         }
                     }
-                    if (genderError != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = genderError ?: "",
-                            color = Color(0xFFC62828),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+
+                    if (isGenderLocked) {
+                        // STRICT READ-ONLY LOCKED DISPLAY — Direct gender editing is completely disabled
+                        val lockedAccent = if (currentUser.gender == MemberGender.MALE) Color(0xFF1565C0) else Color(0xFFAD1457)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_gender_locked_card"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = SoftGoldCream.copy(alpha = 0.72f),
+                            border = BorderStroke(1.4.dp, HeritageGold)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = lockedAccent
+                                        ) {
+                                            Text(
+                                                text = if (currentUser.gender == MemberGender.MALE) {
+                                                    "♂ पुरुष (Male)"
+                                                } else {
+                                                    "♀ महिला (Female)"
+                                                },
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "🔒 लॉक्ड (Read-Only)",
+                                            color = RoyalMaroon,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "एक बार जेंडर सहेजने के बाद सुरक्षा व बायो-डेटा प्राइवेसी के लिए इसे सीधे बदला नहीं जा सकता। केवल सुपर एडमिन स्वीकृति से ही जेंडर अपडेट हो सकता है।",
+                                    color = TextMutedBrown,
+                                    fontSize = 11.2.sp,
+                                    lineHeight = 16.sp
+                                )
+
+                                if (latestGenderRequest != null) {
+                                    val statusColor = when (latestGenderRequest.status) {
+                                        GenderChangeRequestStatus.PENDING -> DeepSaffron
+                                        GenderChangeRequestStatus.APPROVED -> PrivacyGreen
+                                        GenderChangeRequestStatus.REJECTED -> Color(0xFFC62828)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = statusColor.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                            Text(
+                                                text = when (latestGenderRequest.status) {
+                                                    GenderChangeRequestStatus.PENDING ->
+                                                        "⏳ अनुरोध लंबित: ${latestGenderRequest.currentGender.shortLabel} → ${latestGenderRequest.requestedGender.shortLabel} (सुपर एडमिन समीक्षाधीन)"
+                                                    GenderChangeRequestStatus.APPROVED ->
+                                                        "✅ पिछला जेंडर अनुरोध स्वीकृत (${latestGenderRequest.requestedGender.hindiLabel})"
+                                                    GenderChangeRequestStatus.REJECTED ->
+                                                        "❌ पिछला जेंडर अनुरोध अस्वीकृत"
+                                                },
+                                                color = statusColor,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.5.sp
+                                            )
+                                            if (latestGenderRequest.reviewNote.isNotBlank()) {
+                                                Text(
+                                                    text = "एडमिन टिप्पणी: ${latestGenderRequest.reviewNote}",
+                                                    color = TextDarkBrown,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = { showGenderChangeRequestDialog = true },
+                                    enabled = pendingGenderRequest == null,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(
+                                        1.2.dp,
+                                        if (pendingGenderRequest == null) RoyalMaroon else HeritageGold
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("open_gender_change_request_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "जेंडर बदलाव अनुरोध",
+                                        tint = if (pendingGenderRequest == null) RoyalMaroon else TextMutedBrown,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (pendingGenderRequest == null) {
+                                            "जेंडर बदलाव अनुरोध (Gender Change Request)"
+                                        } else {
+                                            "⏳ जेंडर बदलाव अनुरोध सुपर एडमिन के पास लंबित है"
+                                        },
+                                        color = if (pendingGenderRequest == null) RoyalMaroon else TextMutedBrown,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     } else {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "🔒 प्राइवेसी नियम: पुरुष सदस्यों को केवल पुरुष बायो-डेटा और महिला सदस्यों को केवल महिला बायो-डेटा दिखते हैं।",
-                            color = TextMutedBrown,
-                            fontSize = 11.sp
-                        )
+                        // FIRST-TIME SELECTION ONLY (Locks immediately upon Save)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            listOf(MemberGender.MALE, MemberGender.FEMALE).forEach { genderOption ->
+                                val isSelected = selectedGender == genderOption
+                                val accentBg = if (genderOption == MemberGender.MALE) Color(0xFF1565C0) else Color(0xFFAD1457)
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            selectedGender = genderOption
+                                            genderError = null
+                                        }
+                                        .testTag("profile_gender_${genderOption.name.lowercase()}"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) accentBg else SoftGoldCream.copy(alpha = 0.65f),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.8.dp else 1.2.dp,
+                                        color = if (isSelected) DeepMaroon else HeritageGold
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Text(
+                                            text = if (genderOption == MemberGender.MALE) "♂ पुरुष (Male)" else "♀ महिला (Female)",
+                                            color = if (isSelected) Color.White else RoyalMaroon,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (genderError != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = genderError ?: "",
+                                color = Color(0xFFC62828),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "⚠️ ध्यान दें: एक बार जेंडर सहेजने के बाद यह स्थायी रूप से लॉक हो जाएगा। पुरुष सदस्यों को केवल पुरुष और महिला सदस्यों को केवल महिला बायो-डेटा दिखते हैं।",
+                                color = TextMutedBrown,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
 
@@ -985,20 +1216,39 @@ private fun _ProfileSetupEditorForm(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Real Mobile Number Input Field (Saved to Firestore for Super Admin & Consented Directory)
+                // Real Mobile Number Input Field — MANDATORY (Saved to Firestore for Super Admin & Consented Directory)
                 OutlinedTextField(
                     value = phoneInput,
                     onValueChange = { raw ->
                         phoneInput = raw.filter { it.isDigit() || it == '+' }.take(13)
+                        phoneError = null
                     },
-                    label = { Text("मोबाइल नंबर (Mobile Number)") },
-                    placeholder = { Text("उदा. +919876543210 या 10 अंक") },
-                    supportingText = {
-                        Text(
-                            text = "यह आपका वास्तविक मोबाइल नंबर है जो सुरक्षित रूप से आपकी प्रोफाइल में सहेजा जाएगा।",
-                            fontSize = 11.sp,
-                            color = TextMutedBrown
+                    label = { Text("मोबाइल नंबर (Mobile Number) *") },
+                    placeholder = { Text("उदा. 9876543210 या +919876543210") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.PhoneAndroid,
+                            contentDescription = "मोबाइल नंबर",
+                            tint = if (phoneError != null) Color(0xFFC62828) else SaffronPrimary
                         )
+                    },
+                    isError = phoneError != null,
+                    supportingText = {
+                        if (phoneError != null) {
+                            Text(
+                                text = phoneError ?: "",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFC62828),
+                                modifier = Modifier.testTag("profile_phone_error")
+                            )
+                        } else {
+                            Text(
+                                text = "अनिवार्य: सही 10 अंकों का वास्तविक मोबाइल नंबर दर्ज करें।",
+                                fontSize = 11.sp,
+                                color = TextMutedBrown
+                            )
+                        }
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier
@@ -1008,7 +1258,8 @@ private fun _ProfileSetupEditorForm(
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = SaffronPrimary,
-                        unfocusedBorderColor = HeritageGold
+                        unfocusedBorderColor = HeritageGold,
+                        errorBorderColor = Color(0xFFC62828)
                     )
                 )
             }
@@ -1626,61 +1877,93 @@ private fun _ProfileSetupEditorForm(
         // 5. SAVE BIO-DATA & PREVIEW CARD BUTTON
         // =====================================================================
         item {
-            Button(
-                onClick = {
-                    val trimmedAge = ageText.trim()
-                    val resolvedAge = if (trimmedAge.isBlank()) {
-                        0
-                    } else {
-                        val parsed = trimmedAge.toIntOrNull()
-                        if (parsed == null || parsed !in 1..120) {
-                            ageError = "कृपया मान्य आयु (1 से 120 वर्ष) दर्ज करें"
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val formError = phoneError ?: genderError ?: ageError
+                if (formError != null) {
+                    Surface(
+                        color = Color(0xFFC62828).copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.2.dp, Color(0xFFC62828)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_form_validation_error_banner")
+                    ) {
+                        Text(
+                            text = "⚠️ $formError",
+                            color = Color(0xFFC62828),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val mobileErr = com.example.ui.components.MobileNumberValidator.validateErrorMessage(phoneInput)
+                        if (mobileErr != null) {
+                            phoneError = mobileErr
                             return@Button
                         }
-                        parsed
-                    }
-                    if (selectedGender == MemberGender.UNSPECIFIED) {
-                        genderError = "कृपया बायो-डेटा प्राइवेसी के लिए पुरुष (Male) या महिला (Female) चुनें"
-                        return@Button
-                    }
-                    ageError = null
-                    genderError = null
-                    onSaveProfile(
-                        fullName,
-                        gotra,
-                        resolvedAge,
-                        education,
-                        areaType,
-                        selectedState,
-                        selectedDistrict,
-                        selectedTehsilOrCity,
-                        selectedVillageOrWard,
-                        workType,
-                        designation,
-                        workLocation,
-                        allowDirectCall,
-                        allowWhatsApp,
-                        avatarStyleId,
-                        photoStatusLabel,
-                        phoneInput.trim(),
-                        selectedGender
+                        val trimmedAge = ageText.trim()
+                        val resolvedAge = if (trimmedAge.isBlank()) {
+                            0
+                        } else {
+                            val parsed = trimmedAge.toIntOrNull()
+                            if (parsed == null || parsed !in 1..120) {
+                                ageError = "कृपया मान्य आयु (1 से 120 वर्ष) दर्ज करें"
+                                return@Button
+                            }
+                            parsed
+                        }
+                        val finalGenderToSave = if (isGenderLocked) currentUser.gender else selectedGender
+                        if (finalGenderToSave == MemberGender.UNSPECIFIED) {
+                            genderError = "कृपया बायो-डेटा प्राइवेसी के लिए पुरुष (Male) या महिला (Female) चुनें"
+                            return@Button
+                        }
+                        phoneError = null
+                        ageError = null
+                        genderError = null
+                        onSaveProfile(
+                            fullName,
+                            gotra,
+                            resolvedAge,
+                            education,
+                            areaType,
+                            selectedState,
+                            selectedDistrict,
+                            selectedTehsilOrCity,
+                            selectedVillageOrWard,
+                            workType,
+                            designation,
+                            workLocation,
+                            allowDirectCall,
+                            allowWhatsApp,
+                            avatarStyleId,
+                            photoStatusLabel,
+                            phoneInput.trim(),
+                            finalGenderToSave
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("save_profile_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                    border = BorderStroke(1.5.dp, HeritageGold)
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "प्रोफाइल सहेजें और बायो-डाटा कार्ड देखें (Save)",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .testTag("save_profile_button"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
-                border = BorderStroke(1.5.dp, HeritageGold)
-            ) {
-                Icon(Icons.Default.Save, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "प्रोफाइल सहेजें और बायो-डाटा कार्ड देखें (Save)",
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                }
             }
         }
 
@@ -2204,11 +2487,14 @@ private fun _ActiveBloodDonorRegistrationCard(
 @Composable
 private fun _DigitalBioDataView(
     user: SamajMember,
+    myGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
+    isSuperAdmin: Boolean = false,
     bloodGroup: BloodGroup,
     isActiveBloodDonor: Boolean,
     allowBloodCall: Boolean,
     statusMessage: String?,
     onUpdateBloodDonorStatus: (BloodGroup, Boolean, Boolean) -> Unit,
+    onSubmitGenderChangeRequest: (requestedGender: MemberGender, reason: String) -> Unit = { _, _ -> },
     onEditProfile: () -> Unit,
     onOpenDigitalIdCard: () -> Unit,
     onOpenReferralSheet: () -> Unit,
@@ -2216,6 +2502,20 @@ private fun _DigitalBioDataView(
     onOpenPrivacyPolicy: () -> Unit = {},
     onDeleteAccountAndData: () -> Unit = {}
 ) {
+    var showBioGenderChangeDialog by remember { mutableStateOf(false) }
+    val hasPendingGenderReq = myGenderChangeRequests.any { it.status == GenderChangeRequestStatus.PENDING }
+
+    if (showBioGenderChangeDialog && user.isGenderLocked) {
+        _GenderChangeRequestDialog(
+            currentGender = user.gender,
+            onDismiss = { showBioGenderChangeDialog = false },
+            onSubmit = { requestedGender, reason ->
+                onSubmitGenderChangeRequest(requestedGender, reason)
+                showBioGenderChangeDialog = false
+            }
+        )
+    }
+
     BackHandler {
         onEditProfile()
     }
@@ -2304,11 +2604,7 @@ private fun _DigitalBioDataView(
                                 photoUrl = user.photoStatusLabel
                             )
 
-                            val hasRealPhoto = !user.photoStatusLabel.isNullOrBlank() && (
-                                user.photoStatusLabel.startsWith("http", ignoreCase = true) ||
-                                    user.photoStatusLabel.startsWith("content://", ignoreCase = true) ||
-                                    user.photoStatusLabel.startsWith("file://", ignoreCase = true)
-                                )
+                            val hasRealPhoto = com.example.ui.components.isRenderableMediaUrl(user.photoStatusLabel)
                             if (hasRealPhoto) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Surface(
@@ -2327,13 +2623,25 @@ private fun _DigitalBioDataView(
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = user.fullName.ifBlank { "समाज सदस्य" },
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = user.fullName.ifBlank { "समाज सदस्य" },
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
                                 )
-                            )
+                                if (isSuperAdmin) {
+                                    SuperAdminVerifiedBadge(
+                                        iconSize = 16.dp,
+                                        onDarkBackground = true,
+                                        testTag = "biodata_card_super_admin_badge"
+                                    )
+                                }
+                            }
                             val subtitleText = listOfNotNull(
                                 user.gender.takeIf { it != MemberGender.UNSPECIFIED }?.hindiLabel,
                                 user.gotraOrLineage.takeIf { it.isNotBlank() },
@@ -2354,7 +2662,45 @@ private fun _DigitalBioDataView(
                     Column(modifier = Modifier.padding(18.dp)) {
                         _BioSectionHeader("व्यक्तिगत एवं शैक्षणिक विवरण (Personal & Education)")
                         _BioDetailRow("पूरा नाम (Full Name)", user.fullName)
-                        _BioDetailRow("लिंग (Gender)", user.gender.hindiLabel)
+                        _BioDetailRow(
+                            "लिंग (Gender)",
+                            if (user.isGenderLocked) {
+                                "${user.gender.hindiLabel} (🔒 लॉक्ड)"
+                            } else {
+                                user.gender.hindiLabel
+                            }
+                        )
+                        if (user.isGenderLocked) {
+                            OutlinedButton(
+                                onClick = { showBioGenderChangeDialog = true },
+                                enabled = !hasPendingGenderReq,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, HeritageGold),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .height(48.dp)
+                                    .testTag("biodata_gender_change_request_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "जेंडर बदलाव अनुरोध",
+                                    tint = if (!hasPendingGenderReq) RoyalMaroon else TextMutedBrown,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (!hasPendingGenderReq) {
+                                        "जेंडर बदलाव अनुरोध भेजें (Gender Change Request)"
+                                    } else {
+                                        "⏳ जेंडर बदलाव अनुरोध लंबित है"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (!hasPendingGenderReq) RoyalMaroon else TextMutedBrown
+                                )
+                            }
+                        }
                         if (user.age > 0) {
                             _BioDetailRow("आयु (Age)", "${user.age} वर्ष")
                         }
@@ -2633,3 +2979,174 @@ private fun _BioDetailRow(label: String, value: String) {
         )
     }
 }
+
+@Composable
+private fun _GenderChangeRequestDialog(
+    currentGender: MemberGender,
+    onDismiss: () -> Unit,
+    onSubmit: (requestedGender: MemberGender, reason: String) -> Unit
+) {
+    val targetGender = if (currentGender == MemberGender.MALE) MemberGender.FEMALE else MemberGender.MALE
+    var reasonText by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.8.dp, HeritageGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("gender_change_request_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "जेंडर बदलाव अनुरोध",
+                            tint = RoyalMaroon,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "जेंडर बदलाव अनुरोध",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RoyalMaroon
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "बंद करें",
+                            tint = TextMutedBrown
+                        )
+                    }
+                }
+
+                Text(
+                    text = "सुरक्षा नियम के कारण जेंडर सीधे नहीं बदला जा सकता। आपका अनुरोध सीधे सुपर एडमिन पैनल में सत्यापन हेतु भेजा जाएगा।",
+                    fontSize = 12.sp,
+                    color = TextMutedBrown,
+                    lineHeight = 17.sp
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SoftGoldCream.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("वर्तमान जेंडर (Locked):", fontSize = 12.sp, color = TextMutedBrown)
+                            Text(
+                                text = currentGender.hindiLabel,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = RoyalMaroon
+                            )
+                        }
+                        HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("नया अनुरोधित जेंडर:", fontSize = 12.sp, color = TextMutedBrown)
+                            Text(
+                                text = targetGender.hindiLabel,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PrivacyGreen
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = reasonText,
+                    onValueChange = {
+                        reasonText = it.take(400)
+                        validationError = null
+                    },
+                    label = { Text("बदलाव का कारण (Reason) *") },
+                    placeholder = { Text("उदा. प्रोफाइल बनाते समय गलती से गलत जेंडर चुन लिया गया था") },
+                    minLines = 3,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronPrimary,
+                        unfocusedBorderColor = HeritageGold
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gender_change_reason_input")
+                )
+
+                if (validationError != null) {
+                    Text(
+                        text = validationError ?: "",
+                        color = Color(0xFFC62828),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, HeritageGold),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("cancel_gender_change_request_btn")
+                    ) {
+                        Text("रद्द करें", color = RoyalMaroon, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            if (reasonText.trim().length < 4) {
+                                validationError = "कृपया बदलाव का स्पष्ट कारण दर्ज करें (कम से कम 4 अक्षर)।"
+                                return@Button
+                            }
+                            onSubmit(targetGender, reasonText.trim())
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(48.dp)
+                            .testTag("submit_gender_change_request_btn")
+                    ) {
+                        Text(
+                            text = "अनुरोध भेजें",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

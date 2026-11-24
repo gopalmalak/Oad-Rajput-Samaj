@@ -23,6 +23,9 @@ import com.example.model.ChatMediaType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
+import com.example.model.canonicalizeStateName
+import com.example.model.canonicalizeDistrictName
+
 import com.example.model.CommunityBroadcastRecord
 import com.example.model.CommunityExpenseRecord
 import com.example.model.CondolenceNotice
@@ -38,6 +41,8 @@ import com.example.model.LegalAidAdvisorProfile
 import com.example.model.LegalAidCategory
 import com.example.model.ManglikStatus
 import com.example.model.MatrimonyGender
+import com.example.model.GenderChangeRequest
+import com.example.model.GenderChangeRequestStatus
 import com.example.model.MatrimonyProfile
 import com.example.model.MemberGender
 import com.example.model.SamajBusinessListing
@@ -80,7 +85,8 @@ sealed class AdminPrivilegeCheckResult {
     data class Authorized(
         val role: AdminRole,
         val stateHindi: String,
-        val districtHindi: String
+        val districtHindi: String,
+        val verifiedUid: String = ""
     ) : AdminPrivilegeCheckResult()
 
     data class Unauthorized(
@@ -147,6 +153,20 @@ class FirebaseSamajRepository(context: Context) {
         }
     }
 
+    private fun formatChatTimeLabel(ts: Timestamp?, fallbackMillis: Long = 0L): String {
+        val date = ts?.toDate() ?: if (fallbackMillis > 0L) Date(fallbackMillis) else return "अभी"
+        return try {
+            val nowCal = java.util.Calendar.getInstance()
+            val msgCal = java.util.Calendar.getInstance().apply { time = date }
+            val isSameDay = nowCal.get(java.util.Calendar.YEAR) == msgCal.get(java.util.Calendar.YEAR) &&
+                nowCal.get(java.util.Calendar.DAY_OF_YEAR) == msgCal.get(java.util.Calendar.DAY_OF_YEAR)
+            val pattern = if (isSameDay) "hh:mm a" else "dd MMM, hh:mm a"
+            SimpleDateFormat(pattern, Locale.getDefault()).format(date)
+        } catch (_: Exception) {
+            "अभी"
+        }
+    }
+
     private fun DocumentSnapshot.str(key: String, default: String = ""): String =
         (get(key) as? String) ?: default
 
@@ -170,6 +190,7 @@ class FirebaseSamajRepository(context: Context) {
             val m = entry as? Map<*, *> ?: return@mapNotNull null
             SocialComment(
                 id = (m["id"] as? String) ?: UUID.randomUUID().toString(),
+                authorId = (m["authorId"] as? String) ?: "",
                 authorName = (m["authorName"] as? String) ?: "सदस्य",
                 authorLocation = (m["authorLocation"] as? String) ?: "",
                 avatarStyleId = (m["avatarStyleId"] as? Number)?.toInt() ?: 0,
@@ -486,7 +507,8 @@ class FirebaseSamajRepository(context: Context) {
                 return AdminPrivilegeCheckResult.Authorized(
                     role = AdminRole.SUPER_ADMIN,
                     stateHindi = state,
-                    districtHindi = district
+                    districtHindi = district,
+                    verifiedUid = docUid
                 )
             }
 
@@ -662,11 +684,29 @@ class FirebaseSamajRepository(context: Context) {
                 .ifBlank { extractPhoneFromSnapshot(existingUser) }
         )
 
-        val resolvedGender = when (member.gender) {
+        val memberRef = db.collection("members").document(uid)
+        val existingMember = runCatching { memberRef.get().await() }.getOrNull()
+
+        // STRICT GENDER LOCK: Once Male or Female is saved in Firestore, normal profile edits
+        // can NEVER overwrite it — only Super Admin approval can update gender.
+        val existingUserGender = MemberGender.fromStoredValue(existingUser?.getString("gender"))
+        val existingMemberGender = MemberGender.fromStoredValue(existingMember?.getString("gender"))
+        val lockedExistingGender = when {
+            existingUserGender != MemberGender.UNSPECIFIED -> existingUserGender
+            existingMemberGender != MemberGender.UNSPECIFIED -> existingMemberGender
+            else -> MemberGender.UNSPECIFIED
+        }
+        val finalGenderEnum = if (lockedExistingGender != MemberGender.UNSPECIFIED) {
+            lockedExistingGender
+        } else {
+            member.gender
+        }
+        val resolvedGender = when (finalGenderEnum) {
             MemberGender.MALE -> "MALE"
             MemberGender.FEMALE -> "FEMALE"
-            MemberGender.UNSPECIFIED -> existingUser?.getString("gender")?.trim().orEmpty()
+            MemberGender.UNSPECIFIED -> ""
         }
+        val isGenderNowLocked = resolvedGender == "MALE" || resolvedGender == "FEMALE"
 
         val privateData = mutableMapOf<String, Any>(
             "uid" to uid,
@@ -674,6 +714,7 @@ class FirebaseSamajRepository(context: Context) {
             "gotraOrLineage" to member.gotraOrLineage,
             "age" to member.age,
             "gender" to resolvedGender,
+            "genderLocked" to isGenderNowLocked,
             "education" to member.education,
             "areaType" to member.areaType.name,
             "state" to member.state,
@@ -704,8 +745,6 @@ class FirebaseSamajRepository(context: Context) {
         userRef.set(privateData, SetOptions.merge()).await()
 
         // Also sync public directory card (no email, phone only if consented)
-        val memberRef = db.collection("members").document(uid)
-        val existingMember = runCatching { memberRef.get().await() }.getOrNull()
         val memberCreatedAt: Any = existingMember?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
         val publicData = mapOf(
             "ownerUid" to uid,
@@ -714,6 +753,7 @@ class FirebaseSamajRepository(context: Context) {
             "gotraOrLineage" to member.gotraOrLineage,
             "age" to member.age,
             "gender" to resolvedGender,
+            "genderLocked" to isGenderNowLocked,
             "education" to member.education,
             "areaType" to member.areaType.name,
             "state" to member.state,
@@ -846,8 +886,16 @@ class FirebaseSamajRepository(context: Context) {
         val latVal = (get("latitude") as? Number)?.toDouble()
         val lngVal = (get("longitude") as? Number)?.toDouble()
         val locUpdatedAt = longVal("locationUpdatedAtMillis", 0L)
+        val resolvedUid = str("uid").ifBlank { str("ownerUid").ifBlank { fallbackUid } }
+        val resolvedAdminRole = if (resolvedUid == AUTHORIZED_SUPER_ADMIN_UID) {
+            AdminRole.SUPER_ADMIN
+        } else {
+            AdminRole.NONE
+        }
+        val parsedGender = MemberGender.fromStoredValue(str("gender"))
+        val parsedGenderLocked = boolVal("genderLocked", parsedGender != MemberGender.UNSPECIFIED)
         return SamajMember(
-            uid = str("uid").ifBlank { str("ownerUid").ifBlank { fallbackUid } },
+            uid = resolvedUid,
             fullName = str("fullName", "सदस्य"),
             gotraOrLineage = str("gotraOrLineage"),
             age = intVal("age", 0),
@@ -868,7 +916,9 @@ class FirebaseSamajRepository(context: Context) {
             isVerifiedMember = boolVal("isVerifiedMember", false),
             avatarStyleId = intVal("avatarStyleId", 0),
             photoStatusLabel = str("photoUrl").takeIf { it.isNotBlank() },
-            gender = MemberGender.fromStoredValue(str("gender")),
+            adminRole = resolvedAdminRole,
+            gender = parsedGender,
+            genderLocked = parsedGenderLocked,
             latitude = latVal?.takeIf { it != 0.0 },
             longitude = lngVal?.takeIf { it != 0.0 },
             locationUpdatedAtMillis = locUpdatedAt
@@ -1020,6 +1070,7 @@ class FirebaseSamajRepository(context: Context) {
     suspend fun addPostComment(postId: String, comment: SocialComment): Result<Unit> = try {
         val commentMap = mapOf(
             "id" to comment.id,
+            "authorId" to comment.authorId,
             "authorName" to comment.authorName,
             "authorLocation" to comment.authorLocation,
             "avatarStyleId" to comment.avatarStyleId,
@@ -1185,6 +1236,7 @@ class FirebaseSamajRepository(context: Context) {
     suspend fun addReelComment(reelId: String, comment: SocialComment): Result<Unit> = try {
         val commentMap = mapOf(
             "id" to comment.id,
+            "authorId" to comment.authorId,
             "authorName" to comment.authorName,
             "authorLocation" to comment.authorLocation,
             "avatarStyleId" to comment.avatarStyleId,
@@ -2206,6 +2258,13 @@ class FirebaseSamajRepository(context: Context) {
     private fun DocumentSnapshot.toChatRoom(): ChatRoom {
         val isGrp = boolVal("isGroup", false)
         val participants = strList("participantUids")
+        val lastAtMillis = longVal("lastMessageAtMillis", 0L)
+        val updatedAtTs = getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val resolvedTimeLabel = if (lastAtMillis > 0L || updatedAtTs != null) {
+            formatChatTimeLabel(updatedAtTs, lastAtMillis)
+        } else {
+            ""
+        }
         return ChatRoom(
             chatId = str("chatId", id),
             type = if (isGrp) ChatRoomType.REGIONAL_GROUP else ChatRoomType.DIRECT_MESSAGE,
@@ -2220,7 +2279,13 @@ class FirebaseSamajRepository(context: Context) {
             stateName = str("stateName"),
             districtName = str("districtName"),
             createdByAdminName = str("createdByAdminName"),
-            participantUids = participants
+            participantUids = participants,
+            lastMessageId = str("lastMessageId"),
+            lastMessageText = str("lastMessageText"),
+            lastMessageSenderId = str("lastMessageSenderId"),
+            lastMessageSenderName = str("lastMessageSenderName"),
+            lastMessageAtMillis = lastAtMillis,
+            lastMessageTimeLabel = resolvedTimeLabel
         )
     }
 
@@ -2320,8 +2385,8 @@ class FirebaseSamajRepository(context: Context) {
         userDistrict: String,
         existingGroupRooms: List<ChatRoom>
     ): Result<Unit> {
-        val cleanState = userState.trim()
-        val cleanDistrict = userDistrict.trim()
+        val cleanState = canonicalizeStateName(userState)
+        val cleanDistrict = canonicalizeDistrictName(userDistrict)
         if (uid.isBlank() || (cleanState.isBlank() && cleanDistrict.isBlank())) {
             return Result.success(Unit)
         }
@@ -2333,12 +2398,16 @@ class FirebaseSamajRepository(context: Context) {
 
             for (room in existingGroupRooms) {
                 if (room.type != ChatRoomType.REGIONAL_GROUP) continue
+                val roomCanonicalState = canonicalizeStateName(room.stateName.ifBlank { room.title })
+                val roomCanonicalDist = canonicalizeDistrictName(room.districtName)
+
                 val isStateMatch = cleanState.isNotBlank() &&
                     room.groupScope.equals("STATE", ignoreCase = true) &&
-                    (regionsMatch(cleanState, room.stateName) || regionsMatch(cleanState, room.regionBadge) || regionsMatch(cleanState, room.title))
+                    (roomCanonicalState == cleanState || regionsMatch(cleanState, room.stateName) || regionsMatch(cleanState, room.title))
                 val isDistrictMatch = cleanDistrict.isNotBlank() &&
                     room.groupScope.equals("DISTRICT", ignoreCase = true) &&
-                    (regionsMatch(cleanDistrict, room.districtName) || regionsMatch(cleanDistrict, room.regionBadge) || regionsMatch(cleanDistrict, room.title))
+                    (roomCanonicalDist == cleanDistrict || regionsMatch(cleanDistrict, room.districtName) || regionsMatch(cleanDistrict, room.title))
+
 
                 if (isStateMatch) hasMatchingStateGroup = true
                 if (isDistrictMatch) hasMatchingDistrictGroup = true
@@ -2456,16 +2525,21 @@ class FirebaseSamajRepository(context: Context) {
                         mediaUrl.isNotBlank() -> ChatMediaType.IMAGE
                         else -> ChatMediaType.TEXT
                     }
+                    val senderId = doc.str("senderId")
+                    val seenByUids = doc.strList("seenByUids")
+                    val isReadStored = doc.boolVal("isRead", false)
+                    val resolvedIsRead = isReadStored || seenByUids.any { it.isNotBlank() && it != senderId }
                     ChatMessage(
                         id = doc.id,
-                        senderId = doc.str("senderId"),
-                        senderName = doc.str("senderName", "सदस्य"),
+                        senderId = senderId,
+                        senderName = doc.str("senderName", "समाज सदस्य").ifBlank { "समाज सदस्य" },
                         text = doc.str("text"),
-                        timeLabel = formatTimestamp(ts),
-                        isRead = true,
+                        timeLabel = formatChatTimeLabel(ts, millis),
+                        isRead = resolvedIsRead,
                         mediaUrl = mediaUrl,
                         mediaType = inferredMediaType,
-                        createdAtMillis = millis
+                        createdAtMillis = millis,
+                        seenByUids = seenByUids
                     )
                 }.sortedWith(compareBy<ChatMessage> { it.createdAtMillis }.thenBy { it.id })
             }
@@ -2514,8 +2588,10 @@ class FirebaseSamajRepository(context: Context) {
     ): Result<Unit> = try {
         val nowMillis = System.currentTimeMillis()
         val msgId = "msg_$nowMillis"
-        val cleanText = text.trim()
-        val cleanMediaUrl = mediaUrl.trim()
+        val embeddedImage = com.example.ui.components.MediaTextSanitizer.extractEmbeddedImageDataUri(text)
+        val cleanText = com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(text)
+        val cleanMediaUrl = mediaUrl.trim().ifBlank { embeddedImage.orEmpty() }
+        val cleanSenderName = senderName.trim().ifBlank { "समाज सदस्य" }
         val resolvedType = if (cleanMediaUrl.isNotBlank() && mediaType == ChatMediaType.TEXT) {
             ChatMediaType.IMAGE
         } else {
@@ -2523,18 +2599,31 @@ class FirebaseSamajRepository(context: Context) {
         }
         val payload = mapOf(
             "senderId" to senderUid,
-            "senderName" to senderName.ifBlank { "सदस्य" },
+            "senderName" to cleanSenderName,
             "text" to cleanText,
             "mediaUrl" to cleanMediaUrl,
             "mediaType" to resolvedType.name,
+            "seenByUids" to listOf(senderUid),
+            "isRead" to false,
             "createdAtMillis" to nowMillis,
             "createdAt" to FieldValue.serverTimestamp()
         )
         db.collection("chat_rooms").document(roomId).collection("messages").document(msgId).set(payload).await()
-        // Touch parent room's updatedAt so all participants receive immediate real-time room activity updates
+        val previewText = com.example.ui.components.MediaTextSanitizer.safeChatPreviewBody(
+            rawText = cleanText,
+            mediaType = resolvedType
+        )
+        // Update parent room metadata so all participants receive real-time preview & push notifications
         runCatching {
             db.collection("chat_rooms").document(roomId).update(
-                mapOf("updatedAt" to FieldValue.serverTimestamp())
+                mapOf(
+                    "lastMessageId" to msgId,
+                    "lastMessageText" to previewText.take(240),
+                    "lastMessageSenderId" to senderUid,
+                    "lastMessageSenderName" to cleanSenderName,
+                    "lastMessageAtMillis" to nowMillis,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             ).await()
         }
         Result.success(Unit)
@@ -2542,6 +2631,40 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "chat_rooms/$roomId/messages")
+        Result.failure(e)
+    }
+
+    suspend fun markChatMessagesAsSeen(
+        roomId: String,
+        viewerUid: String,
+        messageIds: List<String>
+    ): Result<Unit> = try {
+        val cleanIds = messageIds.filter { it.isNotBlank() }.distinct()
+        if (roomId.isBlank() || viewerUid.isBlank() || cleanIds.isEmpty()) {
+            Result.success(Unit)
+        } else {
+            val msgsCollection = db.collection("chat_rooms").document(roomId).collection("messages")
+            val nowMillis = System.currentTimeMillis()
+            for (chunk in cleanIds.chunked(350)) {
+                val batch = db.batch()
+                for (msgId in chunk) {
+                    batch.update(
+                        msgsCollection.document(msgId),
+                        mapOf(
+                            "seenByUids" to FieldValue.arrayUnion(viewerUid),
+                            "isRead" to true,
+                            "seenAtMillis" to nowMillis
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "markChatMessagesAsSeen skipped: ${e.message}")
         Result.failure(e)
     }
 
@@ -2689,11 +2812,11 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 10, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.9", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 11, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.10", isForceUpdateActive = false)
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 10,
+                    currentClientVersionCode = 11,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.9"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.10"),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -2702,7 +2825,7 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 10, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.9", isForceUpdateActive = false))
+                emit(AppVersionControlConfig(currentClientVersionCode = 11, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.10", isForceUpdateActive = false))
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {
@@ -3290,6 +3413,165 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "calls/$callId")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // GENDER CHANGE REQUESTS (/gender_change_requests/{requestId})
+    // User submits request -> Super Admin reviews & approves/rejects in real time
+    // =========================================================================
+    private fun DocumentSnapshot.toGenderChangeRequest(): GenderChangeRequest {
+        val createdMs = longVal("createdAtMillis", 0L).takeIf { it > 0L }
+            ?: getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+            ?: 0L
+        val reviewedMs = longVal("reviewedAtMillis", 0L)
+        return GenderChangeRequest(
+            id = id,
+            userId = str("userId"),
+            userName = str("userName", "सदस्य"),
+            userLocation = str("userLocation"),
+            userPhone = str("userPhone"),
+            currentGender = MemberGender.fromStoredValue(str("currentGender")),
+            requestedGender = MemberGender.fromStoredValue(str("requestedGender")),
+            reason = str("reason"),
+            status = GenderChangeRequestStatus.fromStoredValue(str("status")),
+            reviewedByUid = str("reviewedByUid"),
+            reviewNote = str("reviewNote"),
+            createdAtMillis = createdMs,
+            reviewedAtMillis = reviewedMs
+        )
+    }
+
+    suspend fun submitGenderChangeRequest(
+        uid: String,
+        userName: String,
+        userLocation: String,
+        userPhone: String,
+        currentGender: MemberGender,
+        requestedGender: MemberGender,
+        reason: String
+    ): Result<GenderChangeRequest> = try {
+        val cleanReason = reason.trim().take(500)
+        if (uid.isBlank() || currentGender == MemberGender.UNSPECIFIED || requestedGender == MemberGender.UNSPECIFIED || currentGender == requestedGender || cleanReason.isBlank()) {
+            Result.failure(IllegalArgumentException("कृपया मान्य जेंडर और कारण दर्ज करें।"))
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val reqId = "gcr_${uid.take(12)}_$nowMs"
+            val cleanName = userName.trim().ifBlank { "समाज सदस्य" }.take(120)
+            val cleanLoc = userLocation.trim().take(180)
+            val cleanPhone = normalizePhoneForStorage(userPhone).take(32)
+            val payload = mapOf(
+                "userId" to uid,
+                "userName" to cleanName,
+                "userLocation" to cleanLoc,
+                "userPhone" to cleanPhone,
+                "currentGender" to currentGender.name,
+                "requestedGender" to requestedGender.name,
+                "reason" to cleanReason,
+                "status" to GenderChangeRequestStatus.PENDING.name,
+                "createdAtMillis" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("gender_change_requests").document(reqId).set(payload).await()
+            Result.success(
+                GenderChangeRequest(
+                    id = reqId,
+                    userId = uid,
+                    userName = cleanName,
+                    userLocation = cleanLoc,
+                    userPhone = cleanPhone,
+                    currentGender = currentGender,
+                    requestedGender = requestedGender,
+                    reason = cleanReason,
+                    status = GenderChangeRequestStatus.PENDING,
+                    createdAtMillis = nowMs
+                )
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "gender_change_requests")
+        Result.failure(e)
+    }
+
+    fun observeMyGenderChangeRequests(uid: String): Flow<List<GenderChangeRequest>> =
+        db.collection("gender_change_requests")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snap ->
+                snap.documents
+                    .map { it.toGenderChangeRequest() }
+                    .sortedByDescending { it.createdAtMillis }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "gender_change_requests")
+                emit(emptyList())
+            }
+
+    fun observeAllGenderChangeRequestsForSuperAdmin(): Flow<List<GenderChangeRequest>> =
+        db.collection("gender_change_requests")
+            .snapshots()
+            .map { snap ->
+                snap.documents
+                    .map { it.toGenderChangeRequest() }
+                    .sortedWith(
+                        compareBy<GenderChangeRequest> {
+                            if (it.status == GenderChangeRequestStatus.PENDING) 0 else 1
+                        }.thenByDescending { it.createdAtMillis }
+                    )
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "gender_change_requests")
+                emit(emptyList())
+            }
+
+    suspend fun reviewGenderChangeRequest(
+        request: GenderChangeRequest,
+        approve: Boolean,
+        superAdminUid: String,
+        reviewNote: String = ""
+    ): Result<Unit> = try {
+        val nowMs = System.currentTimeMillis()
+        val newStatus = if (approve) GenderChangeRequestStatus.APPROVED else GenderChangeRequestStatus.REJECTED
+        val cleanNote = reviewNote.trim().take(300)
+
+        db.collection("gender_change_requests").document(request.id).update(
+            mapOf(
+                "status" to newStatus.name,
+                "reviewedByUid" to superAdminUid,
+                "reviewNote" to cleanNote,
+                "reviewedAtMillis" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        if (approve && request.userId.isNotBlank() && request.requestedGender != MemberGender.UNSPECIFIED) {
+            val genderUpdate = mapOf(
+                "gender" to request.requestedGender.name,
+                "genderLocked" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            // Update both private /users/{uid} and public /members/{uid}
+            val userRef = db.collection("users").document(request.userId)
+            val userSnap = runCatching { userRef.get().await() }.getOrNull()
+            if (userSnap != null && userSnap.exists()) {
+                userRef.update(genderUpdate).await()
+            }
+            val memberRef = db.collection("members").document(request.userId)
+            val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
+            if (memberSnap != null && memberSnap.exists()) {
+                memberRef.update(genderUpdate).await()
+            }
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "gender_change_requests/${request.id}")
         Result.failure(e)
     }
 }

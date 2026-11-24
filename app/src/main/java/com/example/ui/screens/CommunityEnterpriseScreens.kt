@@ -93,6 +93,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.BloodGroup
 import com.example.model.DharmashalaBookingRecord
+import com.example.ui.components.SuperAdminIdentity
+import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.model.DharmashalaStayListing
 import com.example.model.DigitalDonationReceipt
 import com.example.model.DigitalSamajIdCardMeta
@@ -502,12 +504,26 @@ fun RoyalSamajDigitalIdBadge(
                     Spacer(modifier = Modifier.width(10.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = member.fullName,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = RoyalMaroon
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = member.fullName,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = RoyalMaroon,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (SuperAdminIdentity.isSuperAdminMember(member)) {
+                                SuperAdminVerifiedBadge(
+                                    iconSize = 14.dp,
+                                    testTag = "digital_id_horizontal_super_admin_badge"
+                                )
+                            }
+                        }
                         Text(
                             text = member.designation,
                             fontSize = 11.5.sp,
@@ -558,12 +574,26 @@ fun RoyalSamajDigitalIdBadge(
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = member.fullName,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = RoyalMaroon
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = member.fullName,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = RoyalMaroon,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (SuperAdminIdentity.isSuperAdminMember(member)) {
+                                    SuperAdminVerifiedBadge(
+                                        iconSize = 15.dp,
+                                        testTag = "digital_id_vertical_super_admin_badge"
+                                    )
+                                }
+                            }
                             Text(
                                 text = member.designation,
                                 fontSize = 12.5.sp,

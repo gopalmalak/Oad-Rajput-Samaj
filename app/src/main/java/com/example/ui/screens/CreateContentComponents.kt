@@ -614,7 +614,7 @@ private fun _CreateFeedPostForm(
                         ) {
                             if (selectedMediaUri != null) {
                                 AsyncImage(
-                                    model = selectedMediaUri,
+                                    model = com.example.ui.components.toCoilImageModel(selectedMediaUri!!),
                                     contentDescription = "चुनी गई पोस्ट मीडिया",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -652,7 +652,7 @@ private fun _CreateFeedPostForm(
                         .border(1.5.dp, PrivacyGreen, RoundedCornerShape(14.dp))
                 ) {
                     AsyncImage(
-                        model = selectedMediaUri,
+                        model = com.example.ui.components.toCoilImageModel(selectedMediaUri!!),
                         contentDescription = "पोस्ट फोटो पूर्वावलोकन",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -989,7 +989,7 @@ private fun _CreateReelForm(
                             .clip(RoundedCornerShape(12.dp))
                     ) {
                         AsyncImage(
-                            model = selectedReelMediaUri,
+                            model = com.example.ui.components.toCoilImageModel(selectedReelMediaUri!!),
                             contentDescription = "रील मीडिया पूर्वावलोकन",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -1169,7 +1169,7 @@ private fun _CreateStoryForm(
                             .clip(RoundedCornerShape(12.dp))
                     ) {
                         AsyncImage(
-                            model = selectedStoryMediaUri,
+                            model = com.example.ui.components.toCoilImageModel(selectedStoryMediaUri!!),
                             contentDescription = "स्टोरी पूर्वावलोकन",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

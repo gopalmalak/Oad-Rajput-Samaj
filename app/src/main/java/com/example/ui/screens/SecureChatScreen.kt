@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
@@ -99,6 +100,8 @@ import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
 import com.example.ui.components.PhonePrivacyShieldBanner
 import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.SuperAdminIdentity
+import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -133,7 +136,8 @@ fun SecureChatScreen(
         val liveGroupCall = uiState.liveGroupCallsByRoomId[activeRoom.chatId]
         _ActiveChatConversationView(
             room = activeRoom,
-            currentUserId = uiState.currentUser.uid,
+            currentUserId = uiState.firebaseAuthUid?.takeIf { it.isNotBlank() } ?: uiState.currentUser.uid,
+            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
             isUploadingMedia = uiState.isUploadingChatMedia,
             liveGroupCall = liveGroupCall,
             onBack = { onOpenChatRoom(null) },
@@ -290,8 +294,14 @@ private fun _ChatInboxListView(
             } else {
                 items(displayedRooms, key = { it.chatId }) { room ->
                     val liveGroupCall = uiState.liveGroupCallsByRoomId[room.chatId]
+                    val currentUid = uiState.firebaseAuthUid?.takeIf { it.isNotBlank() } ?: uiState.currentUser.uid
                     _ChatRoomItemCard(
                         room = room,
+                        isSuperAdminPeer = SuperAdminIdentity.isSuperAdminDirectChatPeer(
+                            room = room,
+                            currentUserId = currentUid,
+                            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
+                        ),
                         liveGroupCall = liveGroupCall,
                         canDelete = canManageGroups && room.type == ChatRoomType.REGIONAL_GROUP,
                         onClick = { onOpenChatRoom(room.chatId) },
@@ -333,6 +343,7 @@ private fun _ChatInboxListView(
 @Composable
 private fun _ChatRoomItemCard(
     room: ChatRoom,
+    isSuperAdminPeer: Boolean = false,
     liveGroupCall: CallSession?,
     canDelete: Boolean,
     onClick: () -> Unit,
@@ -344,20 +355,20 @@ private fun _ChatRoomItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = CardPureWhite),
         border = BorderStroke(
-            width = if (liveGroupCall != null) 1.8.dp else 1.1.dp,
-            color = if (liveGroupCall != null) PrivacyGreen else HeritageGold
+            width = if (liveGroupCall != null) 1.6.dp else 1.dp,
+            color = if (liveGroupCall != null) PrivacyGreen else HeritageGold.copy(alpha = 0.8f)
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (room.type == ChatRoomType.DIRECT_MESSAGE) {
                     RoyalMemberAvatar(
                         initials = room.peerMember?.avatarInitials ?: "ओ",
-                        size = 46.dp,
+                        size = 40.dp,
                         isVerified = room.peerMember?.isVerifiedMember ?: false,
                         avatarStyleId = room.peerMember?.avatarStyleId ?: 0,
                         photoUrl = room.peerMember?.photoStatusLabel
@@ -365,22 +376,22 @@ private fun _ChatRoomItemCard(
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(Brush.linearGradient(colors = listOf(DeepMaroon, SaffronPrimary)))
-                            .border(1.8.dp, HeritageGold, CircleShape),
+                            .border(1.5.dp, HeritageGold, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Groups,
                             contentDescription = "Group Chat",
                             tint = BrightGold,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
@@ -388,20 +399,32 @@ private fun _ChatRoomItemCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = room.title,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                color = RoyalMaroon,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.5.sp
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier.weight(1f)
-                        )
+                        ) {
+                            Text(
+                                text = room.title,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isSuperAdminPeer) {
+                                SuperAdminVerifiedBadge(
+                                    iconSize = 13.dp,
+                                    testTag = "chat_list_super_admin_badge_${room.chatId}"
+                                )
+                            }
+                        }
                         Text(
                             text = room.lastMessageTime,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             color = DeepSaffron,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -409,7 +432,7 @@ private fun _ChatRoomItemCard(
 
                     Text(
                         text = room.subtitle,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         color = TextMutedBrown,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -417,51 +440,51 @@ private fun _ChatRoomItemCard(
 
                     Text(
                         text = room.lastMessagePreview,
-                        fontSize = 12.5.sp,
+                        fontSize = 11.5.sp,
                         color = TextDarkBrown,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 3.dp)
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }
 
             if (liveGroupCall != null) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Surface(
                     onClick = {
                         if (liveGroupCall.callType == CallType.VIDEO) onVideoCall() else onVoiceCall()
                     },
                     color = PrivacyGreen,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.PhoneInTalk, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(Icons.Default.PhoneInTalk, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                             Text(
                                 text = "🔴 लाइव ग्रुप ${liveGroupCall.callType.hindiLabel} (${liveGroupCall.activeParticipantUids.size} जुड़े)",
                                 color = Color.White,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                         }
                         Text(
                             text = "जुड़ें →",
                             color = BrightGold,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -469,39 +492,41 @@ private fun _ChatRoomItemCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.weight(1f)
                 ) {
+                    val badgeText = room.regionBadge.ifBlank { if (room.type == ChatRoomType.REGIONAL_GROUP) "समाज ग्रुप" else "गुप्त चैट" }
+                    val shortBadge = if (badgeText.contains("•")) badgeText.substringAfter("•").trim() else badgeText
                     Surface(
                         color = SoftGoldCream,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(0.8.dp, HeritageGold)
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(0.6.dp, HeritageGold)
                     ) {
                         Text(
-                            text = room.regionBadge.ifBlank { if (room.type == ChatRoomType.REGIONAL_GROUP) "समाज ग्रुप" else "गुप्त चैट" },
-                            fontSize = 10.sp,
+                            text = shortBadge,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = RoyalMaroon,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
                         )
                     }
                     if (room.type == ChatRoomType.REGIONAL_GROUP && room.isAutoJoined) {
                         Surface(
                             color = PrivacyGreenTint,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(0.8.dp, PrivacyGreen)
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(0.6.dp, PrivacyGreen)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PrivacyGreen, modifier = Modifier.size(11.dp))
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PrivacyGreen, modifier = Modifier.size(10.dp))
                                 Text(
                                     text = "ऑटो-जॉइन",
-                                    fontSize = 9.5.sp,
+                                    fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = PrivacyGreen
                                 )
@@ -511,7 +536,7 @@ private fun _ChatRoomItemCard(
                     if (room.type == ChatRoomType.REGIONAL_GROUP && room.memberCount > 0) {
                         Text(
                             text = "${room.memberCount} सदस्य",
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             color = TextMutedBrown,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -582,6 +607,7 @@ private fun _ChatRoomItemCard(
 private fun _ActiveChatConversationView(
     room: ChatRoom,
     currentUserId: String,
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
     isUploadingMedia: Boolean,
     liveGroupCall: CallSession?,
     onBack: () -> Unit,
@@ -713,8 +739,11 @@ private fun _ActiveChatConversationView(
                     .clickable { previewImageUrl = null },
                 contentAlignment = Alignment.Center
             ) {
+                val fullScreenModel = remember(previewImageUrl) {
+                    com.example.ui.components.toCoilImageModel(previewImageUrl.orEmpty())
+                }
                 AsyncImage(
-                    model = previewImageUrl,
+                    model = fullScreenModel,
                     contentDescription = "Full Image",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -814,14 +843,32 @@ private fun _ActiveChatConversationView(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = room.title,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        val isPeerSuperAdmin = SuperAdminIdentity.isSuperAdminDirectChatPeer(
+                            room = room,
+                            currentUserId = currentUserId,
+                            verifiedSuperAdminUid = verifiedSuperAdminUid
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = room.title,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isPeerSuperAdmin) {
+                                SuperAdminVerifiedBadge(
+                                    iconSize = 13.dp,
+                                    onDarkBackground = true,
+                                    testTag = "chat_header_super_admin_badge_${room.chatId}"
+                                )
+                            }
+                        }
                         Text(
                             text = if (room.type == ChatRoomType.REGIONAL_GROUP && room.memberCount > 0) {
                                 "${room.memberCount} सदस्य • ${room.regionBadge}"
@@ -981,6 +1028,7 @@ private fun _ActiveChatConversationView(
                         message = msg,
                         isMe = msg.senderId == currentUserId,
                         isGroup = room.type == ChatRoomType.REGIONAL_GROUP,
+                        isSuperAdminSender = SuperAdminIdentity.isSuperAdminUid(msg.senderId, verifiedSuperAdminUid),
                         onOpenImage = { url -> previewImageUrl = url },
                         onPlayVideo = { url -> playingVideoUrl = url }
                     )
@@ -1300,6 +1348,7 @@ private fun _ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
     isGroup: Boolean,
+    isSuperAdminSender: Boolean = false,
     onOpenImage: (String) -> Unit,
     onPlayVideo: (String) -> Unit
 ) {
@@ -1321,20 +1370,56 @@ private fun _ChatMessageBubble(
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
-                if (isGroup && !isMe) {
+                val cleanSenderName = message.senderName.trim().ifBlank {
+                    if (isMe) "आप" else "समाज सदस्य"
+                }
+                val displaySenderName = if (isMe) {
+                    if (cleanSenderName == "आप") "आप" else "आप • $cleanSenderName"
+                } else {
+                    cleanSenderName
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(bottom = 3.dp)
+                ) {
                     Text(
-                        text = message.senderName,
-                        fontSize = 11.5.sp,
+                        text = displaySenderName,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = RoyalMaroon,
-                        modifier = Modifier.padding(bottom = 3.dp)
+                        color = if (isMe) BrightGold else RoyalMaroon,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("chat_msg_sender_${message.id}")
                     )
+                    if (isSuperAdminSender) {
+                        SuperAdminVerifiedBadge(
+                            iconSize = 11.dp,
+                            onDarkBackground = isMe,
+                            testTag = "chat_msg_super_admin_badge_${message.id}"
+                        )
+                    }
+                }
+
+                val resolvedChatImageUrl = remember(message.mediaType, message.mediaUrl, message.text) {
+                    when {
+                        message.mediaType == ChatMediaType.IMAGE && com.example.ui.components.isRenderableMediaUrl(message.mediaUrl) ->
+                            message.mediaUrl
+                        message.mediaUrl.isBlank() ->
+                            com.example.ui.components.MediaTextSanitizer.extractEmbeddedImageDataUri(message.text).orEmpty()
+                        else -> ""
+                    }
+                }
+                val cleanChatText = remember(message.text) {
+                    com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(message.text)
                 }
 
                 // REAL IMAGE MESSAGE PREVIEW (Clickable for Full-Screen Zoom)
-                if (message.mediaType == ChatMediaType.IMAGE && message.mediaUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = message.mediaUrl,
+                if (resolvedChatImageUrl.isNotBlank()) {
+                    com.example.ui.components.RobustRemoteMediaImage(
+                        url = resolvedChatImageUrl,
                         contentDescription = "Shared Image",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -1342,10 +1427,10 @@ private fun _ChatMessageBubble(
                             .heightIn(min = 140.dp, max = 230.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .border(1.dp, HeritageGold.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                            .clickable { onOpenImage(message.mediaUrl) }
+                            .clickable { onOpenImage(resolvedChatImageUrl) }
                             .testTag("chat_image_bubble_${message.id}")
                     )
-                    if (message.text.isNotBlank()) {
+                    if (cleanChatText.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
@@ -1392,37 +1477,75 @@ private fun _ChatMessageBubble(
                             }
                         }
                     }
-                    if (message.text.isNotBlank()) {
+                    if (cleanChatText.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
 
-                if (message.text.isNotBlank()) {
-                    Text(
-                        text = message.text,
+                if (cleanChatText.isNotBlank()) {
+                    com.example.ui.components.ExpandableSamajText(
+                        text = cleanChatText,
+                        color = if (isMe) Color.White else TextDarkBrown,
                         fontSize = 14.5.sp,
-                        color = if (isMe) Color.White else TextDarkBrown
+                        lineHeight = 20.sp,
+                        collapsedMaxLines = 6,
+                        expandLabelColor = if (isMe) BrightGold else DeepSaffron,
+                        testTag = "chat_msg_expand_${message.id}"
                     )
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
+                val isSeen = message.isSeenByOther(message.senderId)
+                val seenOthersCount = message.seenOthersCount(message.senderId)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End
                 ) {
                     Text(
-                        text = message.timeLabel,
+                        text = message.timeLabel.ifBlank { "अभी" },
                         fontSize = 10.5.sp,
-                        color = if (isMe) SoftGoldCream else TextMutedBrown
+                        color = if (isMe) SoftGoldCream else TextMutedBrown,
+                        modifier = Modifier.testTag("chat_msg_time_${message.id}")
                     )
                     if (isMe) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Default.DoneAll,
-                            contentDescription = "Read",
-                            tint = SoftGoldCream,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        if (isSeen) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.94f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.testTag("chat_msg_seen_tick_${message.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DoneAll,
+                                        contentDescription = "देखा गया (Seen)",
+                                        tint = Color(0xFF0288D1),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    if (isGroup && seenOthersCount > 0) {
+                                        Text(
+                                            text = "$seenOthersCount",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF0288D1)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Done,
+                                contentDescription = "भेजा गया (Sent)",
+                                tint = SoftGoldCream.copy(alpha = 0.9f),
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .testTag("chat_msg_unseen_tick_${message.id}")
+                            )
+                        }
                     }
                 }
             }

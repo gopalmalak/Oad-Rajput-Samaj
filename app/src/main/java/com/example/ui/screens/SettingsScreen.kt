@@ -419,8 +419,8 @@ fun SettingsScreen(
 
                         // Gender & Profile Bio-Data Setup
                         val genderStatus = when (uiState.currentUser.gender) {
-                            MemberGender.MALE -> "✅ ${strings.genderMale}"
-                            MemberGender.FEMALE -> "✅ ${strings.genderFemale}"
+                            MemberGender.MALE -> "🔒 ${strings.genderMale} (लॉक्ड • बदला नहीं जा सकता)"
+                            MemberGender.FEMALE -> "🔒 ${strings.genderFemale} (लॉक्ड • बदला नहीं जा सकता)"
                             MemberGender.UNSPECIFIED -> "⚠️ जेंडर चयनित नहीं — अभी चुनें"
                         }
                         _SettingsActionRow(

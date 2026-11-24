@@ -61,6 +61,10 @@ service cloud.firestore {
       return data.visibility == 'PUBLIC';
     }
 
+    function hasLockedGender(data) {
+      return ('gender' in data) && data.gender is string && (data.gender == 'MALE' || data.gender == 'FEMALE');
+    }
+
     // =========================================================================
     // ENTITY VALIDATION HELPERS
     // =========================================================================
@@ -84,6 +88,7 @@ service cloud.firestore {
         && isOptionalString(data, 'designation', 160)
         && isOptionalString(data, 'workLocation', 160)
         && isOptionalString(data, 'gender', 24)
+        && (!('genderLocked' in data) || data.genderLocked is bool)
         && isOptionalString(data, 'photoUrl', 500000)
         && isOptionalString(data, 'bloodGroup', 16)
         && isOptionalString(data, 'fcmToken', 512)
@@ -109,6 +114,7 @@ service cloud.firestore {
         && isOptionalString(data, 'workLocation', 160)
         && isOptionalString(data, 'publicPhoneIfAllowed', 32)
         && isOptionalString(data, 'gender', 24)
+        && (!('genderLocked' in data) || data.genderLocked is bool)
         && isOptionalString(data, 'liveLocationLabel', 180)
         && isOptionalString(data, 'photoUrl', 500000)
         && !('email' in data)
@@ -238,11 +244,21 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId);
-      allow update: if isValidId(userId)
-        && isOwner(userId)
-        && isValidUserProfile(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt;
+      allow update: if isValidId(userId) && (
+        (
+          isOwner(userId)
+          && isValidUserProfile(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
+        ) || (
+          isSuperAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['gender', 'genderLocked', 'updatedAt'])
+          && incoming().gender in ['MALE', 'FEMALE']
+          && (!('genderLocked' in incoming()) || incoming().genderLocked is bool)
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
@@ -259,10 +275,15 @@ service cloud.firestore {
         && isValidMemberEntry(incoming());
       allow update: if isValidId(memberId)
         && isSignedIn()
-        && (isOwner(existing().ownerUid) || isAdmin())
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
-        && isValidMemberEntry(incoming());
+        && isValidMemberEntry(incoming())
+        && (
+          (
+            isOwner(existing().ownerUid)
+            && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
+          ) || isAdmin()
+        );
       allow delete: if isValidId(memberId) && (isOwner(existing().ownerUid) || isAdmin());
     }
 
@@ -535,7 +556,19 @@ service cloud.firestore {
             isAdmin()
           )
           && isValidChatMessage(incoming());
-        allow update, delete: if isValidId(messageId) && (isOwner(existing().senderId) || isAdmin());
+        allow update: if isValidId(messageId) && isSignedIn() && (
+          isOwner(existing().senderId) ||
+          isAdmin() ||
+          (
+            (
+              get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.isGroup == true ||
+              request.auth.uid in get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.participantUids
+            ) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenByUids', 'isRead', 'seenAtMillis']) &&
+            incoming().seenByUids is list
+          )
+        );
+        allow delete: if isValidId(messageId) && (isOwner(existing().senderId) || isAdmin());
       }
     }
 
@@ -586,6 +619,36 @@ service cloud.firestore {
     match /broadcasts/{broadcastId} {
       allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
       allow create, update, delete: if isValidId(broadcastId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 7B. GENDER CHANGE REQUESTS (/gender_change_requests/{requestId})
+    // Strict Owner Creation & Super-Admin-Only Review/Approval
+    // =========================================================================
+    match /gender_change_requests/{requestId} {
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow create: if isValidId(requestId)
+        && isSignedIn()
+        && incoming().userId == request.auth.uid
+        && isNonEmptyString(incoming().userName, 120)
+        && isOptionalString(incoming(), 'userLocation', 180)
+        && isOptionalString(incoming(), 'userPhone', 32)
+        && incoming().currentGender in ['MALE', 'FEMALE']
+        && incoming().requestedGender in ['MALE', 'FEMALE']
+        && incoming().currentGender != incoming().requestedGender
+        && isNonEmptyString(incoming().reason, 500)
+        && incoming().status == 'PENDING'
+        && isValidTimestamp(incoming().createdAt)
+        && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(requestId)
+        && isSuperAdmin()
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['APPROVED', 'REJECTED']
+        && isOptionalString(incoming(), 'reviewedByUid', 128)
+        && isOptionalString(incoming(), 'reviewNote', 300)
+        && isValidTimestamp(incoming().updatedAt);
+      allow delete: if isValidId(requestId) && isSuperAdmin();
     }
 
     // =========================================================================

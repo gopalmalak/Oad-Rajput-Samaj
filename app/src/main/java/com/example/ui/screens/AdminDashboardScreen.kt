@@ -95,6 +95,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.draw.clip
@@ -102,6 +103,8 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.example.model.AdminRole
 import com.example.model.AreaType
+import com.example.model.GenderChangeRequest
+import com.example.model.GenderChangeRequestStatus
 import com.example.model.LgdLocationRegistry
 import com.example.model.MemberGender
 import com.example.model.SamajMember
@@ -225,6 +228,7 @@ fun AdminDashboardScreen(
             ) {
                 val sections = listOf(
                     "MEMBERS" to "🔍 सदस्य (${uiState.allMembers.size})",
+                    "GENDER_REQUESTS" to "🔒 जेंडर अनुरोध (${uiState.pendingGenderChangeRequestsCount})",
                     "STATE_ADMIN" to "🏛️ प्रदेश एडमिन",
                     "DISTRICT_ADMIN" to "📍 जिला एडमिन",
                     "POPUP_BANNER" to "📢 पॉपअप बैनर",
@@ -262,6 +266,12 @@ fun AdminDashboardScreen(
             when (selectedSection) {
                 "MEMBERS" -> {
                     AdminGeographicalDirectoryConsoleCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "GENDER_REQUESTS" -> {
+                    AdminGenderChangeRequestsCard(
                         uiState = uiState,
                         samajViewModel = samajViewModel
                     )
@@ -2344,17 +2354,68 @@ fun AdminAppOpenActionableBannerCard(
                 )
             )
 
-            OutlinedTextField(
-                value = bannerImageUrl,
-                onValueChange = { bannerImageUrl = it },
-                label = { Text("इमेज लिंक (Image URL / Uploaded URI)", fontSize = 12.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = SaffronPrimary,
-                    unfocusedBorderColor = HeritageGold.copy(alpha = 0.6f)
+            val isUploadedBannerMedia = com.example.ui.components.MediaTextSanitizer.isDataUri(bannerImageUrl) ||
+                com.example.ui.components.MediaTextSanitizer.containsRawBase64OrDataUri(bannerImageUrl) ||
+                bannerImageUrl.startsWith("content://", ignoreCase = true) ||
+                bannerImageUrl.startsWith("file://", ignoreCase = true)
+
+            if (isUploadedBannerMedia) {
+                Surface(
+                    color = com.example.ui.theme.PrivacyGreenTint,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, com.example.ui.theme.PrivacyGreen.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = com.example.ui.theme.PrivacyGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "गैलरी से बैनर इमेज संलग्न है (ऊपर प्रीव्यू देखें)",
+                                color = com.example.ui.theme.PrivacyGreen,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = { bannerImageUrl = "" },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("हटाएं", color = Color(0xFFC62828), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            } else {
+                OutlinedTextField(
+                    value = bannerImageUrl,
+                    onValueChange = { incoming ->
+                        if (!com.example.ui.components.MediaTextSanitizer.containsRawBase64OrDataUri(incoming)) {
+                            bannerImageUrl = incoming
+                        }
+                    },
+                    label = { Text("इमेज लिंक (Optional https:// URL)", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronPrimary,
+                        unfocusedBorderColor = HeritageGold.copy(alpha = 0.6f)
+                    )
                 )
-            )
+            }
 
             OutlinedTextField(
                 value = destinationUrl,
@@ -3091,3 +3152,315 @@ fun AdminQuickMatrimonyModerationCard(
         }
     }
 }
+
+@Composable
+private fun AdminGenderChangeRequestsCard(
+    uiState: SamajUiState,
+    samajViewModel: SamajViewModel
+) {
+    val requests = uiState.adminGenderChangeRequests
+    val pendingCount = uiState.pendingGenderChangeRequestsCount
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.8.dp, HeritageGold),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_gender_change_requests_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "जेंडर बदलाव अनुरोध",
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "जेंडर बदलाव अनुरोध (Gender Change Requests)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp,
+                            color = RoyalMaroon
+                        )
+                        Text(
+                            text = "सुपर एडमिन स्वीकृति पर सदस्य का जेंडर व बायो-डेटा स्वतः अपडेट होगा",
+                            fontSize = 11.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (pendingCount > 0) AlertCrimson.copy(alpha = 0.14f) else EmeraldVerified.copy(alpha = 0.14f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (pendingCount > 0) AlertCrimson else EmeraldVerified
+                    )
+                ) {
+                    Text(
+                        text = "$pendingCount लंबित",
+                        color = if (pendingCount > 0) AlertCrimson else EmeraldVerified,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.5f))
+
+            if (requests.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SoftGoldCream.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "अभी कोई जेंडर बदलाव अनुरोध प्राप्त नहीं हुआ है।",
+                        fontSize = 12.5.sp,
+                        color = TextMutedBrown,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    requests.forEach { req ->
+                        _AdminGenderChangeRequestItemCard(
+                            request = req,
+                            resolvedRealPhone = uiState.adminUsersByUid[req.userId]
+                                ?.publicPhoneIfAllowed
+                                ?.takeIf { it.isNotBlank() }
+                                ?: req.userPhone,
+                            onApprove = {
+                                samajViewModel.superAdminReviewGenderChangeRequest(
+                                    request = req,
+                                    approve = true
+                                )
+                            },
+                            onReject = {
+                                samajViewModel.superAdminReviewGenderChangeRequest(
+                                    request = req,
+                                    approve = false
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _AdminGenderChangeRequestItemCard(
+    request: GenderChangeRequest,
+    resolvedRealPhone: String,
+    onApprove: () -> Unit,
+    onReject: () -> Unit
+) {
+    val statusColor = when (request.status) {
+        GenderChangeRequestStatus.PENDING -> DeepSaffron
+        GenderChangeRequestStatus.APPROVED -> EmeraldVerified
+        GenderChangeRequestStatus.REJECTED -> AlertCrimson
+    }
+    val statusLabel = when (request.status) {
+        GenderChangeRequestStatus.PENDING -> "⏳ लंबित (Pending)"
+        GenderChangeRequestStatus.APPROVED -> "✅ स्वीकृत (Approved)"
+        GenderChangeRequestStatus.REJECTED -> "❌ अस्वीकृत (Rejected)"
+    }
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = WarmSandSurface),
+        border = BorderStroke(1.2.dp, HeritageGold.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_gender_req_card_${request.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = request.userName.ifBlank { "समाज सदस्य" },
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp,
+                        color = RoyalMaroon,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (request.userLocation.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = TextMutedBrown,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = request.userLocation,
+                                fontSize = 11.sp,
+                                color = TextMutedBrown,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (resolvedRealPhone.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Call,
+                                contentDescription = "मोबाइल नंबर",
+                                tint = EmeraldVerified,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "असली मोबाइल: $resolvedRealPhone",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldVerified
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = statusColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = statusLabel,
+                        color = statusColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Current Gender -> Requested Gender highlight bar
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = CardPureWhite,
+                border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "वर्तमान: ${request.currentGender.hindiLabel}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextDarkBrown
+                    )
+                    Text(
+                        text = "→",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = SaffronPrimary
+                    )
+                    Text(
+                        text = "नया: ${request.requestedGender.hindiLabel}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = RoyalMaroon
+                    )
+                }
+            }
+
+            Text(
+                text = "कारण: ${request.reason}",
+                fontSize = 12.sp,
+                color = TextDarkBrown,
+                lineHeight = 17.sp
+            )
+
+            if (request.status == GenderChangeRequestStatus.PENDING) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onApprove,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("approve_gender_req_${request.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "स्वीकृत करें",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "स्वीकृत करें",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onReject,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.2.dp, AlertCrimson),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("reject_gender_req_${request.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "अस्वीकृत करें",
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "अस्वीकृत करें",
+                            color = AlertCrimson,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

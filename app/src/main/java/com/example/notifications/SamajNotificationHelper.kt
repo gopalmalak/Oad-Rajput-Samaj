@@ -1,0 +1,250 @@
+package com.example.notifications
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.google.firebase.messaging.FirebaseMessaging
+
+/**
+ * Centralized Android Notification & Deep-Link Helper for Oad Rajput Samaj.
+ * - Creates notification channels for Personal Chat, Regional Group Chat, and Community Posts/Reels.
+ * - Attaches PendingIntent extras so tapping any notification navigates directly to the exact
+ *   personal chat room, state/district group chat, social post, or reel.
+ * - Manages FCM topic subscriptions for community posts, reels, and joined regional groups.
+ */
+object SamajNotificationHelper {
+    private const val TAG = "SamajNotifications"
+
+    const val CHANNEL_DIRECT_CHAT = "samaj_direct_chat_channel"
+    const val CHANNEL_GROUP_CHAT = "samaj_group_chat_channel"
+    const val CHANNEL_SOCIAL_UPDATES = "samaj_social_updates_channel"
+
+    const val EXTRA_DEEP_LINK_TYPE = "extra_samaj_deep_link_type"
+    const val EXTRA_DEEP_LINK_TARGET_ID = "extra_samaj_deep_link_target_id"
+
+    const val TYPE_CHAT = "CHAT"
+    const val TYPE_GROUP_CHAT = "GROUP_CHAT"
+    const val TYPE_POST = "POST"
+    const val TYPE_REEL = "REEL"
+
+    fun ensureNotificationChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val directChannel = NotificationChannel(
+            CHANNEL_DIRECT_CHAT,
+            "व्यक्तिगत चैट संदेश (Personal Chat)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "व्यक्तिगत चैट में नए संदेशों की सूचना"
+            enableVibration(true)
+        }
+
+        val groupChannel = NotificationChannel(
+            CHANNEL_GROUP_CHAT,
+            "राज्य व ज़िला ग्रुप चैट (Group Chat)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "राज्य व ज़िला समाज ग्रुप के नए संदेशों की सूचना"
+            enableVibration(true)
+        }
+
+        val socialChannel = NotificationChannel(
+            CHANNEL_SOCIAL_UPDATES,
+            "समाज पोस्ट व रील्स (Posts & Reels)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "समाज की नई पोस्ट और रील्स की सूचना"
+            enableVibration(true)
+        }
+
+        nm.createNotificationChannel(directChannel)
+        nm.createNotificationChannel(groupChannel)
+        nm.createNotificationChannel(socialChannel)
+    }
+
+    private fun canPostNotifications(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        return true
+    }
+
+    private fun buildDeepLinkPendingIntent(
+        context: Context,
+        deepLinkType: String,
+        targetId: String
+    ): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_DEEP_LINK_TYPE, deepLinkType)
+            putExtra(EXTRA_DEEP_LINK_TARGET_ID, targetId)
+        }
+        val requestCode = "${deepLinkType}_${targetId}".hashCode()
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    fun showPersonalChatNotification(
+        context: Context,
+        chatId: String,
+        senderName: String,
+        messagePreview: String
+    ) {
+        if (chatId.isBlank() || !canPostNotifications(context)) return
+        ensureNotificationChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val cleanSender = senderName.trim().ifBlank { "समाज सदस्य" }
+        val cleanPreview = messagePreview.trim().ifBlank { "नया संदेश प्राप्त हुआ" }
+        val pendingIntent = buildDeepLinkPendingIntent(context, TYPE_CHAT, chatId)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_DIRECT_CHAT)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("💬 $cleanSender")
+            .setContentText(cleanPreview)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanPreview))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notifId = ("chat_$chatId").hashCode()
+        runCatching { nm.notify(notifId, notification) }
+            .onFailure { Log.w(TAG, "Personal chat notification skipped: ${it.message}") }
+    }
+
+    fun showGroupChatNotification(
+        context: Context,
+        chatId: String,
+        groupTitle: String,
+        senderName: String,
+        messagePreview: String
+    ) {
+        if (chatId.isBlank() || !canPostNotifications(context)) return
+        ensureNotificationChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val cleanGroup = groupTitle.trim().ifBlank { "समाज ग्रुप" }
+        val cleanSender = senderName.trim().ifBlank { "सदस्य" }
+        val cleanPreview = messagePreview.trim().ifBlank { "ग्रुप में नया संदेश" }
+        val formattedBody = "$cleanSender: $cleanPreview"
+        val pendingIntent = buildDeepLinkPendingIntent(context, TYPE_GROUP_CHAT, chatId)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_GROUP_CHAT)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("🏛️ $cleanGroup")
+            .setContentText(formattedBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(formattedBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notifId = ("group_$chatId").hashCode()
+        runCatching { nm.notify(notifId, notification) }
+            .onFailure { Log.w(TAG, "Group chat notification skipped: ${it.message}") }
+    }
+
+    fun showNewPostNotification(
+        context: Context,
+        postId: String,
+        authorName: String,
+        postTitle: String,
+        captionPreview: String
+    ) {
+        if (postId.isBlank() || !canPostNotifications(context)) return
+        ensureNotificationChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val cleanAuthor = authorName.trim().ifBlank { "समाज बंधु" }
+        val headline = postTitle.trim().ifBlank { "नई समाज पोस्ट" }
+        val body = captionPreview.trim().ifBlank { "$cleanAuthor ने नई पोस्ट साझा की है" }
+        val fullBody = "$cleanAuthor • $body"
+        val pendingIntent = buildDeepLinkPendingIntent(context, TYPE_POST, postId)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL_UPDATES)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("📰 $headline")
+            .setContentText(fullBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(fullBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notifId = ("post_$postId").hashCode()
+        runCatching { nm.notify(notifId, notification) }
+            .onFailure { Log.w(TAG, "Post notification skipped: ${it.message}") }
+    }
+
+    fun showNewReelNotification(
+        context: Context,
+        reelId: String,
+        authorName: String,
+        reelTitle: String
+    ) {
+        if (reelId.isBlank() || !canPostNotifications(context)) return
+        ensureNotificationChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val cleanAuthor = authorName.trim().ifBlank { "समाज बंधु" }
+        val cleanTitle = reelTitle.trim().ifBlank { "नई समाज रील" }
+        val body = "$cleanAuthor ने नई रील साझा की: $cleanTitle"
+        val pendingIntent = buildDeepLinkPendingIntent(context, TYPE_REEL, reelId)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL_UPDATES)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("🎬 नई समाज रील")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notifId = ("reel_$reelId").hashCode()
+        runCatching { nm.notify(notifId, notification) }
+            .onFailure { Log.w(TAG, "Reel notification skipped: ${it.message}") }
+    }
+
+    fun subscribeToCommunityTopics(uid: String, groupRoomIds: List<String>) {
+        runCatching {
+            val messaging = FirebaseMessaging.getInstance()
+            messaging.subscribeToTopic("samaj_posts")
+            messaging.subscribeToTopic("samaj_reels")
+            if (uid.isNotBlank()) {
+                val safeUid = uid.replace(Regex("[^a-zA-Z0-9-_.~%]"), "_").take(80)
+                messaging.subscribeToTopic("samaj_user_$safeUid")
+            }
+            groupRoomIds.forEach { roomId ->
+                val safeRoom = roomId.replace(Regex("[^a-zA-Z0-9-_.~%]"), "_").take(80)
+                if (safeRoom.isNotBlank()) {
+                    messaging.subscribeToTopic("samaj_group_$safeRoom")
+                }
+            }
+        }
+    }
+}

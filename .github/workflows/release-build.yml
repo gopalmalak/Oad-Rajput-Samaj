@@ -24,17 +24,16 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Verify Version Code (10 / 1.0.9), Disable R8 & Setup Env
+      - name: Verify Version Code (11 / 1.0.10) & Setup Env (R8 Enabled)
         run: |
-          # 1. Enforce versionCode = 10 and versionName = "1.0.9"
-          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 10/g' app/build.gradle.kts
-          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.9"/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 10/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.9"/g' app/build.gradle.kts
+          # 1. Enforce versionCode = 11 and versionName = "1.0.10"
+          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 11/g' app/build.gradle.kts
+          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.10"/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 11/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.10"/g' app/build.gradle.kts
 
-          # 2. Disable R8/ProGuard minification to prevent release crash
-          sed -i 's/isMinifyEnabled = true/isMinifyEnabled = false/g' app/build.gradle.kts
-          sed -i 's/isShrinkResources = true/isShrinkResources = false/g' app/build.gradle.kts
+          # 2. Keep R8/ProGuard minification enabled for Play Console DEX optimization
+          # (isMinifyEnabled = true and isShrinkResources = false are configured in app/build.gradle.kts)
 
           # 3. Setup .env file
           if [ -f .env.example ]; then cp .env.example .env; fi
@@ -54,8 +53,8 @@ jobs:
 
       - name: Build and Sign AAB
         env:
-          VERSION_CODE: 10
-          VERSION_NAME: "1.0.9"
+          VERSION_CODE: 11
+          VERSION_NAME: "1.0.10"
         run: |
           ./gradlew bundleRelease --stacktrace
 
@@ -65,4 +64,5 @@ jobs:
           name: production-aab
           path: |
             app/build/outputs/bundle/release/*.aab
+            app/build/outputs/mapping/release/mapping.txt
             keystore.jks

@@ -109,6 +109,8 @@ import com.example.ui.components.InAppVideoPlayerBox
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
 import com.example.ui.components.RobustRemoteMediaImage
 import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.SuperAdminIdentity
+import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.ui.components.UgcThreeDotsMenuButton
 import com.example.ui.components.isRenderableMediaUrl
 import com.example.ui.components.isVideoMediaUrl
@@ -248,6 +250,7 @@ fun DedicatedSamajStoriesScreen(
     onToggleFollow: (String) -> Unit,
     onNavigateToProfileDashboard: () -> Unit,
     onBackToReelsPlayer: (() -> Unit)? = null,
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -413,8 +416,18 @@ fun DedicatedSamajStoriesScreen(
                                 text = story.authorName,
                                 color = RoyalMaroon,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (SuperAdminIdentity.isSuperAdminUid(story.authorId, verifiedSuperAdminUid)) {
+                                Spacer(modifier = Modifier.width(5.dp))
+                                SuperAdminVerifiedBadge(
+                                    iconSize = 13.dp,
+                                    testTag = "story_card_super_admin_badge_${story.id}"
+                                )
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 color = SoftGoldCream,
@@ -654,7 +667,8 @@ fun FullScreenStoryViewerDialog(
     onToggleFollow: (String) -> Unit,
     onStoryViewed: (String) -> Unit,
     onOpenUploadStoryModal: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID
 ) {
     var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, (stories.size - 1).coerceAtLeast(0))) }
     val currentStory = stories.getOrNull(currentIndex) ?: return
@@ -749,8 +763,19 @@ fun FullScreenStoryViewerDialog(
                                     text = if (currentStory.isOwnStory) "आपकी स्टोरी (You)" else currentStory.authorName,
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.5.sp
+                                    fontSize = 14.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
+                                if (SuperAdminIdentity.isSuperAdminUid(currentStory.authorId, verifiedSuperAdminUid)) {
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    SuperAdminVerifiedBadge(
+                                        iconSize = 13.dp,
+                                        onDarkBackground = true,
+                                        testTag = "story_viewer_super_admin_badge_${currentStory.id}"
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = currentStory.timeAgo,
@@ -875,11 +900,13 @@ fun FullScreenStoryViewerDialog(
                             Spacer(modifier = Modifier.height(10.dp))
 
                             Text(
-                                text = currentStory.subtitleHindi,
+                                text = com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(currentStory.subtitleHindi),
                                 color = Color.White,
                                 fontSize = 14.5.sp,
                                 textAlign = TextAlign.Center,
-                                lineHeight = 21.sp
+                                lineHeight = 21.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
                             )
 
                             Spacer(modifier = Modifier.height(18.dp))
@@ -1079,7 +1106,7 @@ fun UploadStoryModalDialog(
                             .border(1.2.dp, PrivacyGreen, RoundedCornerShape(12.dp))
                     ) {
                         AsyncImage(
-                            model = selectedStoryMediaUri,
+                            model = toCoilImageModel(selectedStoryMediaUri!!),
                             contentDescription = "स्टोरी मीडिया प्रीव्यू",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -1271,7 +1298,8 @@ fun SocialTimelinePostCard(
     canEditDelete: Boolean = false,
     onEditPost: ((title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit)? = null,
     onDeletePost: (() -> Unit)? = null,
-    authorPhotoUrl: String? = null
+    authorPhotoUrl: String? = null,
+    isSuperAdminAuthor: Boolean = false
 ) {
     var showEditPostDialog by remember { mutableStateOf(false) }
     var showDeletePostConfirmDialog by remember { mutableStateOf(false) }
@@ -1302,16 +1330,28 @@ fun SocialTimelinePostCard(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = post.authorName,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            color = RoyalMaroon,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.5.sp
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = post.authorName,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.5.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isSuperAdminAuthor) {
+                            SuperAdminVerifiedBadge(
+                                iconSize = 14.dp,
+                                testTag = "post_super_admin_badge_${post.id}"
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.LocationOn,
@@ -1354,9 +1394,24 @@ fun SocialTimelinePostCard(
                 )
             }
 
-            // 2. Main Visual Media OR Clean Text-Only Layout (Zero Blank Media Boxes!)
-            val hasRealPostMedia = isRenderableMediaUrl(post.mediaUrl)
-            val isPostVideo = isVideoMediaUrl(post.mediaUrl, post.mediaType)
+            // 2. Main Visual Media OR Clean Text-Only Layout (Zero Blank Media Boxes & Zero Raw Base64 Text!)
+            val effectivePostMediaUrl = remember(post.mediaUrl, post.captionHindi, post.bannerSubtitleHindi) {
+                post.mediaUrl.takeIf { isRenderableMediaUrl(it) }
+                    ?: com.example.ui.components.MediaTextSanitizer.extractEmbeddedImageDataUri(post.captionHindi)
+                    ?: com.example.ui.components.MediaTextSanitizer.extractEmbeddedImageDataUri(post.bannerSubtitleHindi)
+                    ?: ""
+            }
+            val cleanBannerTitle = remember(post.bannerTitleHindi) {
+                com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerTitleHindi)
+            }
+            val cleanBannerSubtitle = remember(post.bannerSubtitleHindi) {
+                com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerSubtitleHindi)
+            }
+            val cleanCaption = remember(post.captionHindi) {
+                com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.captionHindi)
+            }
+            val hasRealPostMedia = isRenderableMediaUrl(effectivePostMediaUrl)
+            val isPostVideo = isVideoMediaUrl(effectivePostMediaUrl, post.mediaType)
 
             if (hasRealPostMedia) {
                 Column(
@@ -1404,7 +1459,7 @@ fun SocialTimelinePostCard(
 
                     if (isPostVideo) {
                         InAppVideoPlayerBox(
-                            videoUrl = post.mediaUrl,
+                            videoUrl = effectivePostMediaUrl,
                             autoPlay = false,
                             loop = true,
                             showControls = true,
@@ -1416,8 +1471,8 @@ fun SocialTimelinePostCard(
                         )
                     } else {
                         RobustRemoteMediaImage(
-                            url = post.mediaUrl,
-                            contentDescription = post.bannerTitleHindi.ifBlank { "समाज पोस्ट फोटो" },
+                            url = effectivePostMediaUrl,
+                            contentDescription = cleanBannerTitle.ifBlank { "समाज पोस्ट फोटो" },
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1428,21 +1483,26 @@ fun SocialTimelinePostCard(
                         )
                     }
 
-                    if (post.bannerTitleHindi.isNotBlank()) {
+                    if (cleanBannerTitle.isNotBlank()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = post.bannerTitleHindi,
+                            text = cleanBannerTitle,
                             color = RoyalMaroon,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.5.sp
+                            fontSize = 15.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (post.bannerSubtitleHindi.isNotBlank() && post.bannerSubtitleHindi != post.captionHindi) {
+                    if (cleanBannerSubtitle.isNotBlank() && cleanBannerSubtitle != cleanCaption) {
                         Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = post.bannerSubtitleHindi,
+                        com.example.ui.components.ExpandableSamajText(
+                            text = cleanBannerSubtitle,
                             color = TextMutedBrown,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            collapsedMaxLines = 2,
+                            testTag = "post_subtitle_expand_${post.id}"
                         )
                     }
                 }
@@ -1485,19 +1545,25 @@ fun SocialTimelinePostCard(
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                             }
-                            Text(
-                                text = post.bannerTitleHindi,
-                                color = BrightGold,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp
-                            )
-                            if (post.bannerSubtitleHindi.isNotBlank()) {
+                            if (cleanBannerTitle.isNotBlank()) {
+                                Text(
+                                    text = cleanBannerTitle,
+                                    color = BrightGold,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 16.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (cleanBannerSubtitle.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Text(
-                                    text = post.bannerSubtitleHindi,
+                                    text = cleanBannerSubtitle,
                                     color = Color.White,
                                     fontSize = 12.5.sp,
-                                    lineHeight = 18.sp
+                                    lineHeight = 18.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1530,38 +1596,48 @@ fun SocialTimelinePostCard(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     }
-                    if (post.bannerTitleHindi.isNotBlank()) {
+                    if (cleanBannerTitle.isNotBlank()) {
                         Text(
-                            text = post.bannerTitleHindi,
+                            text = cleanBannerTitle,
                             color = RoyalMaroon,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 16.sp,
-                            lineHeight = 22.sp
+                            lineHeight = 22.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (post.bannerSubtitleHindi.isNotBlank()) {
+                    if (cleanBannerSubtitle.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = post.bannerSubtitleHindi,
+                        com.example.ui.components.ExpandableSamajText(
+                            text = cleanBannerSubtitle,
                             color = TextMutedBrown,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            collapsedMaxLines = 2,
+                            testTag = "post_text_subtitle_expand_${post.id}"
                         )
                     }
                 }
             }
 
-            // 3. Post Text Content / Caption
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = post.captionHindi,
-                    color = TextDarkBrown,
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.5.sp
-                )
+            // 3. Post Text Content / Caption (Compact default with "और पढ़ें / कम दिखाएं" toggle)
+            if (cleanCaption.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    com.example.ui.components.ExpandableSamajText(
+                        text = cleanCaption,
+                        color = TextDarkBrown,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.5.sp,
+                        collapsedMaxLines = 3,
+                        expandLabelColor = DeepSaffron,
+                        testTag = "post_caption_expand_${post.id}"
+                    )
+                }
             }
 
             HorizontalDivider(color = HeritageGold.copy(alpha = 0.45f))
@@ -1812,9 +1888,9 @@ fun SocialTimelinePostCard(
     }
 
     if (showEditPostDialog && onEditPost != null) {
-        var editedTitle by remember(post.id) { mutableStateOf(post.bannerTitleHindi) }
-        var editedSubtitle by remember(post.id) { mutableStateOf(post.bannerSubtitleHindi) }
-        var editedCaption by remember(post.id) { mutableStateOf(post.captionHindi) }
+        var editedTitle by remember(post.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerTitleHindi)) }
+        var editedSubtitle by remember(post.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerSubtitleHindi)) }
+        var editedCaption by remember(post.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.captionHindi)) }
         var editedMediaUri by remember(post.id) { mutableStateOf<String?>(null) }
 
         val postImagePicker = rememberLauncherForActivityResult(
@@ -1948,7 +2024,10 @@ fun VerticalReelsPlayerSection(
     currentUserUid: String = "",
     isAdmin: Boolean = false,
     onEditReel: ((reel: SocialReel, title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit)? = null,
-    onDeleteReel: ((SocialReel) -> Unit)? = null
+    onDeleteReel: ((SocialReel) -> Unit)? = null,
+    focusedReelId: String? = null,
+    onConsumeFocusedReel: () -> Unit = {},
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID
 ) {
     var locallyBlockedAuthorIds by remember { mutableStateOf(setOf<String>()) }
     val visibleReels = remember(reels, locallyBlockedAuthorIds) {
@@ -1970,6 +2049,15 @@ fun VerticalReelsPlayerSection(
         return
     }
     val pagerState = rememberPagerState(pageCount = { visibleReels.size })
+
+    LaunchedEffect(focusedReelId, visibleReels) {
+        val targetId = focusedReelId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val targetIndex = visibleReels.indexOfFirst { it.id == targetId }
+        if (targetIndex >= 0) {
+            runCatching { pagerState.scrollToPage(targetIndex) }
+            onConsumeFocusedReel()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -2005,7 +2093,8 @@ fun VerticalReelsPlayerSection(
                 onEditReel = if (onEditReel != null) { title, caption, audio, mediaUri ->
                     onEditReel(reel, title, caption, audio, mediaUri)
                 } else null,
-                onDeleteReel = if (onDeleteReel != null) ({ onDeleteReel(reel) }) else null
+                onDeleteReel = if (onDeleteReel != null) ({ onDeleteReel(reel) }) else null,
+                isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(reel.authorId, verifiedSuperAdminUid)
             )
         }
     }
@@ -2027,7 +2116,8 @@ private fun _SingleReelFullScreenPage(
     onOpenStoriesOption: (() -> Unit)? = null,
     canEditDelete: Boolean = false,
     onEditReel: ((title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit)? = null,
-    onDeleteReel: (() -> Unit)? = null
+    onDeleteReel: (() -> Unit)? = null,
+    isSuperAdminAuthor: Boolean = false
 ) {
     var showEditReelDialog by remember { mutableStateOf(false) }
 
@@ -2200,8 +2290,8 @@ private fun _SingleReelFullScreenPage(
         }
 
         if (showEditReelDialog && onEditReel != null) {
-            var editedTitle by remember(reel.id) { mutableStateOf(reel.reelTitleHindi) }
-            var editedCaption by remember(reel.id) { mutableStateOf(reel.captionHindi) }
+            var editedTitle by remember(reel.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reel.reelTitleHindi)) }
+            var editedCaption by remember(reel.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reel.captionHindi)) }
             var editedAudio by remember(reel.id) { mutableStateOf(reel.audioTrackName) }
             var editedMediaUri by remember(reel.id) { mutableStateOf<String?>(null) }
 
@@ -2378,14 +2468,27 @@ private fun _SingleReelFullScreenPage(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f, fill = false)) {
-                        Text(
-                            text = reel.authorName,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = reel.authorName,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isSuperAdminAuthor) {
+                                SuperAdminVerifiedBadge(
+                                    iconSize = 13.dp,
+                                    onDarkBackground = true,
+                                    testTag = "reel_super_admin_badge_${reel.id}"
+                                )
+                            }
+                        }
                         Text(
                             text = reel.authorLocation,
                             color = BrightGold,
@@ -2404,12 +2507,14 @@ private fun _SingleReelFullScreenPage(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                Text(
+                com.example.ui.components.ExpandableSamajText(
                     text = reel.captionHindi,
                     color = SoftGoldCream,
                     fontSize = 12.8.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    lineHeight = 18.sp,
+                    collapsedMaxLines = 2,
+                    expandLabelColor = BrightGold,
+                    testTag = "reel_caption_expand_${reel.id}"
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2546,7 +2651,8 @@ fun SocialCommentsBottomSheet(
     onSendComment: (String) -> Unit,
     onDismiss: () -> Unit,
     onReportComment: (SocialComment, String) -> Unit = { _, _ -> },
-    onBlockCommentAuthor: (SocialComment) -> Unit = {}
+    onBlockCommentAuthor: (SocialComment) -> Unit = {},
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var commentInput by remember { mutableStateOf("") }
@@ -2648,13 +2754,27 @@ fun SocialCommentsBottomSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = comment.authorName,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 13.sp,
-                                            color = RoyalMaroon,
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             modifier = Modifier.weight(1f)
-                                        )
+                                        ) {
+                                            Text(
+                                                text = comment.authorName,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 13.sp,
+                                                color = RoyalMaroon,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (SuperAdminIdentity.isSuperAdminUid(comment.authorId, verifiedSuperAdminUid)) {
+                                                SuperAdminVerifiedBadge(
+                                                    iconSize = 12.dp,
+                                                    testTag = "comment_super_admin_badge_${comment.id}"
+                                                )
+                                            }
+                                        }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = comment.timeAgo,
@@ -2684,10 +2804,14 @@ fun SocialCommentsBottomSheet(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
+                                    com.example.ui.components.ExpandableSamajText(
                                         text = comment.text,
+                                        color = TextDarkBrown,
                                         fontSize = 13.5.sp,
-                                        color = TextDarkBrown
+                                        lineHeight = 19.sp,
+                                        collapsedMaxLines = 4,
+                                        expandLabelColor = DeepSaffron,
+                                        testTag = "comment_text_expand_${comment.id}"
                                     )
                                 }
                             }

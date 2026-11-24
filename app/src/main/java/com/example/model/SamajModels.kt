@@ -1,5 +1,37 @@
 package com.example.model
 
+fun canonicalizeStateName(raw: String): String {
+    val clean = raw.trim().lowercase()
+    return when {
+        clean.contains("rajasthan") || clean.contains("राजस्थान") -> "राजस्थान (Rajasthan)"
+        clean.contains("madhya pradesh") || clean.contains("mp") || clean.contains("मध्य प्रदेश") -> "मध्य प्रदेश (Madhya Pradesh)"
+        clean.contains("gujarat") || clean.contains("गुजरात") -> "गुजरात (Gujarat)"
+        clean.contains("haryana") || clean.contains("हरियाणा") -> "हरियाणा (Haryana)"
+        clean.contains("delhi") || clean.contains("दिल्ली") -> "दिल्ली (Delhi)"
+        clean.contains("uttar pradesh") || clean.contains("up") || clean.contains("उत्तर प्रदेश") -> "उत्तर प्रदेश (Uttar Pradesh)"
+        clean.contains("maharashtra") || clean.contains("महाराष्ट्र") -> "महाराष्ट्र (Maharashtra)"
+        clean.contains("punjab") || clean.contains("पंजाब") -> "पंजाब (Punjab)"
+        else -> raw.trim().ifBlank { "राजस्थान (Rajasthan)" }
+    }
+}
+
+fun canonicalizeDistrictName(rawDistrict: String): String {
+    val clean = rawDistrict.trim().lowercase()
+    return when {
+        clean.contains("agar") || clean.contains("आगर") -> "आगर मालवा (Agar Malwa)"
+        clean.contains("jhalawar") || clean.contains("झालावाड़") -> "झालावाड़ (Jhalawar)"
+        clean.contains("jaipur") || clean.contains("जयपुर") -> "जयपुर (Jaipur)"
+        clean.contains("jodhpur") || clean.contains("जोधपुर") -> "जोधपुर (Jodhpur)"
+        clean.contains("udaipur") || clean.contains("उदयपुर") -> "उदयपुर (Udaipur)"
+        clean.contains("patan") || clean.contains("पाटन") -> "पाटन (Patan)"
+        clean.contains("ahmedabad") || clean.contains("अहमदाबाद") -> "अहमदाबाद (Ahmedabad)"
+        clean.contains("hisar") || clean.contains("हिसार") -> "हिसार (Hisar)"
+        clean.contains("karnal") || clean.contains("करनाल") -> "करनाल (Karnal)"
+        clean.contains("ujjain") || clean.contains("उज्जैन") -> "उज्जैन (Ujjain)"
+        else -> rawDistrict.trim()
+    }
+}
+
 enum class AreaType(val hindiLabel: String, val englishLabel: String) {
     RURAL("ग्रामीण (Rural)", "Rural"),
     URBAN("शहरी (Urban)", "Urban")
@@ -69,10 +101,18 @@ data class SamajMember(
     val adminState: String = "",
     val adminDistrict: String = "",
     val gender: MemberGender = MemberGender.UNSPECIFIED,
+    val genderLocked: Boolean = false,
     val latitude: Double? = null,
     val longitude: Double? = null,
     val locationUpdatedAtMillis: Long = 0L
 ) {
+    /**
+     * Once a user saves Male or Female for the first time, gender is permanently locked
+     * for self-edits and can only be modified after Super Admin approval.
+     */
+    val isGenderLocked: Boolean
+        get() = genderLocked || gender != MemberGender.UNSPECIFIED
+
     val formattedLocation: String
         get() = listOf(villageOrWard, tehsilOrCity, district, state)
             .filter { it.isNotBlank() }
@@ -89,6 +129,33 @@ data class SamajMember(
             return cleaned.firstOrNull()?.toString() ?: "ओ"
         }
 }
+
+enum class GenderChangeRequestStatus(val hindiLabel: String) {
+    PENDING("प्रतीक्षारत (Pending)"),
+    APPROVED("स्वीकृत (Approved)"),
+    REJECTED("अस्वीकृत (Rejected)");
+
+    companion object {
+        fun fromStoredValue(raw: String?): GenderChangeRequestStatus =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: PENDING
+    }
+}
+
+data class GenderChangeRequest(
+    val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userLocation: String = "",
+    val userPhone: String = "",
+    val currentGender: MemberGender = MemberGender.UNSPECIFIED,
+    val requestedGender: MemberGender = MemberGender.UNSPECIFIED,
+    val reason: String = "",
+    val status: GenderChangeRequestStatus = GenderChangeRequestStatus.PENDING,
+    val reviewedByUid: String = "",
+    val reviewNote: String = "",
+    val createdAtMillis: Long = 0L,
+    val reviewedAtMillis: Long = 0L
+)
 
 data class HistoryChapter(
     val id: String,
@@ -141,11 +208,20 @@ data class ChatMessage(
     val senderName: String,
     val text: String,
     val timeLabel: String,
-    val isRead: Boolean = true,
+    val isRead: Boolean = false,
     val mediaUrl: String = "",
     val mediaType: ChatMediaType = ChatMediaType.TEXT,
-    val createdAtMillis: Long = 0L
-)
+    val createdAtMillis: Long = 0L,
+    val seenByUids: List<String> = emptyList()
+) {
+    fun isSeenByOther(senderUid: String): Boolean {
+        if (isRead) return true
+        return seenByUids.any { it.isNotBlank() && it != senderUid }
+    }
+
+    fun seenOthersCount(senderUid: String): Int =
+        seenByUids.count { it.isNotBlank() && it != senderUid }
+}
 
 data class ChatRoom(
     val chatId: String,
@@ -162,20 +238,41 @@ data class ChatRoom(
     val districtName: String = "",
     val createdByAdminName: String = "",
     val isAutoJoined: Boolean = false,
-    val participantUids: List<String> = emptyList()
+    val participantUids: List<String> = emptyList(),
+    val lastMessageId: String = "",
+    val lastMessageText: String = "",
+    val lastMessageSenderId: String = "",
+    val lastMessageSenderName: String = "",
+    val lastMessageAtMillis: Long = 0L,
+    val lastMessageTimeLabel: String = ""
 ) {
     val lastMessagePreview: String
         get() {
-            val last = messages.lastOrNull() ?: return "जय माता जसमा जी की! संवाद शुरू करें..."
-            return when (last.mediaType) {
-                ChatMediaType.IMAGE -> if (last.text.isNotBlank()) "📷 ${last.text}" else "📷 फ़ोटो भेजी गई"
-                ChatMediaType.VIDEO -> if (last.text.isNotBlank()) "🎬 ${last.text}" else "🎬 वीडियो भेजा गया"
-                ChatMediaType.TEXT -> last.text.ifBlank { "जय माता जसमा जी की!" }
+            val last = messages.lastOrNull()
+            if (last != null) {
+                val body = com.example.ui.components.MediaTextSanitizer.safeChatPreviewBody(
+                    rawText = last.text,
+                    mediaType = last.mediaType
+                )
+                return if (last.senderName.isNotBlank()) "${last.senderName}: $body" else body
             }
+            if (lastMessageText.isNotBlank()) {
+                val safeBody = com.example.ui.components.MediaTextSanitizer.safeChatPreviewBody(
+                    rawText = lastMessageText,
+                    mediaType = ChatMediaType.TEXT
+                )
+                return if (lastMessageSenderName.isNotBlank()) {
+                    "$lastMessageSenderName: $safeBody"
+                } else {
+                    safeBody
+                }
+            }
+            return "जय माता जसमा जी की! संवाद शुरू करें..."
         }
 
     val lastMessageTime: String
-        get() = messages.lastOrNull()?.timeLabel ?: "अभी"
+        get() = messages.lastOrNull()?.timeLabel?.ifBlank { null }
+            ?: lastMessageTimeLabel.ifBlank { "अभी" }
 }
 
 object SamajSampleRepository {

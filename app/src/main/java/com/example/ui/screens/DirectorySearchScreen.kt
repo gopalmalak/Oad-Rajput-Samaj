@@ -80,6 +80,8 @@ import com.example.ui.components.AllIndiaGenderCountOnlyCard
 import com.example.ui.components.SamajEmptyStateCard
 import com.example.ui.components.SamajLoadingIndicator
 import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.SuperAdminIdentity
+import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.ui.components.UgcThreeDotsMenuButton
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -527,6 +529,7 @@ fun DirectorySearchScreen(
                         _DirectoryMemberCard(
                             member = member,
                             isCurrentUser = member.uid == uiState.currentUser.uid,
+                            isSuperAdmin = SuperAdminIdentity.isSuperAdminMember(member, uiState.verifiedSuperAdminUid),
                             onStartSecretChat = { onStartSecretChat(member) },
                             onStartVoiceCall = { onStartVoiceCall(member) },
                             onStartVideoCall = { onStartVideoCall(member) },
@@ -568,13 +571,27 @@ fun DirectorySearchScreen(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = m.fullName,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    color = RoyalMaroon,
-                                    fontWeight = FontWeight.ExtraBold
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = m.fullName,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        color = RoyalMaroon,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                            )
+                                if (SuperAdminIdentity.isSuperAdminMember(m, uiState.verifiedSuperAdminUid)) {
+                                    SuperAdminVerifiedBadge(
+                                        iconSize = 14.dp,
+                                        testTag = "directory_modal_super_admin_badge_${m.uid}"
+                                    )
+                                }
+                            }
                             val modalSubtitle = buildList {
                                 if (m.gotraOrLineage.isNotBlank()) add(m.gotraOrLineage)
                                 if (m.age > 0) add("आयु ${m.age} वर्ष")
@@ -940,6 +957,7 @@ private fun _StatCounterPill(label: String, count: Int) {
 private fun _DirectoryMemberCard(
     member: SamajMember,
     isCurrentUser: Boolean,
+    isSuperAdmin: Boolean = false,
     onStartSecretChat: () -> Unit,
     onStartVoiceCall: () -> Unit = {},
     onStartVideoCall: () -> Unit = {},
@@ -973,15 +991,27 @@ private fun _DirectoryMemberCard(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = if (isCurrentUser) "${member.fullName} (आप)" else member.fullName,
-                            color = RoyalMaroon,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier.weight(1f)
-                        )
+                        ) {
+                            Text(
+                                text = if (isCurrentUser) "${member.fullName} (आप)" else member.fullName,
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isSuperAdmin) {
+                                SuperAdminVerifiedBadge(
+                                    iconSize = 13.dp,
+                                    testTag = "directory_card_super_admin_badge_${member.uid}"
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(
                             color = SoftGoldCream,

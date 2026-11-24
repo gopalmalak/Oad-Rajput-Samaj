@@ -2,6 +2,7 @@ package com.example.model
 
 data class SocialComment(
     val id: String,
+    val authorId: String = "",
     val authorName: String,
     val authorLocation: String,
     val avatarStyleId: Int,

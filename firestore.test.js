@@ -561,4 +561,154 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
         .get()
     );
   });
+
+  it("enforces strict one-time gender lock on /users & /members and Super Admin approval on /gender_change_requests", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const superAdminDb = testEnv
+      .authenticatedContext("6H9FiZlPbmd6PTg3RrJ54hljcSC2", {
+        email: "GopalMalak71@gmail.com",
+        email_verified: true,
+      })
+      .firestore();
+    const now = pastDate();
+
+    // 1. First-time gender save on /users and /members succeeds
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").set({
+        uid: "alice",
+        fullName: "ठाकुर एलिस",
+        gender: "MALE",
+        genderLocked: true,
+        district: "जयपुर",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("members").doc("alice").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        fullName: "ठाकुर एलिस",
+        gender: "MALE",
+        genderLocked: true,
+        district: "जयपुर",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // 2. Owner can update non-gender fields while preserving locked gender
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        district: "जोधपुर",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("members").doc("alice").update({
+        district: "जोधपुर",
+        updatedAt: pastDate(),
+      })
+    );
+
+    // 3. Owner is BLOCKED from changing locked gender directly on /users or /members
+    await assertFails(
+      aliceDb.collection("users").doc("alice").update({
+        gender: "FEMALE",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertFails(
+      aliceDb.collection("members").doc("alice").update({
+        gender: "FEMALE",
+        updatedAt: pastDate(),
+      })
+    );
+
+    // 4. Forged APPROVED gender change request or same-gender request fails
+    await assertFails(
+      aliceDb.collection("gender_change_requests").doc("gcr_forged").set({
+        userId: "alice",
+        userName: "ठाकुर एलिस",
+        currentGender: "MALE",
+        requestedGender: "FEMALE",
+        reason: "गलती से चयन",
+        status: "APPROVED",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      aliceDb.collection("gender_change_requests").doc("gcr_same").set({
+        userId: "alice",
+        userName: "ठाकुर एलिस",
+        currentGender: "MALE",
+        requestedGender: "MALE",
+        reason: "अवैध",
+        status: "PENDING",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // 5. Valid PENDING gender change request by owner succeeds; other users cannot read it
+    await assertSucceeds(
+      aliceDb.collection("gender_change_requests").doc("gcr_alice_1").set({
+        userId: "alice",
+        userName: "ठाकुर एलिस",
+        userLocation: "जोधपुर, राजस्थान",
+        userPhone: "+919800000001",
+        currentGender: "MALE",
+        requestedGender: "FEMALE",
+        reason: "प्रोफाइल बनाते समय गलती से गलत जेंडर चुना गया था।",
+        status: "PENDING",
+        createdAtMillis: Date.now(),
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("gender_change_requests").where("userId", "==", "alice").get()
+    );
+    await assertFails(
+      bobDb.collection("gender_change_requests").doc("gcr_alice_1").get()
+    );
+    // Owner cannot self-approve their own request
+    await assertFails(
+      aliceDb.collection("gender_change_requests").doc("gcr_alice_1").update({
+        status: "APPROVED",
+        updatedAt: pastDate(),
+      })
+    );
+
+    // 6. Verified Super Admin can list/approve request AND update target user's locked gender
+    await assertSucceeds(
+      superAdminDb.collection("gender_change_requests").get()
+    );
+    await assertSucceeds(
+      superAdminDb.collection("gender_change_requests").doc("gcr_alice_1").update({
+        status: "APPROVED",
+        reviewedByUid: "6H9FiZlPbmd6PTg3RrJ54hljcSC2",
+        reviewNote: "सत्यापित व स्वीकृत",
+        reviewedAtMillis: Date.now(),
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      superAdminDb.collection("users").doc("alice").update({
+        gender: "FEMALE",
+        genderLocked: true,
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      superAdminDb.collection("members").doc("alice").update({
+        gender: "FEMALE",
+        genderLocked: true,
+        updatedAt: pastDate(),
+      })
+    );
+  });
 });
+

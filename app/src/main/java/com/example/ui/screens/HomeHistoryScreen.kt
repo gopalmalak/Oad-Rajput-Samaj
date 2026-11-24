@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +92,7 @@ import com.example.ui.components.SamajEmptyStateCard
 import com.example.ui.components.SamajLoadingIndicator
 import com.example.ui.components.NonGovtEntityDisclaimerBanner
 import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.SuperAdminIdentity
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -149,7 +152,9 @@ fun HomeHistoryScreen(
     onSelectLanguage: (AppLanguage) -> Unit = {},
     onReconnectWebSocket: () -> Unit = {},
     onStartRadarVoiceCall: (com.example.model.SamajMember) -> Unit = {},
-    onStartRadarVideoCall: (com.example.model.SamajMember) -> Unit = {}
+    onStartRadarVideoCall: (com.example.model.SamajMember) -> Unit = {},
+    onConsumeFocusedPost: () -> Unit = {},
+    onConsumeFocusedReel: () -> Unit = {}
 ) {
     // Interactive local state for Stories, Upload Modal, Comments Bottom Sheet, and local block fallback
     var activeStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
@@ -257,7 +262,10 @@ fun HomeHistoryScreen(
                 currentUserUid = activeUid,
                 isAdmin = uiState.isAdminLoggedIn,
                 onEditReel = onEditReel,
-                onDeleteReel = onDeleteReel
+                onDeleteReel = onDeleteReel,
+                focusedReelId = uiState.focusedReelId,
+                onConsumeFocusedReel = onConsumeFocusedReel,
+                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
             )
         } else if (uiState.homeFeedMode == 3) {
             DedicatedSamajStoriesScreen(
@@ -270,6 +278,7 @@ fun HomeHistoryScreen(
                 onToggleFollow = onToggleFollowAuthor,
                 onNavigateToProfileDashboard = onNavigateToProfileDashboard,
                 onBackToReelsPlayer = { onSelectHomeFeedMode(1) },
+                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -278,7 +287,20 @@ fun HomeHistoryScreen(
             val activeHomeBanners = remember(uiState.homeDynamicBanners) {
                 uiState.homeDynamicBanners.filter { it.isActive }
             }
+            val feedListState = rememberLazyListState()
+            LaunchedEffect(uiState.focusedPostId, uiState.homeFeedMode, visiblePosts) {
+                val targetPostId = uiState.focusedPostId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+                if (uiState.homeFeedMode == 0 && visiblePosts.isNotEmpty()) {
+                    val postIndex = visiblePosts.indexOfFirst { it.id == targetPostId }
+                    if (postIndex >= 0) {
+                        // Mode 0 has 2 header items (create-post banner + community feed header) before post items
+                        runCatching { feedListState.animateScrollToItem(2 + postIndex) }
+                        onConsumeFocusedPost()
+                    }
+                }
+            }
             LazyColumn(
+                state = feedListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -726,7 +748,11 @@ fun HomeHistoryScreen(
                                 onDeletePost = {
                                     onDeletePost(post.id)
                                 },
-                                authorPhotoUrl = matchedAuthorPhoto
+                                authorPhotoUrl = matchedAuthorPhoto,
+                                isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(
+                                    post.authorId,
+                                    uiState.verifiedSuperAdminUid
+                                )
                             )
                         }
                     }
@@ -1020,7 +1046,8 @@ fun HomeHistoryScreen(
                 activeStoryViewerIndex = null
                 showUploadStoryModal = true
             },
-            onDismiss = { activeStoryViewerIndex = null }
+            onDismiss = { activeStoryViewerIndex = null },
+            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
         )
     }
 
@@ -1050,7 +1077,8 @@ fun HomeHistoryScreen(
             onBlockCommentAuthor = { comment ->
                 locallyBlockedAuthorNames = locallyBlockedAuthorNames + comment.authorName
                 onBlockUser("", comment.authorName)
-            }
+            },
+            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
         )
     }
 
@@ -1068,7 +1096,8 @@ fun HomeHistoryScreen(
             onBlockCommentAuthor = { comment ->
                 locallyBlockedAuthorNames = locallyBlockedAuthorNames + comment.authorName
                 onBlockUser("", comment.authorName)
-            }
+            },
+            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
         )
     }
 

@@ -1,28 +1,104 @@
 # ==============================================================================
 # ProGuard / R8 Production Rules for Oad Rajput Samaj
-# Prevents release build crashes with Firebase, Firestore, Storage, Ads & JSON
+# Enables full R8 DEX code optimization & obfuscation for Play Console while
+# preserving every runtime-reflected, JNI, Compose, Serialization, Firebase,
+# WebRTC, Play App Update, and Model class/member safely.
 # ==============================================================================
 
-# Maintain line numbers and attributes for debugging Play Console stack traces
+# ------------------------------------------------------------------------------
+# 1. Stack Trace & Crashlytics / Play Console Deobfuscation
+# ------------------------------------------------------------------------------
 -keepattributes SourceFile,LineNumberTable
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -renamesourcefileattribute SourceFile
+-keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeInvisibleParameterAnnotations
 
 # ------------------------------------------------------------------------------
-# App Data Models & DTOs (Firestore / JSON Serialization)
+# 2. App Data Models, Enums & Manifest Entrypoints
 # ------------------------------------------------------------------------------
 -keep class com.example.model.** { *; }
--keep class com.example.data.** { *; }
+-keep class com.example.SamajApplication { *; }
+-keep class com.example.MainActivity { *; }
+-keep class com.example.call.IncomingCallActivity { *; }
+-keep class com.example.call.SamajCallForegroundService { *; }
+-keep class com.example.call.SamajFirebaseMessagingService { *; }
+
 -keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers class * {
     @androidx.annotation.Keep *;
 }
 
+# Preserve Kotlin / Java Enum values() and valueOf(String) for safe deserialization
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
 # ------------------------------------------------------------------------------
-# Firebase Core, Auth, Firestore & Storage
+# 3. Jetpack Compose & AndroidX Lifecycle / ViewModel
 # ------------------------------------------------------------------------------
--keep class com.google.firebase.** { *; }
--keep interface com.google.firebase.** { *; }
+# ViewModel constructors instantiated via ViewModelProvider reflection
+# (Methods and fields remain obfuscated & optimized by R8)
+-keepclassmembers class * extends androidx.lifecycle.ViewModel {
+    public <init>(...);
+}
+-keepclassmembers class * extends androidx.lifecycle.AndroidViewModel {
+    public <init>(...);
+}
+
+# Compose Runtime & UI reflection / Saver / Parcelable safety
+-keepclassmembers class androidx.compose.runtime.** {
+    public static ** *;
+}
+-keep class * implements androidx.compose.runtime.saveable.Saver { *; }
+-keep class * implements android.os.Parcelable {
+    public static final android.os.Parcelable$Creator *;
+}
+-dontwarn androidx.compose.**
+
+# ------------------------------------------------------------------------------
+# 4. Kotlin Metadata, Reflection, Coroutines & Kotlinx Serialization
+# ------------------------------------------------------------------------------
+-keep class kotlin.Metadata { *; }
+-keepclassmembers class kotlin.Metadata {
+    public <methods>;
+}
+-keepclassmembers class **$WhenMappings {
+    <fields>;
+}
+
+# Kotlinx Serialization (preserves @Serializable classes, Companion & $$serializer)
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.example.**$$serializer { *; }
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+}
+-if @kotlinx.serialization.Serializable class **
+-keepclasseswithmembers class <1>$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-dontwarn kotlinx.serialization.**
+
+# Kotlin Coroutines (ServiceLoader & AtomicFU/volatile fields)
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+-keepclassmembernames class kotlinx.** {
+    volatile <fields>;
+}
+-dontwarn kotlinx.coroutines.**
+-dontwarn kotlin.reflect.**
+
+# ------------------------------------------------------------------------------
+# 5. Firebase (Firestore, Auth, Storage, Messaging, Crashlytics)
+#    Note: Firebase AARs include official consumer ProGuard rules; targeted rules
+#    below protect reflection annotations while letting R8 optimize DEX code.
+# ------------------------------------------------------------------------------
 -keepclassmembers class * {
     @com.google.firebase.firestore.DocumentId *;
     @com.google.firebase.firestore.ServerTimestamp *;
@@ -31,13 +107,47 @@
     @com.google.firebase.firestore.IgnoreExtraProperties *;
 }
 -keep @com.google.firebase.firestore.IgnoreExtraProperties class * { *; }
--keepattributes RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
+-keep class * extends com.google.firebase.messaging.FirebaseMessagingService { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
 -dontwarn com.google.firebase.**
+-dontwarn com.google.protobuf.**
 -dontwarn io.grpc.**
 -dontwarn io.opencensus.**
+-dontwarn com.google.errorprone.**
+-dontwarn javax.annotation.**
 
 # ------------------------------------------------------------------------------
-# Google Mobile Ads (AdMob) & Play Services
+# 6. WebRTC Two-Way Audio/Video Engine (JNI @CalledByNative Safety)
+# ------------------------------------------------------------------------------
+# WebRTC native C++ libraries invoke Java classes/methods directly via JNI
+-keep class org.webrtc.** { *; }
+-keepclassmembers class * {
+    @org.webrtc.CalledByNative *;
+}
+-keepclassmembers class * {
+    native <methods>;
+}
+-dontwarn org.webrtc.**
+
+# ------------------------------------------------------------------------------
+# 7. Google Play In-App Updates (app-update / app-update-ktx)
+# ------------------------------------------------------------------------------
+-keep class com.google.android.play.core.appupdate.** { *; }
+-keep class com.google.android.play.core.install.** { *; }
+-keep class com.google.android.play.core.common.** { *; }
+-dontwarn com.google.android.play.core.**
+
+# ------------------------------------------------------------------------------
+# 8. AndroidX Credentials, Google Identity Sign-In & CameraX
+# ------------------------------------------------------------------------------
+-keep class androidx.credentials.playservices.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
+-dontwarn androidx.credentials.**
+-dontwarn androidx.camera.**
+
+# ------------------------------------------------------------------------------
+# 9. Google Mobile Ads (AdMob) & Play Services
 # ------------------------------------------------------------------------------
 -keep public class com.google.android.gms.ads.** {
     public *;
@@ -52,90 +162,21 @@
 }
 -dontwarn com.google.android.gms.ads.**
 -dontwarn com.google.ads.**
+-dontwarn com.google.android.gms.common.**
+-dontwarn android.adservices.**
+-dontwarn androidx.privacysandbox.**
 
 # ------------------------------------------------------------------------------
-# JSON / Gson / Kotlin Serialization / Moshi
+# 10. Networking (OkHttp / Okio), Coil & JSON (Gson)
 # ------------------------------------------------------------------------------
--keep class com.google.gson.** { *; }
--keep class * implements com.google.gson.TypeAdapter
--keep class * implements com.google.gson.TypeAdapterFactory
--keep class * implements com.google.gson.JsonSerializer
--keep class * implements com.google.gson.JsonDeserializer
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }
--keep,includedescriptorclasses class kotlinx.serialization.** { *; }
 -dontwarn com.google.gson.**
--dontwarn kotlinx.serialization.**
-
-# ------------------------------------------------------------------------------
-# Kotlin Coroutines & Reflection Metadata
-# ------------------------------------------------------------------------------
--keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
--keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
--keepclassmembernames class kotlinx.** {
-    volatile <fields>;
-}
--dontwarn kotlinx.coroutines.**
-
-# ------------------------------------------------------------------------------
-# AndroidX Credentials & Google Identity (Sign-In)
-# ------------------------------------------------------------------------------
--keep class androidx.credentials.** { *; }
--keep class com.google.android.libraries.identity.googleid.** { *; }
--dontwarn androidx.credentials.**
-
-# ------------------------------------------------------------------------------
-# ViewModels & Lifecycle (Prevent R8 reflection crashes on launch)
-# ------------------------------------------------------------------------------
--keep class com.example.viewmodel.** { *; }
--keep class * extends androidx.lifecycle.ViewModel {
-    <init>(...);
-}
--keep class * extends androidx.lifecycle.AndroidViewModel {
-    <init>(...);
-}
-
-# ------------------------------------------------------------------------------
-# Google Maps, Location & Play Services Base/Tasks
-# ------------------------------------------------------------------------------
--keep class com.google.android.gms.common.** { *; }
--keep class com.google.android.gms.tasks.** { *; }
--keep class com.google.android.gms.maps.** { *; }
--keep class com.google.android.gms.location.** { *; }
--dontwarn com.google.android.gms.common.**
--dontwarn com.google.android.gms.maps.**
--dontwarn com.google.android.gms.location.**
-
-# ------------------------------------------------------------------------------
-# Firestore Protobuf, gRPC, OkHttp, Privacy Sandbox & Coil
-# ------------------------------------------------------------------------------
--keep class com.google.protobuf.** { *; }
--keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
--keep class io.grpc.** { *; }
--keep class okhttp3.** { *; }
--keep class okio.** { *; }
--dontwarn com.google.protobuf.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn com.google.errorprone.**
--dontwarn javax.annotation.**
 -dontwarn org.conscrypt.**
--dontwarn android.adservices.**
--dontwarn androidx.privacysandbox.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
 -dontwarn coil.**
-
-# ------------------------------------------------------------------------------
-# Google Play In-App Updates (Play Core app-update / app-update-ktx)
-# ------------------------------------------------------------------------------
--keep class com.google.android.play.core.** { *; }
--dontwarn com.google.android.play.core.**
-
-# ------------------------------------------------------------------------------
-# WebRTC Two-Way Audio/Video Engine & Incoming Call Services
-# ------------------------------------------------------------------------------
--keep class org.webrtc.** { *; }
--dontwarn org.webrtc.**
--keep class com.example.call.** { *; }
--keep class com.google.firebase.messaging.** { *; }
--dontwarn com.google.firebase.messaging.**

@@ -92,6 +92,8 @@ import com.example.ui.components.InAppVideoPlayerBox
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
 import com.example.ui.components.RobustRemoteMediaImage
 import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.SuperAdminIdentity
+import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.ui.components.isRenderableMediaUrl
 import com.example.ui.components.isVideoMediaUrl
 import com.example.ui.components.toCoilImageModel
@@ -130,6 +132,7 @@ fun InstagramProfileContentGrid(
     modifier: Modifier = Modifier,
     activeUserUid: String = currentUser.uid,
     isAdmin: Boolean = false,
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
     onEditPost: (postId: String, title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
     onDeletePost: (String) -> Unit = {},
     onEditReel: (reelId: String, title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
@@ -368,6 +371,7 @@ fun InstagramProfileContentGrid(
         _SinglePostDetailDialog(
             post = post,
             canEditDelete = canManagePost,
+            verifiedSuperAdminUid = verifiedSuperAdminUid,
             onToggleLike = { onTogglePostLike(post.id) },
             onAddComment = { commentText -> onAddPostComment(post.id, commentText) },
             onEditPost = { title, subtitle, caption, newMediaUri ->
@@ -391,6 +395,7 @@ fun InstagramProfileContentGrid(
         _SingleReelDetailDialog(
             reel = reel,
             canEditDelete = canManageReel,
+            verifiedSuperAdminUid = verifiedSuperAdminUid,
             onToggleLike = { onToggleReelLike(reel.id) },
             onAddComment = { text -> onAddReelComment(reel.id, text) },
             onEditReel = { title, caption, audioTrack, newMediaUri ->
@@ -809,6 +814,7 @@ private fun _EmptyProfileContentPlaceholder(
 private fun _SinglePostDetailDialog(
     post: SocialPost,
     canEditDelete: Boolean,
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
     onToggleLike: () -> Unit,
     onAddComment: (String) -> Unit,
     onEditPost: (title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit,
@@ -855,12 +861,26 @@ private fun _SinglePostDetailDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            Text(
-                                text = post.authorName,
-                                fontWeight = FontWeight.Bold,
-                                color = RoyalMaroon,
-                                fontSize = 13.5.sp
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = post.authorName,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RoyalMaroon,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (SuperAdminIdentity.isSuperAdminUid(post.authorId, verifiedSuperAdminUid)) {
+                                    SuperAdminVerifiedBadge(
+                                        iconSize = 13.dp,
+                                        testTag = "profile_post_detail_super_admin_badge_${post.id}"
+                                    )
+                                }
+                            }
                             Text(
                                 text = "${post.authorLocation} • ${post.timeAgo}",
                                 fontSize = 11.sp,
@@ -978,30 +998,46 @@ private fun _SinglePostDetailDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Title & Caption
-                Text(
-                    text = post.bannerTitleHindi,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        color = RoyalMaroon,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp
-                    )
-                )
-                if (post.bannerSubtitleHindi.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
+                // Title & Caption (Sanitized + Compact Expandable)
+                val cleanDetailTitle = remember(post.bannerTitleHindi) {
+                    com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerTitleHindi)
+                }
+                val cleanDetailSubtitle = remember(post.bannerSubtitleHindi) {
+                    com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerSubtitleHindi)
+                }
+                if (cleanDetailTitle.isNotBlank()) {
                     Text(
-                        text = post.bannerSubtitleHindi,
+                        text = cleanDetailTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (cleanDetailSubtitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    com.example.ui.components.ExpandableSamajText(
+                        text = cleanDetailSubtitle,
+                        color = DeepSaffron,
                         fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = DeepSaffron
+                        collapsedMaxLines = 2,
+                        testTag = "profile_post_subtitle_expand_${post.id}"
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
+                com.example.ui.components.ExpandableSamajText(
                     text = post.captionHindi,
+                    color = TextDarkBrown,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
-                    color = TextDarkBrown
+                    collapsedMaxLines = 4,
+                    expandLabelColor = DeepSaffron,
+                    testTag = "profile_post_caption_expand_${post.id}"
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -1078,14 +1114,30 @@ private fun _SinglePostDetailDialog(
                             Column(modifier = Modifier.padding(8.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = comment.authorName,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        color = RoyalMaroon
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = comment.authorName,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = RoyalMaroon,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (SuperAdminIdentity.isSuperAdminUid(comment.authorId, verifiedSuperAdminUid)) {
+                                            SuperAdminVerifiedBadge(
+                                                iconSize = 11.dp,
+                                                testTag = "profile_comment_super_admin_badge_${comment.id}"
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = comment.timeAgo,
                                         fontSize = 10.sp,
@@ -1144,9 +1196,9 @@ private fun _SinglePostDetailDialog(
 
     // EDIT POST DIALOG (With Title, Subtitle, Caption & Real Image Picker)
     if (showEditPostDialog) {
-        var editedTitle by remember(post.id) { mutableStateOf(post.bannerTitleHindi) }
-        var editedSubtitle by remember(post.id) { mutableStateOf(post.bannerSubtitleHindi) }
-        var editedCaption by remember(post.id) { mutableStateOf(post.captionHindi) }
+        var editedTitle by remember(post.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerTitleHindi)) }
+        var editedSubtitle by remember(post.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerSubtitleHindi)) }
+        var editedCaption by remember(post.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.captionHindi)) }
         var editedMediaUri by remember(post.id) { mutableStateOf<String?>(null) }
 
         val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -1309,6 +1361,7 @@ private fun _SinglePostDetailDialog(
 private fun _SingleReelDetailDialog(
     reel: SocialReel,
     canEditDelete: Boolean,
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
     onToggleLike: () -> Unit,
     onAddComment: (String) -> Unit,
     onEditReel: (title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit,
@@ -1515,28 +1568,47 @@ private fun _SingleReelDetailDialog(
                             avatarStyleId = reel.avatarStyleId
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = reel.authorName,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.5.sp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = reel.authorName,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (SuperAdminIdentity.isSuperAdminUid(reel.authorId, verifiedSuperAdminUid)) {
+                                SuperAdminVerifiedBadge(
+                                    iconSize = 13.dp,
+                                    onDarkBackground = true,
+                                    testTag = "profile_reel_detail_super_admin_badge_${reel.id}"
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = reel.reelTitleHindi,
+                        text = com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reel.reelTitleHindi),
                         color = BrightGold,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(3.dp))
-                    Text(
+                    com.example.ui.components.ExpandableSamajText(
                         text = reel.captionHindi,
                         color = Color.White.copy(alpha = 0.9f),
                         fontSize = 11.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        lineHeight = 16.sp,
+                        collapsedMaxLines = 2,
+                        expandLabelColor = BrightGold,
+                        testTag = "profile_reel_caption_expand_${reel.id}"
                     )
                     Spacer(modifier = Modifier.height(6.dp))
 
@@ -1558,8 +1630,8 @@ private fun _SingleReelDetailDialog(
     }
 
     if (showEditReelDialog) {
-        var editedTitle by remember(reel.id) { mutableStateOf(reel.reelTitleHindi) }
-        var editedCaption by remember(reel.id) { mutableStateOf(reel.captionHindi) }
+        var editedTitle by remember(reel.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reel.reelTitleHindi)) }
+        var editedCaption by remember(reel.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reel.captionHindi)) }
         var editedAudio by remember(reel.id) { mutableStateOf(reel.audioTrackName) }
         var editedMediaUri by remember(reel.id) { mutableStateOf<String?>(null) }
 

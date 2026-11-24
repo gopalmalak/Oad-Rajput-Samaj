@@ -103,6 +103,7 @@ import com.example.model.AppOpenPopupBannerConfig
 import com.example.model.CallType
 import com.example.model.LocalizedUiStrings
 import com.example.model.SamajServiceModule
+import com.example.notifications.SamajNotificationHelper
 import com.example.ui.components.AdMobConfig
 import com.example.ui.components.AdminEmailPasswordLoginDialog
 import com.example.ui.components.BannerAdView
@@ -160,6 +161,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private var playInAppUpdateController: PlayInAppUpdateController? = null
     private var pendingCallAction by mutableStateOf<Pair<String, String>?>(null)
+    private var pendingNotificationDeepLink by mutableStateOf<Pair<String, String>?>(null)
 
     private val playUpdateResultLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -180,7 +182,9 @@ class MainActivity : ComponentActivity() {
         }
 
         runCatching { enableEdgeToEdge() }
+        runCatching { SamajNotificationHelper.ensureNotificationChannels(this) }
         handleCallActionIntent(intent)
+        handleNotificationDeepLinkIntent(intent)
 
         // Initialize Google Play In-App Update (Flexible flow) safely — never crashes on non-Play/offline
         val updateController = runCatching {
@@ -200,6 +204,8 @@ class MainActivity : ComponentActivity() {
                     OadRajputSamajAppRoot(
                         pendingCallAction = pendingCallAction,
                         onConsumePendingCallAction = { pendingCallAction = null },
+                        pendingNotificationDeepLink = pendingNotificationDeepLink,
+                        onConsumePendingNotificationDeepLink = { pendingNotificationDeepLink = null },
                         onCheckForPlayUpdate = { onResult ->
                             val ctrl = playInAppUpdateController
                             if (ctrl != null) {
@@ -230,6 +236,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleCallActionIntent(intent)
+        handleNotificationDeepLinkIntent(intent)
     }
 
     private fun handleCallActionIntent(intent: Intent?) {
@@ -238,6 +245,16 @@ class MainActivity : ComponentActivity() {
         if (action.isNotBlank() && callId.isNotBlank()) {
             pendingCallAction = action to callId
             intent?.removeExtra(com.example.call.SamajCallForegroundService.EXTRA_CALL_ACTION)
+        }
+    }
+
+    private fun handleNotificationDeepLinkIntent(intent: Intent?) {
+        val deepLinkType = intent?.getStringExtra(SamajNotificationHelper.EXTRA_DEEP_LINK_TYPE).orEmpty()
+        val targetId = intent?.getStringExtra(SamajNotificationHelper.EXTRA_DEEP_LINK_TARGET_ID).orEmpty()
+        if (deepLinkType.isNotBlank() && targetId.isNotBlank()) {
+            pendingNotificationDeepLink = deepLinkType to targetId
+            intent?.removeExtra(SamajNotificationHelper.EXTRA_DEEP_LINK_TYPE)
+            intent?.removeExtra(SamajNotificationHelper.EXTRA_DEEP_LINK_TARGET_ID)
         }
     }
 
@@ -261,6 +278,8 @@ fun OadRajputSamajAppRoot(
     samajViewModel: SamajViewModel = viewModel(),
     pendingCallAction: Pair<String, String>? = null,
     onConsumePendingCallAction: () -> Unit = {},
+    pendingNotificationDeepLink: Pair<String, String>? = null,
+    onConsumePendingNotificationDeepLink: () -> Unit = {},
     onCheckForPlayUpdate: ((String) -> Unit) -> Unit = {}
 ) {
     val uiState by samajViewModel.uiState.collectAsStateWithLifecycle()
@@ -459,6 +478,16 @@ fun OadRajputSamajAppRoot(
             samajViewModel.declineIncomingCallById(callId)
         }
         onConsumePendingCallAction()
+    }
+
+    LaunchedEffect(signedInUser.uid, pendingNotificationDeepLink) {
+        val linkPair = pendingNotificationDeepLink ?: return@LaunchedEffect
+        val (deepLinkType, targetId) = linkPair
+        if (deepLinkType.equals(SamajNotificationHelper.TYPE_REEL, ignoreCase = true)) {
+            showDedicatedStoriesInReelsTab = false
+        }
+        samajViewModel.handleNotificationDeepLink(deepLinkType, targetId)
+        onConsumePendingNotificationDeepLink()
     }
 
     val activeCall = uiState.activeCallSession
@@ -686,7 +715,9 @@ fun OadRajputSamajAppRoot(
                                 },
                                 onStartRadarVideoCall = { member ->
                                     samajViewModel.startDirectCall(member, CallType.VIDEO)
-                                }
+                                },
+                                onConsumeFocusedPost = { samajViewModel.focusPostById(null) },
+                                onConsumeFocusedReel = { samajViewModel.focusReelById(null) }
                             )
                         }
                     }
@@ -731,7 +762,9 @@ fun OadRajputSamajAppRoot(
                                 },
                                 onDeleteReel = { reel ->
                                     samajViewModel.deleteReel(reel.id)
-                                }
+                                },
+                                focusedReelId = uiState.focusedReelId,
+                                onConsumeFocusedReel = { samajViewModel.focusReelById(null) }
                             )
                         }
                         if (activeReelsTabStoryViewerIndex != null) {
@@ -853,6 +886,7 @@ fun OadRajputSamajAppRoot(
                             onToggleDigitalIdOrientation = samajViewModel::toggleDigitalIdOrientation,
                             onSetShowDigitalIdModal = samajViewModel::setShowDigitalIdModalInProfile,
                             onUpdateBloodDonorStatus = samajViewModel::updateCurrentUserBloodDonorProfile,
+                            onSubmitGenderChangeRequest = samajViewModel::submitGenderChangeRequest,
                             onDeleteAccountAndData = samajViewModel::deleteCurrentUserAccountAndData
                         )
                     }
@@ -891,8 +925,23 @@ fun OadRajputSamajAppRoot(
             releaseNotesHindi = uiState.versionControlConfig.releaseNotesHindi,
             playStoreUrl = uiState.versionControlConfig.playStoreUrl,
             onSimulateUpdateToLatest = {
-                samajViewModel.setSimulatedClientVersionCode(10)
+                samajViewModel.setSimulatedClientVersionCode(11)
             }
+        )
+    }
+
+    // MANDATORY POST-OTP LOGIN BIO-DATA & MOBILE NUMBER UPDATE MODAL PANEL
+    val showPostLoginBioModal = uiState.showPostLoginBioDataModal &&
+        !uiState.isShowingAdminDashboard &&
+        !uiState.isShowingLoginScreen &&
+        !uiState.maintenanceConfig.isMaintenanceModeEnabled &&
+        !isClientOutdated
+
+    if (showPostLoginBioModal) {
+        com.example.ui.components.PostLoginBioDataModalDialog(
+            currentUser = uiState.currentUser,
+            serverValidationError = uiState.bioDataValidationError,
+            onSaveBioData = samajViewModel::savePostLoginBioData
         )
     }
 
@@ -901,6 +950,7 @@ fun OadRajputSamajAppRoot(
         !uiState.hasDismissedPopupBannerInSession &&
         !uiState.isShowingAdminDashboard &&
         !uiState.isShowingLoginScreen &&
+        !showPostLoginBioModal &&
         !uiState.maintenanceConfig.isMaintenanceModeEnabled &&
         !isClientOutdated &&
         uiState.incomingEmergencyAlert == null &&
