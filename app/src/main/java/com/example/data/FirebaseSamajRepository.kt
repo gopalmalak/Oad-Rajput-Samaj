@@ -315,9 +315,24 @@ class FirebaseSamajRepository(context: Context) {
         val safeUid = uid.ifBlank { "member" }
         val mimeType = runCatching { appContext.contentResolver.getType(localUri) }.getOrNull().orEmpty()
         val uriStr = localUri.toString().lowercase(Locale.ROOT)
+        val hasVideoTrack = if (mimeType.isBlank()) {
+            runCatching {
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(appContext, localUri)
+                    retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+                } finally {
+                    retriever.release()
+                }
+            }.getOrDefault(false)
+        } else {
+            false
+        }
         val isVideo = mimeType.startsWith("video/", ignoreCase = true) ||
+            hasVideoTrack ||
             uriStr.contains("/video/") ||
             uriStr.endsWith(".mp4") ||
+            uriStr.endsWith(".m4v") ||
             uriStr.endsWith(".mov") ||
             uriStr.endsWith(".webm") ||
             uriStr.endsWith(".3gp") ||
@@ -330,12 +345,6 @@ class FirebaseSamajRepository(context: Context) {
                     resolvedMime.contains("webm", ignoreCase = true) -> "webm"
                     resolvedMime.contains("3gpp", ignoreCase = true) -> "3gp"
                     else -> "mp4"
-                }
-                val fileSizeBytes = runCatching {
-                    appContext.contentResolver.openAssetFileDescriptor(localUri, "r")?.use { it.length } ?: -1L
-                }.getOrDefault(-1L)
-                if (fileSizeBytes > 50L * 1024L * 1024L) {
-                    return Result.failure(IllegalArgumentException("वीडियो फ़ाइल 50 MB से छोटी होनी चाहिए।"))
                 }
                 val storageRef = FirebaseStorage.getInstance().reference
                     .child("$folder/$safeUid/${UUID.randomUUID()}.$ext")
@@ -959,6 +968,11 @@ class FirebaseSamajRepository(context: Context) {
                         mediaType = doc.str("mediaType").ifBlank {
                             if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
                         },
+                        mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
+                        overlayText = doc.str("overlayText"),
+                        overlayEmoji = doc.str("overlayEmoji"),
+                        overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
+                        overlayPosition = doc.str("overlayPosition", "CENTER"),
                         comments = doc.parseComments()
                     )
                 }.sortedWith(compareByDescending<Pair<Long, SocialPost>> { it.first }.thenByDescending { it.second.id })
@@ -999,6 +1013,11 @@ class FirebaseSamajRepository(context: Context) {
             "viewsCount" to 1,
             "visualThemeId" to post.visualThemeId,
             "useMaaJasmaPhoto" to post.useMaaJasmaPhoto,
+            "mediaFilterId" to post.mediaFilterId,
+            "overlayText" to post.overlayText,
+            "overlayEmoji" to post.overlayEmoji,
+            "overlayTextColorHex" to post.overlayTextColorHex,
+            "overlayPosition" to post.overlayPosition,
             "likedByUids" to emptyList<String>(),
             "comments" to emptyList<Map<String, Any>>(),
             "createdAt" to FieldValue.serverTimestamp(),
@@ -1129,8 +1148,21 @@ class FirebaseSamajRepository(context: Context) {
                         useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
                         mediaUrl = doc.str("mediaUrl"),
                         mediaType = doc.str("mediaType").ifBlank {
-                            if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
+                            val rawUrl = doc.str("mediaUrl")
+                            when {
+                                com.example.ui.components.isVideoMediaUrl(rawUrl) -> "VIDEO"
+                                rawUrl.isNotBlank() -> "IMAGE"
+                                else -> "TEXT"
+                            }
                         },
+                        mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
+                        overlayText = doc.str("overlayText"),
+                        overlayEmoji = doc.str("overlayEmoji"),
+                        overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
+                        overlayPosition = doc.str("overlayPosition", "CENTER"),
+                        audioArtistName = doc.str("audioArtistName"),
+                        audioPreviewUrl = doc.str("audioPreviewUrl"),
+                        audioArtworkUrl = doc.str("audioArtworkUrl"),
                         comments = doc.parseComments()
                     )
                 }.sortedWith(compareByDescending<Pair<Long, SocialReel>> { it.first }.thenByDescending { it.second.id })
@@ -1169,6 +1201,14 @@ class FirebaseSamajRepository(context: Context) {
             "sharesCount" to 0,
             "visualThemeId" to reel.visualThemeId,
             "useMaaJasmaPhoto" to reel.useMaaJasmaPhoto,
+            "mediaFilterId" to reel.mediaFilterId,
+            "overlayText" to reel.overlayText,
+            "overlayEmoji" to reel.overlayEmoji,
+            "overlayTextColorHex" to reel.overlayTextColorHex,
+            "overlayPosition" to reel.overlayPosition,
+            "audioArtistName" to reel.audioArtistName,
+            "audioPreviewUrl" to reel.audioPreviewUrl,
+            "audioArtworkUrl" to reel.audioArtworkUrl,
             "likedByUids" to emptyList<String>(),
             "comments" to emptyList<Map<String, Any>>(),
             "createdAt" to FieldValue.serverTimestamp(),
@@ -1292,7 +1332,16 @@ class FirebaseSamajRepository(context: Context) {
                         mediaUrl = doc.str("mediaUrl"),
                         mediaType = doc.str("mediaType").ifBlank {
                             if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
-                        }
+                        },
+                        mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
+                        overlayText = doc.str("overlayText"),
+                        overlayEmoji = doc.str("overlayEmoji"),
+                        overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
+                        overlayPosition = doc.str("overlayPosition", "CENTER"),
+                        audioTrackName = doc.str("audioTrackName"),
+                        audioArtistName = doc.str("audioArtistName"),
+                        audioPreviewUrl = doc.str("audioPreviewUrl"),
+                        audioArtworkUrl = doc.str("audioArtworkUrl")
                     )
                 }.sortedByDescending { it.id }
             }
@@ -1327,6 +1376,15 @@ class FirebaseSamajRepository(context: Context) {
             "viewsCount" to 1,
             "visualThemeId" to story.visualThemeId,
             "useMaaJasmaPhoto" to story.useMaaJasmaPhoto,
+            "mediaFilterId" to story.mediaFilterId,
+            "overlayText" to story.overlayText,
+            "overlayEmoji" to story.overlayEmoji,
+            "overlayTextColorHex" to story.overlayTextColorHex,
+            "overlayPosition" to story.overlayPosition,
+            "audioTrackName" to story.audioTrackName,
+            "audioArtistName" to story.audioArtistName,
+            "audioPreviewUrl" to story.audioPreviewUrl,
+            "audioArtworkUrl" to story.audioArtworkUrl,
             "createdAt" to FieldValue.serverTimestamp()
         )
         db.collection("stories").document(docId).set(data).await()
@@ -2812,11 +2870,11 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 12, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.11", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 13, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.12", isForceUpdateActive = false)
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 12,
+                    currentClientVersionCode = 13,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.11"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.12"),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -2825,7 +2883,7 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 12, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.11", isForceUpdateActive = false))
+                emit(AppVersionControlConfig(currentClientVersionCode = 13, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.12", isForceUpdateActive = false))
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {

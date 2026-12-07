@@ -132,6 +132,11 @@ service cloud.firestore {
         && isOptionalString(data, 'bannerSubtitleHindi', 300)
         && isOptionalString(data, 'mediaUrl', 600000)
         && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['TEXT', 'IMAGE', 'VIDEO']))
+        && isOptionalString(data, 'mediaFilterId', 40)
+        && isOptionalString(data, 'overlayText', 300)
+        && isOptionalString(data, 'overlayEmoji', 32)
+        && isOptionalString(data, 'overlayTextColorHex', 16)
+        && isOptionalString(data, 'overlayPosition', 24)
         && data.likesCount is int && data.likesCount >= 0
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -146,6 +151,15 @@ service cloud.firestore {
         && isOptionalString(data, 'captionHindi', 2000)
         && isOptionalString(data, 'mediaUrl', 600000)
         && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['TEXT', 'IMAGE', 'VIDEO']))
+        && isOptionalString(data, 'mediaFilterId', 40)
+        && isOptionalString(data, 'overlayText', 300)
+        && isOptionalString(data, 'overlayEmoji', 32)
+        && isOptionalString(data, 'overlayTextColorHex', 16)
+        && isOptionalString(data, 'overlayPosition', 24)
+        && isOptionalString(data, 'audioTrackName', 200)
+        && isOptionalString(data, 'audioArtistName', 160)
+        && isOptionalString(data, 'audioPreviewUrl', 1000)
+        && isOptionalString(data, 'audioArtworkUrl', 1000)
         && data.likesCount is int && data.likesCount >= 0
         && data.viewsCount is int && data.viewsCount >= 0
         && isValidTimestamp(data.createdAt)
@@ -161,8 +175,34 @@ service cloud.firestore {
         && isOptionalString(data, 'subtitleHindi', 500)
         && isOptionalString(data, 'mediaUrl', 600000)
         && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['TEXT', 'IMAGE', 'VIDEO']))
+        && isOptionalString(data, 'mediaFilterId', 40)
+        && isOptionalString(data, 'overlayText', 300)
+        && isOptionalString(data, 'overlayEmoji', 32)
+        && isOptionalString(data, 'overlayTextColorHex', 16)
+        && isOptionalString(data, 'overlayPosition', 24)
+        && isOptionalString(data, 'audioTrackName', 200)
+        && isOptionalString(data, 'audioArtistName', 160)
+        && isOptionalString(data, 'audioPreviewUrl', 1000)
+        && isOptionalString(data, 'audioArtworkUrl', 1000)
         && data.viewsCount is int && data.viewsCount >= 0
         && isValidTimestamp(data.createdAt);
+    }
+
+    function isSafeAppendOnlyComments() {
+      return !('comments' in request.resource.data.diff(resource.data).affectedKeys())
+        || (
+          incoming().comments is list
+          && (!('comments' in existing()) || incoming().comments.size() >= existing().comments.size())
+        );
+    }
+
+    function isCallParticipant(callId) {
+      let callData = get(/databases/$(database)/documents/calls/$(callId)).data;
+      return callData.isGroupCall == true
+        || request.auth.uid == callData.callerUid
+        || request.auth.uid == callData.calleeUid
+        || request.auth.uid in callData.participantUids
+        || isAdmin();
     }
 
     function isValidAnnouncement(data) {
@@ -299,18 +339,21 @@ service cloud.firestore {
         && isValidPost(incoming());
       allow update: if isValidId(postId) && isSignedIn() && (
         (
-          (isOwner(existing().ownerUid) || isAdmin())
+          (isOwner(existing().ownerUid) || isSuperAdmin())
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && isValidPost(incoming())
         ) || (
           isPublicVisibility(existing())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'likedByUids', 'comments', 'sharesCount', 'viewsCount', 'updatedAt'])
           && incoming().likesCount is int && incoming().likesCount >= 0
+          && isSafeAppendOnlyComments()
           && isValidTimestamp(incoming().updatedAt)
         )
       );
-      allow delete: if isValidId(postId) && (isOwner(existing().ownerUid) || isAdmin());
+      allow delete: if isValidId(postId) && (isOwner(existing().ownerUid) || isSuperAdmin());
     }
 
     match /reels/{reelId} {
@@ -322,18 +365,21 @@ service cloud.firestore {
         && isValidReel(incoming());
       allow update: if isValidId(reelId) && isSignedIn() && (
         (
-          (isOwner(existing().ownerUid) || isAdmin())
+          (isOwner(existing().ownerUid) || isSuperAdmin())
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && isValidReel(incoming())
         ) || (
           isPublicVisibility(existing())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'likedByUids', 'comments', 'viewsCount', 'updatedAt'])
           && incoming().likesCount is int && incoming().likesCount >= 0
+          && isSafeAppendOnlyComments()
           && isValidTimestamp(incoming().updatedAt)
         )
       );
-      allow delete: if isValidId(reelId) && (isOwner(existing().ownerUid) || isAdmin());
+      allow delete: if isValidId(reelId) && (isOwner(existing().ownerUid) || isSuperAdmin());
     }
 
     match /stories/{storyId} {
@@ -344,13 +390,20 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && isValidStory(incoming());
       allow update: if isValidId(storyId) && isSignedIn() && (
-        isOwner(existing().ownerUid) || isAdmin() || (
+        (
+          (isOwner(existing().ownerUid) || isSuperAdmin())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && isValidStory(incoming())
+        ) || (
           isPublicVisibility(existing())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount'])
           && incoming().viewsCount is int && incoming().viewsCount >= existing().viewsCount
         )
       );
-      allow delete: if isValidId(storyId) && (isOwner(existing().ownerUid) || isAdmin());
+      allow delete: if isValidId(storyId) && (isOwner(existing().ownerUid) || isSuperAdmin());
     }
 
     // =========================================================================
@@ -535,10 +588,22 @@ service cloud.firestore {
         && isValidChatRoom(incoming());
       allow update: if isValidId(roomId)
         && isSignedIn()
-        && (existing().isGroup == true || request.auth.uid in existing().participantUids || isAdmin())
         && incoming().chatId == existing().chatId
         && incoming().createdAt == existing().createdAt
-        && isValidChatRoom(incoming());
+        && isValidChatRoom(incoming())
+        && (
+          isAdmin() || (
+            (existing().isGroup == true || request.auth.uid in existing().participantUids)
+            && incoming().title == existing().title
+            && incoming().isGroup == existing().isGroup
+            && incoming().type == existing().type
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'participantUids', 'memberCount', 'lastMessageId', 'lastMessageText',
+              'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageAtMillis',
+              'lastMessage', 'lastMessageTime', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if isValidId(roomId) && isAdmin();
 
       match /messages/{messageId} {
@@ -557,9 +622,12 @@ service cloud.firestore {
           )
           && isValidChatMessage(incoming());
         allow update: if isValidId(messageId) && isSignedIn() && (
-          isOwner(existing().senderId) ||
-          isAdmin() ||
           (
+            (isOwner(existing().senderId) || isSuperAdmin())
+            && incoming().senderId == existing().senderId
+            && incoming().createdAt == existing().createdAt
+            && isValidChatMessage(incoming())
+          ) || (
             (
               get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.isGroup == true ||
               request.auth.uid in get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.participantUids
@@ -568,7 +636,7 @@ service cloud.firestore {
             incoming().seenByUids is list
           )
         );
-        allow delete: if isValidId(messageId) && (isOwner(existing().senderId) || isAdmin());
+        allow delete: if isValidId(messageId) && (isOwner(existing().senderId) || isSuperAdmin());
       }
     }
 
@@ -681,17 +749,19 @@ service cloud.firestore {
       allow delete: if isValidId(callId) && (request.auth.uid == existing().callerUid || isAdmin());
 
       match /candidates/{candidateId} {
-        allow get, list: if isSignedIn();
+        allow get, list: if isSignedIn() && isCallParticipant(callId);
         allow create: if isValidId(candidateId)
           && isSignedIn()
+          && isCallParticipant(callId)
           && incoming().senderUid == request.auth.uid;
         allow delete: if isValidId(candidateId) && (isOwner(existing().senderUid) || isAdmin());
       }
 
       match /signals/{signalId} {
-        allow get, list: if isSignedIn();
+        allow get, list: if isSignedIn() && isCallParticipant(callId);
         allow create: if isValidId(signalId)
           && isSignedIn()
+          && isCallParticipant(callId)
           && incoming().senderUid == request.auth.uid;
         allow delete: if isValidId(signalId) && (isOwner(existing().senderUid) || isAdmin());
       }

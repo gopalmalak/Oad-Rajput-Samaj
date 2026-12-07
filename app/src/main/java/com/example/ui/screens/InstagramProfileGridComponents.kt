@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -287,7 +289,7 @@ fun InstagramProfileContentGrid(
                 if (userReels.isEmpty()) {
                     _EmptyProfileContentPlaceholder(
                         title = "अभी तक कोई रील अपलोड नहीं की है",
-                        subtitle = "माता जसमा आरती या समाज की १५-६० सेकंड की गौरव रील अपलोड करें।",
+                        subtitle = "माता जसमा आरती या समाज की कोई भी गौरव रील या वीडियो अपलोड करें।",
                         actionLabel = "🎬 नई रील अपलोड करें",
                         onAction = onOpenCreateContent
                     )
@@ -366,8 +368,7 @@ fun InstagramProfileContentGrid(
     if (activeDetailPost != null) {
         val post = activeDetailPost
         val canManagePost = isAdmin ||
-            (post.authorId.isNotBlank() && (post.authorId == activeUserUid || post.authorId == currentUser.uid)) ||
-            userPosts.any { it.id == post.id }
+            (post.authorId.isNotBlank() && activeUserUid.isNotBlank() && post.authorId == activeUserUid)
         _SinglePostDetailDialog(
             post = post,
             canEditDelete = canManagePost,
@@ -390,8 +391,7 @@ fun InstagramProfileContentGrid(
     if (activeDetailReel != null) {
         val reel = activeDetailReel
         val canManageReel = isAdmin ||
-            (reel.authorId.isNotBlank() && (reel.authorId == activeUserUid || reel.authorId == currentUser.uid)) ||
-            userReels.any { it.id == reel.id }
+            (reel.authorId.isNotBlank() && activeUserUid.isNotBlank() && reel.authorId == activeUserUid)
         _SingleReelDetailDialog(
             reel = reel,
             canEditDelete = canManageReel,
@@ -828,25 +828,27 @@ private fun _SinglePostDetailDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
             color = CardPureWhite,
-            border = BorderStroke(2.dp, HeritageGold),
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .padding(vertical = 24.dp)
+            modifier = Modifier.fillMaxSize()
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
             ) {
                 // Header Row
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -896,9 +898,10 @@ private fun _SinglePostDetailDialog(
 
                 // Owner Edit & Delete Action Row (Always Visible for Own Posts in Profile View)
                 if (canEditDelete) {
-                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
@@ -951,18 +954,21 @@ private fun _SinglePostDetailDialog(
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Post Media (Real Video / Image / Maa Jasma — Zero Blank Boxes for Text-Only Posts)
+                // Edge-to-Edge Full-Width Post Media (Real Video / Image / Maa Jasma + Saved Filter & Creative Overlays)
                 val hasRealPostMedia = isRenderableMediaUrl(post.mediaUrl)
                 val isPostVideo = isVideoMediaUrl(post.mediaUrl, post.mediaType)
-                if (hasRealPostMedia || post.useMaaJasmaPhoto) {
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.5.dp, HeritageGold),
-                        modifier = Modifier.fillMaxWidth()
+                val postFilter = remember(post.mediaFilterId) {
+                    com.example.ui.components.MediaVisualFilter.fromId(post.mediaFilterId)
+                }
+                val hasCreativeOverlay = post.overlayText.isNotBlank() || post.overlayEmoji.isNotBlank() || postFilter != com.example.ui.components.MediaVisualFilter.ORIGINAL
+                if (hasRealPostMedia || post.useMaaJasmaPhoto || hasCreativeOverlay) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
                     ) {
                         if (hasRealPostMedia && isPostVideo) {
                             InAppVideoPlayerBox(
@@ -970,33 +976,49 @@ private fun _SinglePostDetailDialog(
                                 autoPlay = true,
                                 loop = true,
                                 showControls = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(240.dp)
+                                modifier = Modifier.fillMaxSize()
                             )
                         } else if (hasRealPostMedia) {
                             RobustRemoteMediaImage(
                                 url = post.mediaUrl,
                                 contentDescription = post.bannerTitleHindi,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(230.dp)
+                                colorFilter = postFilter.toColorFilter(),
+                                modifier = Modifier.fillMaxSize()
                             )
-                        } else {
+                        } else if (post.useMaaJasmaPhoto) {
                             Image(
                                 painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                                 contentDescription = post.bannerTitleHindi,
                                 contentScale = ContentScale.Crop,
+                                colorFilter = postFilter.toColorFilter(),
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(220.dp)
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(listOf(Color(0xFF2D0A10), DeepMaroon, DeepSaffron))
+                                    )
                             )
                         }
+                        com.example.ui.components.MediaCreativeOverlayLayer(
+                            mediaFilterId = post.mediaFilterId,
+                            overlayText = post.overlayText,
+                            overlayEmoji = post.overlayEmoji,
+                            overlayTextColorHex = post.overlayTextColorHex,
+                            overlayPosition = post.overlayPosition,
+                            applyVideoTintOverlay = (hasRealPostMedia && isPostVideo) || (!hasRealPostMedia && !post.useMaaJasmaPhoto)
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
 
                 // Title & Caption (Sanitized + Compact Expandable)
                 val cleanDetailTitle = remember(post.bannerTitleHindi) {
@@ -1190,6 +1212,7 @@ private fun _SinglePostDetailDialog(
                         Text("भेजें", fontWeight = FontWeight.Bold)
                     }
                 }
+                }
             }
         }
     }
@@ -1376,191 +1399,201 @@ private fun _SingleReelDetailDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = Color.Black,
-            border = BorderStroke(2.dp, BrightGold),
+        Box(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .height(580.dp)
+                .fillMaxSize()
+                .background(Color.Black)
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                // Background Media / Video / Murti / Theme
-                val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-                val isReelVideo = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
-                if (hasRealReelMedia && isReelVideo) {
-                    InAppVideoPlayerBox(
-                        videoUrl = reel.mediaUrl,
-                        autoPlay = true,
-                        loop = true,
-                        showControls = true,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (hasRealReelMedia) {
-                    RobustRemoteMediaImage(
-                        url = reel.mediaUrl,
-                        contentDescription = reel.reelTitleHindi,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (reel.useMaaJasmaPhoto) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
-                        contentDescription = reel.reelTitleHindi,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(listOf(DeepMaroon, RoyalMaroon, DeepSaffron))
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircleFilled,
-                            contentDescription = null,
-                            tint = BrightGold.copy(alpha = 0.5f),
-                            modifier = Modifier.size(72.dp)
-                        )
-                    }
-                }
-
-                // Dark Vignette
+            // Background Media / Video / Murti / Theme + Saved Filter, Overlays & Streaming Music
+            val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
+            val isReelVideo = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
+            val hasReelMusic = reel.audioPreviewUrl.isNotBlank()
+            var isProfileReelMusicMuted by remember(reel.id) { mutableStateOf(false) }
+            var isProfileReelVideoPlaying by remember(reel.id) { mutableStateOf(true) }
+            val reelFilter = remember(reel.mediaFilterId) {
+                com.example.ui.components.MediaVisualFilter.fromId(reel.mediaFilterId)
+            }
+            if (hasReelMusic) {
+                com.example.ui.components.BackgroundMusicStreamPlayer(
+                    audioUrl = reel.audioPreviewUrl,
+                    isPlaying = !isReelVideo || isProfileReelVideoPlaying,
+                    isMuted = isProfileReelMusicMuted,
+                    loop = true
+                )
+            }
+            if (hasRealReelMedia && isReelVideo) {
+                InAppVideoPlayerBox(
+                    videoUrl = reel.mediaUrl,
+                    autoPlay = true,
+                    loop = true,
+                    showControls = true,
+                    muteButtonAtTopStart = true,
+                    forceMuteOriginalAudio = hasReelMusic,
+                    onPlayStateChanged = { isProfileReelVideoPlaying = it },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (hasRealReelMedia) {
+                RobustRemoteMediaImage(
+                    url = reel.mediaUrl,
+                    contentDescription = reel.reelTitleHindi,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = reelFilter.toColorFilter(),
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (reel.useMaaJasmaPhoto) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
+                    contentDescription = reel.reelTitleHindi,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = reelFilter.toColorFilter(),
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.6f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.85f)
-                                )
+                            Brush.verticalGradient(listOf(DeepMaroon, RoyalMaroon, DeepSaffron))
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircleFilled,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.size(72.dp)
+                    )
+                }
+            }
+
+            // Saved visual filter tint (for video/gradient reels) + saved Emoji & Text sticker overlay
+            com.example.ui.components.MediaCreativeOverlayLayer(
+                mediaFilterId = reel.mediaFilterId,
+                overlayText = reel.overlayText,
+                overlayEmoji = reel.overlayEmoji,
+                overlayTextColorHex = reel.overlayTextColorHex,
+                overlayPosition = reel.overlayPosition,
+                applyVideoTintOverlay = (hasRealReelMedia && isReelVideo) || (!hasRealReelMedia && !reel.useMaaJasmaPhoto),
+                topPaddingDp = 96,
+                bottomPaddingDp = 160
+            )
+
+            // Lightweight bottom gradient scrim only (keeps video bright & crisp edge-to-edge)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.78f)
                             )
                         )
-                )
+                    )
+            )
 
-                // Top Bar with Live Views, Edit, Delete & Close
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, BrightGold)
+            // Clean Top-Right Actions (Edit, Delete & Close — mute sits cleanly at Top-Start)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (canEditDelete) {
+                    IconButton(
+                        onClick = { showEditReelDialog = true },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .testTag("profile_reel_detail_edit_btn_${reel.id}")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Visibility, contentDescription = null, tint = BrightGold, modifier = Modifier.size(13.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(reel.viewsLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                        Icon(Icons.Default.Edit, contentDescription = "रील एडिट करें", tint = Color.White, modifier = Modifier.size(19.dp))
                     }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    IconButton(
+                        onClick = { showDeleteConfirmDialog = true },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFC62828).copy(alpha = 0.8f))
+                            .testTag("profile_reel_detail_delete_btn_${reel.id}")
                     ) {
-                        if (canEditDelete) {
-                            IconButton(
-                                onClick = { showEditReelDialog = true },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.65f))
-                                    .testTag("profile_reel_detail_edit_btn_${reel.id}")
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = "रील एडिट करें", tint = BrightGold, modifier = Modifier.size(19.dp))
-                            }
-                            IconButton(
-                                onClick = { showDeleteConfirmDialog = true },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFC62828).copy(alpha = 0.85f))
-                                    .testTag("profile_reel_detail_delete_btn_${reel.id}")
-                            ) {
-                                Icon(Icons.Default.DeleteForever, contentDescription = "रील डिलीट करें", tint = Color.White, modifier = Modifier.size(19.dp))
-                            }
-                        }
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.6f))
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                        }
+                        Icon(Icons.Default.DeleteForever, contentDescription = "रील डिलीट करें", tint = Color.White, modifier = Modifier.size(19.dp))
                     }
                 }
-
-                // Right Action Sidebar (Like, Comment, Share)
-                Column(
+                IconButton(
+                    onClick = onDismiss,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = 120.dp),
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+
+            // Clean Borderless Right Action Sidebar (Like, Comment, Share, Views)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 14.dp, bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier.clickable { onToggleLike() }
                 ) {
-                    IconButton(
-                        onClick = onToggleLike,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.6f))
-                    ) {
-                        Icon(
-                            imageVector = if (reel.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Like",
-                            tint = if (reel.isLiked) Color.Red else Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Text("${reel.likesCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-
-                    IconButton(
-                        onClick = { showCommentsSection = !showCommentsSection },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.6f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Chat,
-                            contentDescription = "Comments",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Text("${reel.comments.size}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-
-                    IconButton(
-                        onClick = onShare,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.6f))
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = "Share", tint = BrightGold, modifier = Modifier.size(22.dp))
-                    }
+                    Icon(
+                        imageVector = if (reel.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Like",
+                        tint = if (reel.isLiked) Color.Red else Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text("${reel.likesCount}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // Bottom Reel Details
                 Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth(0.82f)
-                        .padding(16.dp)
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.clickable { showCommentsSection = !showCommentsSection }
                 ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = "Comments",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text("${reel.comments.size}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+
+                IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White, modifier = Modifier.size(25.dp))
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Visibility, contentDescription = "Views", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(19.dp))
+                    Text(reel.viewsLabel.replace(" व्यूज", ""), color = Color.White.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // Bottom Reel Details
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .fillMaxWidth(0.80f)
+                    .padding(16.dp)
+            ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RoyalMemberAvatar(
                             initials = reel.authorName.firstOrNull()?.toString() ?: "ओ",
@@ -1612,22 +1645,31 @@ private fun _SingleReelDetailDialog(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Audio Ticker
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = BrightGold, modifier = Modifier.size(13.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = reel.audioTrackName,
-                            color = SoftGoldCream,
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    // Audio Ticker / Attached Music Pill
+                    if (hasReelMusic) {
+                        com.example.ui.components.AttachedMusicBadgePill(
+                            trackName = reel.audioTrackName,
+                            artistName = reel.audioArtistName,
+                            artworkUrl = reel.audioArtworkUrl,
+                            isMuted = isProfileReelMusicMuted,
+                            onToggleMute = { isProfileReelMusicMuted = !isProfileReelMusicMuted }
                         )
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = BrightGold, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = reel.audioTrackName,
+                                color = SoftGoldCream,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
         }
-    }
 
     if (showEditReelDialog) {
         var editedTitle by remember(reel.id) { mutableStateOf(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reel.reelTitleHindi)) }

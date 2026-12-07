@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -133,6 +136,8 @@ fun LoginOtpScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(IvoryBackground)
+            .navigationBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
     ) {
         // 1. ROYAL HEADER WITH MAA JASMA DIVINE PORTRAIT
@@ -155,7 +160,8 @@ fun LoginOtpScreen(
                     color = HeritageGold,
                     shape = RoundedCornerShape(bottomStart = 36.dp, bottomEnd = 36.dp)
                 )
-                .padding(top = 28.dp, bottom = 48.dp, start = 20.dp, end = 20.dp),
+                .statusBarsPadding()
+                .padding(top = 24.dp, bottom = 48.dp, start = 20.dp, end = 20.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

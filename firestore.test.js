@@ -710,5 +710,158 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
       })
     );
   });
+
+  it("blocks unauthorized post/reel/story mutations, comment wiping, chat hijacking, and call signal snooping", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const eveDb = testEnv.authenticatedContext("eve").firestore();
+    const superAdminDb = testEnv
+      .authenticatedContext("6H9FiZlPbmd6PTg3RrJ54hljcSC2", {
+        email: "GopalMalak71@gmail.com",
+        email_verified: true,
+      })
+      .firestore();
+    const now = pastDate();
+
+    // 1. Alice creates a post with creative overlay and an initial comment
+    await assertSucceeds(
+      aliceDb.collection("posts").doc("post_sec_1").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        authorName: "ठाकुर एलिस",
+        captionHindi: "ओड राजपूत समाज संदेश",
+        mediaFilterId: "WARM",
+        overlayText: "जय माता जसमा",
+        overlayEmoji: "🙏",
+        likesCount: 1,
+        comments: [{ id: "c1", authorId: "alice", text: "पहली टिप्पणी" }],
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Non-owner Bob can append a comment
+    await assertSucceeds(
+      bobDb.collection("posts").doc("post_sec_1").update({
+        comments: [
+          { id: "c1", authorId: "alice", text: "पहली टिप्पणी" },
+          { id: "c2", authorId: "bob", text: "बहुत सुंदर!" },
+        ],
+        updatedAt: pastDate(),
+      })
+    );
+
+    // Non-owner Bob is BLOCKED from wiping/deleting existing comments
+    await assertFails(
+      bobDb.collection("posts").doc("post_sec_1").update({
+        comments: [],
+        updatedAt: pastDate(),
+      })
+    );
+
+    // Non-owner Bob is BLOCKED from editing caption or deleting Alice's post
+    await assertFails(
+      bobDb.collection("posts").doc("post_sec_1").update({
+        captionHindi: "Hacked caption",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertFails(bobDb.collection("posts").doc("post_sec_1").delete());
+
+    // Verified Super Admin CAN delete Alice's post
+    await assertSucceeds(superAdminDb.collection("posts").doc("post_sec_1").delete());
+
+    // 2. Non-owner Bob cannot edit or delete Alice's story
+    await assertSucceeds(
+      aliceDb.collection("stories").doc("story_sec_1").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        authorName: "ठाकुर एलिस",
+        titleHindi: "आज की स्टोरी",
+        audioTrackName: "राजपूती गीत",
+        viewsCount: 1,
+        createdAt: now,
+      })
+    );
+    await assertFails(
+      bobDb.collection("stories").doc("story_sec_1").update({
+        titleHindi: "Tampered story",
+      })
+    );
+    await assertFails(bobDb.collection("stories").doc("story_sec_1").delete());
+
+    // 3. Non-admin cannot hijack/rename a community group chat room, while updating lastMessageText succeeds
+    await assertSucceeds(
+      aliceDb.collection("chat_rooms").doc("grp_sec_1").set({
+        chatId: "grp_sec_1",
+        type: "REGIONAL_GROUP",
+        title: "राजस्थान प्रदेश ग्रुप",
+        isGroup: true,
+        participantUids: ["alice"],
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      bobDb.collection("chat_rooms").doc("grp_sec_1").update({
+        title: "Hijacked Group Name",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      bobDb.collection("chat_rooms").doc("grp_sec_1").update({
+        participantUids: ["alice", "bob"],
+        memberCount: 2,
+        lastMessageText: "नमस्कार सभी को!",
+        updatedAt: pastDate(),
+      })
+    );
+
+    // 4. Non-participant Eve is BLOCKED from reading or injecting private 1-on-1 call signals/candidates
+    await assertSucceeds(
+      aliceDb.collection("calls").doc("call_priv_1").set({
+        callId: "call_priv_1",
+        roomId: "dm_alice_bob",
+        isGroupCall: false,
+        callType: "AUDIO",
+        callerUid: "alice",
+        calleeUid: "bob",
+        participantUids: ["alice", "bob"],
+        status: "RINGING",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(
+      aliceDb
+        .collection("calls")
+        .doc("call_priv_1")
+        .collection("signals")
+        .doc("sig_1")
+        .set({
+          senderUid: "alice",
+          targetUid: "bob",
+          type: "OFFER",
+          payload: "v=0",
+          createdAt: now,
+        })
+    );
+    await assertFails(
+      eveDb.collection("calls").doc("call_priv_1").collection("signals").get()
+    );
+    await assertFails(
+      eveDb
+        .collection("calls")
+        .doc("call_priv_1")
+        .collection("candidates")
+        .doc("cand_eve")
+        .set({
+          senderUid: "eve",
+          candidate: "spoof",
+          createdAt: now,
+        })
+    );
+  });
 });
+
 

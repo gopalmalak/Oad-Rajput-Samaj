@@ -207,12 +207,12 @@ data class SamajUiState(
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
-        currentClientVersionCode = 12,
+        currentClientVersionCode = 13,
         minimumSupportedVersionCode = 1,
-        latestPlayStoreVersionName = "1.0.11",
+        latestPlayStoreVersionName = "1.0.12",
         isForceUpdateActive = false
     ),
-    val simulatedClientVersionCode: Int = 12,
+    val simulatedClientVersionCode: Int = 13,
     val isRefreshing: Boolean = false,
     val adminUsersByUid: Map<String, SamajMember> = emptyMap(),
     val liveUserLocationLatLng: EmergencyLatLng? = null,
@@ -551,10 +551,28 @@ class SamajViewModel : ViewModel() {
         const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
         const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
         const val OTP_RESEND_COOLDOWN_SECONDS = 60
+        const val OTP_RATE_WINDOW_MILLIS = 15L * 60L * 1000L
+        const val OTP_MAX_REQUESTS_PER_WINDOW = 5
+        const val OTP_MAX_VERIFY_ATTEMPTS = 5
+        const val ADMIN_MAX_LOGIN_ATTEMPTS = 5
+        const val ADMIN_LOCKOUT_MILLIS = 60_000L
+        private val INDIAN_MOBILE_REGEX = Regex("^[6-9][0-9]{9}$")
     }
 
     private val _uiState = MutableStateFlow(SamajUiState())
     val uiState: StateFlow<SamajUiState> = _uiState.asStateFlow()
+
+    @Transient
+    private val otpRequestTimestampsMillis = mutableListOf<Long>()
+
+    @Transient
+    private var otpFailedVerifyAttempts: Int = 0
+
+    @Transient
+    private var adminFailedLoginAttempts: Int = 0
+
+    @Transient
+    private var adminLoginLockedUntilMillis: Long = 0L
 
     @Transient
     private var forceResendToken: PhoneAuthProvider.ForceResendingToken? = null
@@ -570,6 +588,41 @@ class SamajViewModel : ViewModel() {
 
     @Transient
     private val activeListenerJobs = mutableListOf<Job>()
+
+    private fun activeSignedInUid(): String {
+        val liveUid = runCatching { Firebase.auth.currentUser?.uid?.trim() }.getOrNull().orEmpty()
+        if (liveUid.isNotBlank()) return liveUid
+        return _uiState.value.firebaseAuthUid?.trim().orEmpty()
+    }
+
+    private fun isVerifiedSuperAdminSession(): Boolean {
+        val state = _uiState.value
+        val activeUid = activeSignedInUid()
+        if (activeUid.isBlank()) return false
+        val verifiedUid = state.verifiedSuperAdminUid.ifBlank { AUTHORIZED_SUPER_ADMIN_UID }
+        return activeUid == verifiedUid ||
+            activeUid == AUTHORIZED_SUPER_ADMIN_UID ||
+            (state.isAdminLoggedIn && state.adminRole == AdminRole.SUPER_ADMIN)
+    }
+
+    private fun isVerifiedAdminSession(): Boolean {
+        val state = _uiState.value
+        val activeUid = activeSignedInUid()
+        if (activeUid.isBlank()) return false
+        return isVerifiedSuperAdminSession() || (state.isAdminLoggedIn && state.adminRole != AdminRole.NONE)
+    }
+
+    private fun canModifyOwnedEntity(ownerUid: String): Boolean {
+        if (isVerifiedSuperAdminSession()) return true
+        val activeUid = activeSignedInUid()
+        val cleanOwner = ownerUid.trim()
+        return activeUid.isNotBlank() && cleanOwner.isNotBlank() && cleanOwner == activeUid
+    }
+
+    private fun rejectUnauthorizedAction(messageHindi: String) {
+        Log.w(TAG, "Blocked unauthorized action: $messageHindi")
+        _uiState.update { it.copy(statusBannerMessage = messageHindi) }
+    }
 
     @Transient
     private var activeChatMessagesJob: Job? = null
@@ -1563,20 +1616,19 @@ class SamajViewModel : ViewModel() {
         isResend: Boolean = false
     ) {
         val cleanPhone = phoneNumber.filter { it.isDigit() }.take(10)
-        if (cleanPhone.length != 10) {
+        if (!INDIAN_MOBILE_REGEX.matches(cleanPhone)) {
             _uiState.update {
                 it.copy(
-                    loginError = "कृपया 10 अंकों का मान्य मोबाइल नंबर दर्ज करें",
+                    loginError = "कृपया 6, 7, 8 या 9 से शुरू होने वाला मान्य 10 अंकों का भारतीय मोबाइल नंबर दर्ज करें।",
                     isSendingOtp = false
                 )
             }
             return
         }
 
-        // 60-second OTP rate-limit enforcement (blocks rapid duplicate SMS requests)
+        // Strict global 60-second OTP cooldown (cannot be bypassed by alternating phone numbers)
         val remainingCooldown = _uiState.value.otpResendRemainingSeconds
-        val isSameNumber = _uiState.value.lastOtpSentPhone == cleanPhone
-        if (remainingCooldown > 0 && (isResend || isSameNumber)) {
+        if (remainingCooldown > 0) {
             _uiState.update {
                 it.copy(
                     isSendingOtp = false,
@@ -1586,20 +1638,30 @@ class SamajViewModel : ViewModel() {
             return
         }
 
+        // Sliding-window rate limit: max 5 OTP requests per 15 minutes
+        val nowMillis = System.currentTimeMillis()
+        otpRequestTimestampsMillis.removeAll { nowMillis - it > OTP_RATE_WINDOW_MILLIS }
+        if (otpRequestTimestampsMillis.size >= OTP_MAX_REQUESTS_PER_WINDOW) {
+            val oldestAge = nowMillis - (otpRequestTimestampsMillis.firstOrNull() ?: nowMillis)
+            val waitMinutes = (((OTP_RATE_WINDOW_MILLIS - oldestAge).coerceAtLeast(60_000L)) / 60_000L).coerceAtLeast(1L)
+            _uiState.update {
+                it.copy(
+                    isSendingOtp = false,
+                    loginError = "⛔ सुरक्षा सीमा: बहुत अधिक OTP अनुरोध भेजे गए हैं। कृपया $waitMinutes मिनट बाद प्रयास करें या Google से साइन-इन करें।"
+                )
+            }
+            return
+        }
+
         if (activity == null) {
-            // Headless unit test / non-Activity fallback
             _uiState.update {
                 it.copy(
                     loginPhoneInput = cleanPhone,
-                    isOtpStep = true,
                     isSendingOtp = false,
-                    isAdminLoginModeOnOtpScreen = false,
-                    loginOtpInput = "123456",
-                    loginError = null,
-                    loginStatusToastHindi = "✅ +91 $cleanPhone पर ओटीपी (OTP) भेजा गया है।"
+                    isOtpStep = false,
+                    loginError = "⚠️ SMS OTP भेजने के लिए सक्रिय स्क्रीन आवश्यक है। कृपया पुनः प्रयास करें या Google से साइन-इन करें।"
                 )
             }
-            startOtpResendTimer(cleanPhone)
             return
         }
 
@@ -1654,8 +1716,10 @@ class SamajViewModel : ViewModel() {
                 verificationId: String,
                 token: PhoneAuthProvider.ForceResendingToken
             ) {
-                Log.d(TAG, "onCodeSent: verificationId=$verificationId")
+                Log.d(TAG, "onCodeSent: verificationId received")
                 forceResendToken = token
+                otpFailedVerifyAttempts = 0
+                otpRequestTimestampsMillis.add(System.currentTimeMillis())
                 _uiState.update {
                     it.copy(
                         isSendingOtp = false,
@@ -1732,8 +1796,18 @@ class SamajViewModel : ViewModel() {
      * and signs in with `FirebaseAuth.signInWithCredential(credential)` for any Samaj member.
      */
     fun verifyOtp(code: String = _uiState.value.loginOtpInput) {
+        if (_uiState.value.isVerifyingOtp) return
         val cleanOtp = code.filter { it.isDigit() }.take(6)
-        val phone = _uiState.value.loginPhoneInput.trim()
+        val phone = _uiState.value.loginPhoneInput.filter { it.isDigit() }.take(10)
+        if (!INDIAN_MOBILE_REGEX.matches(phone)) {
+            _uiState.update {
+                it.copy(
+                    loginError = "कृपया मान्य 10 अंकों का भारतीय मोबाइल नंबर दर्ज करें।",
+                    isVerifyingOtp = false
+                )
+            }
+            return
+        }
         if (cleanOtp.length != 6) {
             _uiState.update {
                 it.copy(
@@ -1745,36 +1819,37 @@ class SamajViewModel : ViewModel() {
         }
 
         val verificationId = _uiState.value.firebaseVerificationId
-        if (!verificationId.isNullOrBlank()) {
+        if (verificationId.isNullOrBlank()) {
             _uiState.update {
                 it.copy(
-                    isVerifyingOtp = true,
-                    loginError = null,
-                    loginStatusToastHindi = "🔐 फायरबेस के साथ ओटीपी सत्यापित किया जा रहा है..."
+                    isVerifyingOtp = false,
+                    isOtpStep = false,
+                    loginOtpInput = "",
+                    loginError = "⛔ OTP सत्र समाप्त हो गया है या अमान्य है। कृपया पहले नया OTP मँगवाएँ।"
                 )
             }
-            try {
-                val credential = PhoneAuthProvider.getCredential(verificationId, cleanOtp)
-                signInWithPhoneAuthCredential(credential, phone)
-                return
-            } catch (e: Exception) {
-                Log.e(TAG, "Error creating PhoneAuthCredential", e)
-                _uiState.update {
-                    it.copy(
-                        isVerifyingOtp = false,
-                        loginError = "❌ ओटीपी सत्यापन में त्रुटि: ${e.localizedMessage ?: "कृपया पुनः प्रयास करें"}"
-                    )
-                }
-                return
-            }
+            return
         }
 
-        // Non-Firebase headless/unit-test completion path (when no verificationId was created)
-        completeAuthenticatedSession(
-            phone = phone,
-            firebaseUid = _uiState.value.firebaseAuthUid ?: "phone_uid_$phone",
-            toastHindi = "✅ ओटीपी सत्यापित! ओड राजपूत समाज ऐप में आपका स्वागत है।"
-        )
+        _uiState.update {
+            it.copy(
+                isVerifyingOtp = true,
+                loginError = null,
+                loginStatusToastHindi = "🔐 फायरबेस के साथ ओटीपी सत्यापित किया जा रहा है..."
+            )
+        }
+        try {
+            val credential = PhoneAuthProvider.getCredential(verificationId, cleanOtp)
+            signInWithPhoneAuthCredential(credential, phone)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error creating PhoneAuthCredential", e)
+            _uiState.update {
+                it.copy(
+                    isVerifyingOtp = false,
+                    loginError = "❌ ओटीपी सत्यापन में त्रुटि: ${e.localizedMessage ?: "कृपया पुनः प्रयास करें"}"
+                )
+            }
+        }
     }
 
     private fun signInWithPhoneAuthCredential(credential: PhoneAuthCredential, phone: String) {
@@ -1783,22 +1858,41 @@ class SamajViewModel : ViewModel() {
                 .addOnCompleteListener { task ->
                     if (task.isSuccessful) {
                         val firebaseUser = task.result?.user
+                        val verifiedUid = firebaseUser?.uid?.trim().orEmpty()
+                        if (verifiedUid.isBlank()) {
+                            _uiState.update {
+                                it.copy(
+                                    isVerifyingOtp = false,
+                                    loginError = "❌ प्रमाणीकरण सत्र सत्यापित नहीं हो सका। कृपया पुनः प्रयास करें।",
+                                    loginStatusToastHindi = null
+                                )
+                            }
+                            return@addOnCompleteListener
+                        }
+                        otpFailedVerifyAttempts = 0
                         completeAuthenticatedSession(
                             phone = phone,
-                            firebaseUid = firebaseUser?.uid ?: "firebase_uid_$phone",
+                            firebaseUid = verifiedUid,
                             toastHindi = "✅ फायरबेस ओटीपी सत्यापन सफल! जय माता जसमा 🙏"
                         )
                     } else {
                         val ex = task.exception
                         Log.w(TAG, "signInWithCredential failed", ex)
-                        val errorMsg = if (ex is FirebaseAuthInvalidCredentialsException) {
-                            "❌ दर्ज किया गया ओटीपी कोड अमान्य है। कृपया सही 6-अंकों का OTP डालें या 'OTP दोबारा भेजें' दबाएं।"
-                        } else {
-                            "❌ ओटीपी सत्यापन विफल: ${ex?.localizedMessage ?: "कृपया पुनः प्रयास करें या Google से साइन-इन करें"}"
+                        otpFailedVerifyAttempts += 1
+                        val exceededAttempts = otpFailedVerifyAttempts >= OTP_MAX_VERIFY_ATTEMPTS
+                        val errorMsg = when {
+                            exceededAttempts ->
+                                "⛔ बहुत अधिक गलत OTP प्रयास ($OTP_MAX_VERIFY_ATTEMPTS/$OTP_MAX_VERIFY_ATTEMPTS)। सुरक्षा के लिए यह OTP अमान्य कर दिया गया है—कृपया नया OTP मँगवाएँ।"
+                            ex is FirebaseAuthInvalidCredentialsException ->
+                                "❌ दर्ज किया गया ओटीपी कोड अमान्य है (${OTP_MAX_VERIFY_ATTEMPTS - otpFailedVerifyAttempts} प्रयास शेष)। कृपया सही 6-अंकों का OTP डालें।"
+                            else ->
+                                "❌ ओटीपी सत्यापन विफल: ${ex?.localizedMessage ?: "कृपया पुनः प्रयास करें या Google से साइन-इन करें"}"
                         }
                         _uiState.update {
                             it.copy(
                                 isVerifyingOtp = false,
+                                firebaseVerificationId = if (exceededAttempts) null else it.firebaseVerificationId,
+                                loginOtpInput = if (exceededAttempts) "" else it.loginOtpInput,
                                 loginError = errorMsg,
                                 loginStatusToastHindi = null
                             )
@@ -2112,6 +2206,18 @@ class SamajViewModel : ViewModel() {
     ) {
         val cleanEmail = emailInput.trim()
 
+        val nowMillis = System.currentTimeMillis()
+        if (nowMillis < adminLoginLockedUntilMillis) {
+            val remainingSec = ((adminLoginLockedUntilMillis - nowMillis) / 1000L).coerceAtLeast(1L)
+            _uiState.update {
+                it.copy(
+                    isAuthenticatingAdminEmail = false,
+                    adminEmailAuthError = "⏳ सुरक्षा लॉक: बहुत अधिक विफल प्रयासों के कारण एडमिन लॉगिन ${remainingSec}s के लिए अस्थायी रूप से रोका गया है।"
+                )
+            }
+            return
+        }
+
         if (cleanEmail.isBlank()) {
             _uiState.update {
                 it.copy(
@@ -2155,6 +2261,11 @@ class SamajViewModel : ViewModel() {
 
         // Anti-hack check: Only the authorized super admin email can initiate super admin login
         if (!cleanEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
+            adminFailedLoginAttempts += 1
+            if (adminFailedLoginAttempts >= ADMIN_MAX_LOGIN_ATTEMPTS) {
+                adminLoginLockedUntilMillis = System.currentTimeMillis() + ADMIN_LOCKOUT_MILLIS
+                adminFailedLoginAttempts = 0
+            }
             _uiState.update {
                 it.copy(
                     isAuthenticatingAdminEmail = false,
@@ -2276,18 +2387,28 @@ class SamajViewModel : ViewModel() {
                 }
             } catch (e: FirebaseAuthInvalidUserException) {
                 pendingOpenAdminDashboardAfterAuth = false
+                adminFailedLoginAttempts += 1
+                if (adminFailedLoginAttempts >= ADMIN_MAX_LOGIN_ATTEMPTS) {
+                    adminLoginLockedUntilMillis = System.currentTimeMillis() + ADMIN_LOCKOUT_MILLIS
+                    adminFailedLoginAttempts = 0
+                }
                 _uiState.update {
                     it.copy(
                         isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "❌ Firebase Auth त्रुटि (${e.errorCode}): यह ईमेल खाता Firebase Auth में पंजीकृत नहीं है। ${e.localizedMessage.orEmpty()}"
+                        adminEmailAuthError = "❌ Firebase Auth त्रुटि (${e.errorCode}): यह ईमेल खाता Firebase Auth में पंजीकृत नहीं है।"
                     )
                 }
             } catch (e: FirebaseAuthInvalidCredentialsException) {
                 pendingOpenAdminDashboardAfterAuth = false
+                adminFailedLoginAttempts += 1
+                if (adminFailedLoginAttempts >= ADMIN_MAX_LOGIN_ATTEMPTS) {
+                    adminLoginLockedUntilMillis = System.currentTimeMillis() + ADMIN_LOCKOUT_MILLIS
+                    adminFailedLoginAttempts = 0
+                }
                 _uiState.update {
                     it.copy(
                         isAuthenticatingAdminEmail = false,
-                        adminEmailAuthError = "❌ Firebase Auth त्रुटि (${e.errorCode}): ईमेल या पासवर्ड गलत है। ${e.localizedMessage.orEmpty()}"
+                        adminEmailAuthError = "❌ Firebase Auth त्रुटि (${e.errorCode}): ईमेल या पासवर्ड गलत है।"
                     )
                 }
             } catch (e: FirebaseAuthException) {
@@ -2324,6 +2445,8 @@ class SamajViewModel : ViewModel() {
         message: String
     ) {
         cancelOtpResendTimer(clearLastPhone = true)
+        adminFailedLoginAttempts = 0
+        adminLoginLockedUntilMillis = 0L
         val effectiveRole = if (role == AdminRole.NONE) AdminRole.SUPER_ADMIN else role
         val resolvedState = stateHindi.ifBlank { "संपूर्ण भारत (All India)" }
         val resolvedDistrict = districtHindi.ifBlank { "समस्त जिले (All Districts)" }
@@ -3729,14 +3852,20 @@ class SamajViewModel : ViewModel() {
     }
 
     fun updateProfilePhoto(styleId: Int, statusLabel: String) {
+        val uid = activeSignedInUid()
+        if (uid.isBlank()) {
+            rejectUnauthorizedAction("⛔ प्रोफाइल फोटो अपडेट करने के लिए कृपया लॉगिन करें।")
+            return
+        }
         val currentState = _uiState.value
         val updatedUser = currentState.currentUser.copy(
+            uid = uid,
             avatarStyleId = styleId,
             photoStatusLabel = statusLabel
         )
         _uiState.update { current ->
             val updatedDirectory = current.allMembers.map {
-                if (it.uid == updatedUser.uid) updatedUser else it
+                if (it.uid == uid) updatedUser else it
             }
             current.copy(
                 currentUser = updatedUser,
@@ -3745,8 +3874,7 @@ class SamajViewModel : ViewModel() {
             )
         }
         val repo = firebaseRepo
-        val uid = currentState.firebaseAuthUid ?: updatedUser.uid
-        if (repo != null && uid.isNotBlank()) {
+        if (repo != null) {
             viewModelScope.launch {
                 var finalPhotoUrl = statusLabel
                 if (statusLabel.startsWith("content://") || statusLabel.startsWith("file://")) {
@@ -3798,6 +3926,11 @@ class SamajViewModel : ViewModel() {
         phoneNumber: String = _uiState.value.currentUser.publicPhoneIfAllowed,
         gender: MemberGender = _uiState.value.currentUser.gender
     ) {
+        val activeUid = activeSignedInUid()
+        if (activeUid.isBlank()) {
+            rejectUnauthorizedAction("⛔ प्रोफाइल अपडेट करने के लिए पहले साइन-इन करना आवश्यक है।")
+            return
+        }
         val cleanState = state.trim().ifBlank { _uiState.value.currentUser.state }
         val cleanDistrict = district.trim().ifBlank { _uiState.value.currentUser.district }
         val cleanTehsilOrCity = tehsilOrCity.trim().ifBlank { _uiState.value.currentUser.tehsilOrCity }
@@ -3943,6 +4076,10 @@ class SamajViewModel : ViewModel() {
         villageOrCity: String,
         education: String
     ) {
+        if (activeSignedInUid().isBlank()) {
+            _uiState.update { it.copy(bioDataValidationError = "⛔ बायो-डाटा सहेजने के लिए कृपया पहले लॉगिन करें।") }
+            return
+        }
         val current = _uiState.value.currentUser
         val phoneErr = com.example.ui.components.MobileNumberValidator.validateErrorMessage(phoneNumber)
         if (phoneErr != null) {
@@ -4225,12 +4362,16 @@ class SamajViewModel : ViewModel() {
     }
 
     fun addPostComment(postId: String, commentText: String) {
+        val authorUid = activeSignedInUid()
+        if (authorUid.isBlank()) {
+            rejectUnauthorizedAction("⛔ टिप्पणी जोड़ने के लिए पहले साइन-इन करें।")
+            return
+        }
         val cleanText = sanitizeProfanity(
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(commentText)
-        )
+        ).take(500)
         if (cleanText.isEmpty()) return
         val stateNow = _uiState.value
-        val authorUid = stateNow.firebaseAuthUid?.takeIf { it.isNotBlank() } ?: stateNow.currentUser.uid
         val newComment = SocialComment(
             id = "c_${System.currentTimeMillis()}",
             authorId = authorUid,
@@ -4279,12 +4420,16 @@ class SamajViewModel : ViewModel() {
     }
 
     fun addReelComment(reelId: String, commentText: String) {
+        val authorUid = activeSignedInUid()
+        if (authorUid.isBlank()) {
+            rejectUnauthorizedAction("⛔ रील पर टिप्पणी करने के लिए पहले साइन-इन करें।")
+            return
+        }
         val cleanText = sanitizeProfanity(
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(commentText)
-        )
+        ).take(500)
         if (cleanText.isEmpty()) return
         val stateNow = _uiState.value
-        val authorUid = stateNow.firebaseAuthUid?.takeIf { it.isNotBlank() } ?: stateNow.currentUser.uid
         val newComment = SocialComment(
             id = "rc_${System.currentTimeMillis()}",
             authorId = authorUid,
@@ -4329,14 +4474,22 @@ class SamajViewModel : ViewModel() {
         titleHindi: String,
         subtitleHindi: String,
         useMaaJasmaPhoto: Boolean,
-        mediaUri: String? = null
+        mediaUri: String? = null,
+        creativeOverlay: com.example.ui.components.MediaCreativeOverlayConfig = com.example.ui.components.MediaCreativeOverlayConfig()
     ) {
+        val uid = activeSignedInUid()
+        if (uid.isBlank()) {
+            rejectUnauthorizedAction("⛔ स्टोरी साझा करने के लिए पहले साइन-इन करें।")
+            return
+        }
         val user = _uiState.value.currentUser
-        val uid = _uiState.value.firebaseAuthUid ?: user.uid
         val cleanTitle = com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(titleHindi)
             .ifBlank { "॥ जय सती शिरोमणि माता जसमा ओडन ॥" }
         val cleanSub = com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(subtitleHindi)
             .ifBlank { "ओड राजपूत समाज परिवार की ओर से हार्दिक शुभकामनाएं!" }
+        val cleanOverlayText = sanitizeProfanity(
+            com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(creativeOverlay.overlayText)
+        )
         val cleanLocalMedia = mediaUri?.trim().orEmpty()
         val storyId = "story_${System.currentTimeMillis()}"
         val newStory = SocialStory(
@@ -4355,7 +4508,16 @@ class SamajViewModel : ViewModel() {
             visualThemeId = 0,
             useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
             mediaUrl = cleanLocalMedia,
-            mediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT"
+            mediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT",
+            mediaFilterId = creativeOverlay.mediaFilterId.ifBlank { "ORIGINAL" },
+            overlayText = cleanOverlayText,
+            overlayEmoji = creativeOverlay.overlayEmoji.trim(),
+            overlayTextColorHex = creativeOverlay.overlayTextColorHex.ifBlank { "#FFFFFF" },
+            overlayPosition = creativeOverlay.overlayPosition.ifBlank { "CENTER" },
+            audioTrackName = creativeOverlay.audioTrackName.trim(),
+            audioArtistName = creativeOverlay.audioArtistName.trim(),
+            audioPreviewUrl = creativeOverlay.audioPreviewUrl.trim(),
+            audioArtworkUrl = creativeOverlay.audioArtworkUrl.trim()
         )
         _uiState.update { state ->
             state.copy(
@@ -4407,10 +4569,15 @@ class SamajViewModel : ViewModel() {
         categoryTag: String,
         visualThemeId: Int,
         useMaaJasmaPhoto: Boolean,
-        mediaUri: String? = null
+        mediaUri: String? = null,
+        creativeOverlay: com.example.ui.components.MediaCreativeOverlayConfig = com.example.ui.components.MediaCreativeOverlayConfig()
     ) {
+        val uid = activeSignedInUid()
+        if (uid.isBlank()) {
+            rejectUnauthorizedAction("⛔ नई पोस्ट प्रकाशित करने के लिए पहले साइन-इन करें।")
+            return
+        }
         val user = _uiState.value.currentUser
-        val uid = _uiState.value.firebaseAuthUid ?: user.uid
         val cleanTitle = sanitizeProfanity(
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(title)
                 .ifBlank { "ओड राजपूत समाज नया संदेश" }
@@ -4423,6 +4590,9 @@ class SamajViewModel : ViewModel() {
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(caption)
                 .ifBlank { "जय सती शिरोमणि माता जसमा ओडन! समाज परिवार के लिए नया संदेश।" }
         )
+        val cleanOverlayText = sanitizeProfanity(
+            com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(creativeOverlay.overlayText)
+        )
         val cleanLocalMedia = mediaUri?.trim().orEmpty()
         val postId = "post_${System.currentTimeMillis()}"
 
@@ -4434,7 +4604,7 @@ class SamajViewModel : ViewModel() {
             authorDesignation = user.designation,
             avatarStyleId = user.avatarStyleId,
             timeAgo = "अभी-अभी",
-            categoryTag = categoryTag.ifBlank { "समाज संदेश" },
+            categoryTag = categoryTag.trim(),
             bannerTitleHindi = cleanTitle,
             bannerSubtitleHindi = cleanSub,
             captionHindi = cleanCap,
@@ -4446,6 +4616,11 @@ class SamajViewModel : ViewModel() {
             useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
             mediaUrl = cleanLocalMedia,
             mediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT",
+            mediaFilterId = creativeOverlay.mediaFilterId.ifBlank { "ORIGINAL" },
+            overlayText = cleanOverlayText,
+            overlayEmoji = creativeOverlay.overlayEmoji.trim(),
+            overlayTextColorHex = creativeOverlay.overlayTextColorHex.ifBlank { "#FFFFFF" },
+            overlayPosition = creativeOverlay.overlayPosition.ifBlank { "CENTER" },
             comments = emptyList()
         )
         _uiState.update { state ->
@@ -4510,6 +4685,11 @@ class SamajViewModel : ViewModel() {
         categoryTag: String? = null,
         newMediaUri: String? = null
     ) {
+        val targetPost = _uiState.value.posts.find { it.id == postId }
+        if (targetPost == null || !canModifyOwnedEntity(targetPost.authorId)) {
+            rejectUnauthorizedAction("⛔ अनुमति अस्वीकृत: केवल पोस्ट के मालिक या सुपर एडमिन ही इसे संपादित कर सकते हैं।")
+            return
+        }
         val cleanTitle = sanitizeProfanity(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(title))
         val cleanSub = sanitizeProfanity(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(subtitle))
         val cleanCap = sanitizeProfanity(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(caption))
@@ -4536,8 +4716,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         val repo = firebaseRepo
-        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
-        if (repo != null) {
+        val uid = activeSignedInUid()
+        if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch {
                 var finalMediaUrl: String? = cleanNewMedia
                 var finalMediaType: String? = null
@@ -4584,6 +4764,11 @@ class SamajViewModel : ViewModel() {
     }
 
     fun deleteFeedPost(postId: String) {
+        val targetPost = _uiState.value.posts.find { it.id == postId }
+        if (targetPost == null || !canModifyOwnedEntity(targetPost.authorId)) {
+            rejectUnauthorizedAction("⛔ अनुमति अस्वीकृत: केवल पोस्ट के मालिक या सुपर एडमिन ही इसे हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 posts = state.posts.filterNot { it.id == postId },
@@ -4609,11 +4794,19 @@ class SamajViewModel : ViewModel() {
         audioTrack: String,
         visualThemeId: Int,
         useMaaJasmaPhoto: Boolean,
-        mediaUri: String? = null
+        mediaUri: String? = null,
+        creativeOverlay: com.example.ui.components.MediaCreativeOverlayConfig = com.example.ui.components.MediaCreativeOverlayConfig()
     ) {
+        val uid = activeSignedInUid()
+        if (uid.isBlank()) {
+            rejectUnauthorizedAction("⛔ नई रील प्रकाशित करने के लिए पहले साइन-इन करें।")
+            return
+        }
         val user = _uiState.value.currentUser
-        val uid = _uiState.value.firebaseAuthUid ?: user.uid
         val cleanLocalMedia = mediaUri?.trim().orEmpty()
+        val cleanOverlayText = sanitizeProfanity(
+            com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(creativeOverlay.overlayText)
+        )
         val reelId = "reel_${System.currentTimeMillis()}"
         val newReel = SocialReel(
             id = reelId,
@@ -4629,7 +4822,9 @@ class SamajViewModel : ViewModel() {
                 com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(caption)
                     .ifBlank { "सती शिरोमणि माता जसमा ओडन एवं सूर्यवंशी क्षत्रिय गौरव। #OadRajput" }
             ),
-            audioTrackName = audioTrack.ifBlank { "🎵 माता जसमा भजन एवं राजपूती धुन • मूल ऑडियो" },
+            audioTrackName = creativeOverlay.audioTrackName.trim()
+                .ifBlank { audioTrack.trim() }
+                .ifBlank { "ओरिजिनल ऑडियो" },
             viewsCount = 1,
             viewsLabel = "1 व्यू",
             likesCount = 0,
@@ -4639,6 +4834,14 @@ class SamajViewModel : ViewModel() {
             useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
             mediaUrl = cleanLocalMedia,
             mediaType = if (cleanLocalMedia.isNotBlank()) "VIDEO" else "TEXT",
+            mediaFilterId = creativeOverlay.mediaFilterId.ifBlank { "ORIGINAL" },
+            overlayText = cleanOverlayText,
+            overlayEmoji = creativeOverlay.overlayEmoji.trim(),
+            overlayTextColorHex = creativeOverlay.overlayTextColorHex.ifBlank { "#FFFFFF" },
+            overlayPosition = creativeOverlay.overlayPosition.ifBlank { "CENTER" },
+            audioArtistName = creativeOverlay.audioArtistName.trim(),
+            audioPreviewUrl = creativeOverlay.audioPreviewUrl.trim(),
+            audioArtworkUrl = creativeOverlay.audioArtworkUrl.trim(),
             comments = emptyList()
         )
         _uiState.update { state ->
@@ -4702,6 +4905,11 @@ class SamajViewModel : ViewModel() {
         audioTrack: String,
         newMediaUri: String? = null
     ) {
+        val targetReel = _uiState.value.reels.find { it.id == reelId }
+        if (targetReel == null || !canModifyOwnedEntity(targetReel.authorId)) {
+            rejectUnauthorizedAction("⛔ अनुमति अस्वीकृत: केवल रील के मालिक या सुपर एडमिन ही इसे संपादित कर सकते हैं।")
+            return
+        }
         val cleanTitle = sanitizeProfanity(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(title))
         val cleanCap = sanitizeProfanity(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(caption))
         val cleanAudio = audioTrack.trim()
@@ -4727,8 +4935,8 @@ class SamajViewModel : ViewModel() {
             )
         }
         val repo = firebaseRepo
-        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
-        if (repo != null) {
+        val uid = activeSignedInUid()
+        if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch {
                 var finalMediaUrl: String? = cleanNewMedia
                 var finalMediaType: String? = null
@@ -4774,6 +4982,11 @@ class SamajViewModel : ViewModel() {
     }
 
     fun deleteReel(reelId: String) {
+        val targetReel = _uiState.value.reels.find { it.id == reelId }
+        if (targetReel == null || !canModifyOwnedEntity(targetReel.authorId)) {
+            rejectUnauthorizedAction("⛔ अनुमति अस्वीकृत: केवल रील के मालिक या सुपर एडमिन ही इसे हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 reels = state.reels.filterNot { it.id == reelId },
@@ -5650,8 +5863,12 @@ class SamajViewModel : ViewModel() {
         )
     }
 
-    // TAB C: ऑल-कंटेंट मॉडरेटर (Universal Content Controller - Add / Delete / Edit)
+    // TAB C: ऑल-कंटेंट मॉडरेटर (Universal Content Controller - Super Admin Only)
     fun adminDeletePost(postId: String) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सत्यापित सुपर एडमिन ही अन्य सदस्यों की पोस्ट हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 posts = state.posts.filterNot { it.id == postId },
@@ -5665,6 +5882,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun adminDeleteReel(reelId: String) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सत्यापित सुपर एडमिन ही अन्य सदस्यों की रील हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 reels = state.reels.filterNot { it.id == reelId },
@@ -5678,15 +5899,24 @@ class SamajViewModel : ViewModel() {
     }
 
     fun adminDeleteStory(storyId: String) {
+        val targetStory = _uiState.value.stories.find { it.id == storyId }
+        if (targetStory == null || !canModifyOwnedEntity(targetStory.authorId)) {
+            rejectUnauthorizedAction("⛔ केवल स्टोरी के मालिक या सुपर एडमिन ही इसे हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
-                stories = state.stories.filterNot { it.id == storyId && !it.isOwnStory },
-                statusBannerMessage = "🗑️ स्टोरी को एडमिन मॉडरेशन द्वारा हटा दिया गया है।"
+                stories = state.stories.filterNot { it.id == storyId },
+                statusBannerMessage = "🗑️ स्टोरी को सुरक्षित रूप से हटा दिया गया है।"
             )
         }
     }
 
     fun adminDeleteBloodDonor(donorId: String) {
+        if (!isVerifiedAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल अधिकृत एडमिन ही रक्तदाता प्रविष्टि हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 bloodDonors = state.bloodDonors.filterNot { it.id == donorId },
@@ -5696,6 +5926,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun adminToggleBlockMember(memberUid: String) {
+        if (!isVerifiedAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल अधिकृत एडमिन ही सदस्य को ब्लॉक या अनब्लॉक कर सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             val nextBlocked = if (memberUid in state.blockedMemberIds) {
                 state.blockedMemberIds - memberUid
@@ -6058,15 +6292,21 @@ class SamajViewModel : ViewModel() {
         }
     }
 
-    // STATE ADMIN EXCLUSIVE ACTIONS (Restricted to assigned adminState)
+    // STATE ADMIN EXCLUSIVE ACTIONS (Restricted to verified Super Admin or assigned State Admin)
     fun stateAdminDeletePost(postId: String) {
+        if (!isVerifiedAdminSession() || (_uiState.value.adminRole != AdminRole.SUPER_ADMIN && _uiState.value.adminRole != AdminRole.STATE_ADMIN)) {
+            rejectUnauthorizedAction("⛔ केवल सत्यापित स्टेट एडमिन या सुपर एडमिन ही यह कार्यवाही कर सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             val assignedState = state.adminState
             val stateShort = assignedState.substringBefore(" ").trim()
             val targetPost = state.posts.find { it.id == postId }
-            val matchesState = state.adminRole == AdminRole.SUPER_ADMIN ||
-                targetPost?.authorLocation?.contains(stateShort, ignoreCase = true) == true ||
-                targetPost?.captionHindi?.contains(stateShort, ignoreCase = true) == true
+            val matchesState = isVerifiedSuperAdminSession() ||
+                (stateShort.isNotBlank() && (
+                    targetPost?.authorLocation?.contains(stateShort, ignoreCase = true) == true ||
+                    targetPost?.captionHindi?.contains(stateShort, ignoreCase = true) == true
+                ))
             if (!matchesState) {
                 state.copy(statusBannerMessage = "⛔ स्टेट एडमिन केवल अपने निर्धारित राज्य ($assignedState) की पोस्ट ही हटा सकते हैं।")
             } else {
@@ -6079,13 +6319,19 @@ class SamajViewModel : ViewModel() {
     }
 
     fun stateAdminDeleteReel(reelId: String) {
+        if (!isVerifiedAdminSession() || (_uiState.value.adminRole != AdminRole.SUPER_ADMIN && _uiState.value.adminRole != AdminRole.STATE_ADMIN)) {
+            rejectUnauthorizedAction("⛔ केवल सत्यापित स्टेट एडमिन या सुपर एडमिन ही यह कार्यवाही कर सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             val assignedState = state.adminState
             val stateShort = assignedState.substringBefore(" ").trim()
             val targetReel = state.reels.find { it.id == reelId }
-            val matchesState = state.adminRole == AdminRole.SUPER_ADMIN ||
-                targetReel?.authorLocation?.contains(stateShort, ignoreCase = true) == true ||
-                targetReel?.captionHindi?.contains(stateShort, ignoreCase = true) == true
+            val matchesState = isVerifiedSuperAdminSession() ||
+                (stateShort.isNotBlank() && (
+                    targetReel?.authorLocation?.contains(stateShort, ignoreCase = true) == true ||
+                    targetReel?.captionHindi?.contains(stateShort, ignoreCase = true) == true
+                ))
             if (!matchesState) {
                 state.copy(statusBannerMessage = "⛔ स्टेट एडमिन केवल अपने निर्धारित राज्य ($assignedState) की रील ही हटा सकते हैं।")
             } else {
@@ -6185,6 +6431,10 @@ class SamajViewModel : ViewModel() {
 
     // Action 2: "पोस्ट हटाएं (Delete Post)"
     fun adminDeleteReportedContent(reportId: String) {
+        if (!isVerifiedAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सत्यापित एडमिन ही रिपोर्टेड कंटेंट हटा सकते हैं।")
+            return
+        }
         val item = _uiState.value.ugcModerationQueue.find { it.reportId == reportId }
         val targetId = item?.targetId.orEmpty()
         _uiState.update { state ->
@@ -6219,6 +6469,10 @@ class SamajViewModel : ViewModel() {
 
     // Action 3: "यूजर ब्लॉक करें (Ban User)"
     fun adminBanReportedUser(reportId: String) {
+        if (!isVerifiedAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सत्यापित एडमिन ही रिपोर्टेड सदस्य को प्रतिबंधित कर सकते हैं।")
+            return
+        }
         val item = _uiState.value.ugcModerationQueue.find { it.reportId == reportId }
         val authorId = item?.authorId ?: ""
         val authorName = item?.authorName ?: "रिपोर्टेड यूज़र"
@@ -6521,6 +6775,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun adminDeleteHomeBanner(bannerId: String) {
+        if (!isVerifiedAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल अधिकृत एडमिन ही होम नोटिस बैनर हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             val remaining = state.homeDynamicBanners.filterNot { it.id == bannerId }
             state.copy(
@@ -6672,6 +6930,10 @@ class SamajViewModel : ViewModel() {
         noticeHindi: String = "समाज ऐप मेंटेनेंस एवं डेटाबेस अपग्रेड कार्य प्रगति पर है, कृपया थोड़ी देर बाद पुनः प्रयास करें।",
         resumeTimeHindi: String = "आज सायं 08:00 बजे"
     ) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही मेंटेनेंस मोड बदल सकते हैं।")
+            return
+        }
         val updatedConfig = _uiState.value.maintenanceConfig.copy(
             isMaintenanceModeEnabled = enabled,
             maintenanceNoticeHindi = noticeHindi.ifBlank { _uiState.value.maintenanceConfig.maintenanceNoticeHindi },
@@ -6709,9 +6971,13 @@ class SamajViewModel : ViewModel() {
         releaseNotesHindi: String,
         simulatedClientCode: Int
     ) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही ऐप वर्जन नीति अपडेट कर सकते हैं।")
+            return
+        }
         val nextConfig = _uiState.value.versionControlConfig.copy(
             minimumSupportedVersionCode = minVersionCode.coerceAtLeast(1),
-            latestPlayStoreVersionName = latestVersionName.ifBlank { "1.0.11" },
+            latestPlayStoreVersionName = latestVersionName.ifBlank { "1.0.12" },
             releaseNotesHindi = releaseNotesHindi.ifBlank { "नवीनतम सुरक्षा व वंशावली अपडेट" }
         )
         _uiState.update { state ->
@@ -6753,6 +7019,10 @@ class SamajViewModel : ViewModel() {
         voucherNumber: String,
         receiptNoteHindi: String
     ) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही समाज व्यय लेजर में वाउचर दर्ज कर सकते हैं।")
+            return
+        }
         val cleanTitle = causeTitleHindi.trim().ifBlank { "समाज विकास एवं मंदिर विस्तार व्यय" }
         val cleanCat = categoryHindi.trim().ifBlank { "🏛️ मंदिर निर्माण व जीर्णोद्धार" }
         val cleanVendor = vendorOrBeneficiaryHindi.trim().ifBlank { "अधिकृत वेंडर / लाभार्थी" }
@@ -6778,7 +7048,7 @@ class SamajViewModel : ViewModel() {
             )
         }
         val repo = firebaseRepo
-        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        val uid = activeSignedInUid()
         if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch { repo.saveExpense(uid, newExpense) }
         }
@@ -6794,6 +7064,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun deleteCommunityExpense(expenseId: String) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही व्यय वाउचर हटा सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             val target = state.communityExpenses.find { it.id == expenseId }
             state.copy(
@@ -6840,6 +7114,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun clearAuditLogs() {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही ऑडिट लॉग्स प्रबंधित कर सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 auditLogs = emptyList(),
@@ -6850,6 +7128,10 @@ class SamajViewModel : ViewModel() {
 
     // 6) In-App Profanity & Toxic Word Blacklist Filter
     fun addToxicBlacklistWord(word: String) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही ब्लैकलिस्ट अपडेट कर सकते हैं।")
+            return
+        }
         val clean = word.trim().lowercase()
         if (clean.isBlank()) return
         _uiState.update { state ->
@@ -6876,6 +7158,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun removeToxicBlacklistWord(word: String) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही ब्लैकलिस्ट अपडेट कर सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             val updated = state.toxicWordFilterConfig.blacklistedWords.filterNot {
                 it.equals(word, ignoreCase = true)
@@ -6898,6 +7184,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun toggleToxicFilterEnabled(enabled: Boolean) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही टॉक्सिक फिल्टर नियंत्रित कर सकते हैं।")
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 toxicWordFilterConfig = state.toxicWordFilterConfig.copy(
@@ -6920,6 +7210,10 @@ class SamajViewModel : ViewModel() {
     // 7) APP-OPEN ANNOUNCEMENT POPUP BANNER SYSTEM (SUPER ADMIN CONTROLLED)
     // ========================================================================
     fun togglePopupBannerEnabled(enabled: Boolean) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही पॉपअप बैनर नियंत्रित कर सकते हैं।")
+            return
+        }
         val updated = _uiState.value.popupBannerConfig.copy(isEnabled = enabled)
         _uiState.update { state ->
             state.copy(
@@ -6954,6 +7248,10 @@ class SamajViewModel : ViewModel() {
         actionUrl: String,
         destinationUrl: String = actionUrl
     ) {
+        if (!isVerifiedSuperAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही पॉपअप बैनर कॉन्फ़िगरेशन बदल सकते हैं।")
+            return
+        }
         val cleanImg = imageUrl.trim().ifBlank {
             _uiState.value.popupBannerConfig.imageUrl
         }

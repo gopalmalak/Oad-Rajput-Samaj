@@ -24,13 +24,13 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Verify Version Code (12 / 1.0.11) & Setup Env (R8 Enabled)
+      - name: Verify Version Code (13 / 1.0.12) & Setup Env (R8 Enabled)
         run: |
-          # 1. Enforce versionCode = 12 and versionName = "1.0.11"
-          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 12/g' app/build.gradle.kts
-          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.11"/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 12/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.11"/g' app/build.gradle.kts
+          # 1. Enforce versionCode = 13 and versionName = "1.0.12"
+          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 13/g' app/build.gradle.kts
+          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.12"/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 13/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.12"/g' app/build.gradle.kts
 
           # 2. Keep R8/ProGuard minification enabled for Play Console DEX optimization
           # (isMinifyEnabled = true and isShrinkResources = false are configured in app/build.gradle.kts)
@@ -53,8 +53,8 @@ jobs:
 
       - name: Build and Sign AAB
         env:
-          VERSION_CODE: 12
-          VERSION_NAME: "1.0.11"
+          VERSION_CODE: 13
+          VERSION_NAME: "1.0.12"
         run: |
           ./gradlew bundleRelease --stacktrace
 

@@ -40,10 +40,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
 
-        <!-- Google Maps API Key -->
+        <!-- Google Maps API Key (injected securely via Secrets Gradle Plugin / .env) -->
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="AIzaSyCs64cJRbPjKSJJD_wsoYDsVtoaHZUTxxk" />
+            android:value="${MAPS_API_KEY}" />
 
         <!-- Google AdMob Production Application ID -->
         <meta-data
@@ -71,6 +71,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:label="@string/app_name"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.MyApplication">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -87,7 +88,7 @@
             android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.MyApplication" />
 
         <!-- Foreground Service for Live Incoming Call Ringing & Ongoing Two-Way WebRTC Call -->

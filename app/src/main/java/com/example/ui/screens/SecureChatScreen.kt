@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -730,7 +732,10 @@ private fun _ActiveChatConversationView(
     if (previewImageUrl != null) {
         Dialog(
             onDismissRequest = { previewImageUrl = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             Box(
                 modifier = Modifier
@@ -754,6 +759,7 @@ private fun _ActiveChatConversationView(
                     onClick = { previewImageUrl = null },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .statusBarsPadding()
                         .padding(16.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.6f))
@@ -768,7 +774,10 @@ private fun _ActiveChatConversationView(
     if (playingVideoUrl != null) {
         Dialog(
             onDismissRequest = { playingVideoUrl = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             BackHandler { playingVideoUrl = null }
             Box(
@@ -800,6 +809,7 @@ private fun _ActiveChatConversationView(
                     onClick = { playingVideoUrl = null },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .statusBarsPadding()
                         .padding(16.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.65f))
@@ -1159,6 +1169,7 @@ private fun _ActiveChatConversationView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .imePadding()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

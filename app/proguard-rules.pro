@@ -65,6 +65,8 @@
 -keep class * implements android.os.Parcelable {
     public static final android.os.Parcelable$Creator *;
 }
+-keep class androidx.activity.EdgeToEdge { *; }
+-keep class androidx.activity.SystemBarStyle { *; }
 -dontwarn androidx.compose.**
 
 # ------------------------------------------------------------------------------
@@ -208,3 +210,12 @@
 -dontwarn org.openjsse.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
 -dontwarn coil.**
+
+# ------------------------------------------------------------------------------
+# 11. Media3 ExoPlayer & UI
+# ------------------------------------------------------------------------------
+-keep class androidx.media3.exoplayer.** { *; }
+-keep class androidx.media3.ui.** { *; }
+-keep class androidx.media3.common.** { *; }
+-dontwarn androidx.media3.**
+

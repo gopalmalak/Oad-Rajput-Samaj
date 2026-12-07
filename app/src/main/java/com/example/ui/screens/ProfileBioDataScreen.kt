@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -536,7 +537,7 @@ fun ProfileBioDataScreen(
                             InstagramProfileContentGrid(
                                 currentUser = uiState.currentUser,
                                 activeUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
-                                isAdmin = uiState.isAdminLoggedIn,
+                                isAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
                                 verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
                                 userPosts = uiState.currentUserPosts,
                                 userReels = uiState.currentUserReels,
@@ -730,6 +731,7 @@ private fun _ProfileSetupEditorForm(
         modifier = Modifier
             .fillMaxSize()
             .background(IvoryBackground)
+            .imePadding()
             .testTag("profile_setup_form_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)

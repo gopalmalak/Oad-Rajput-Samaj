@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -178,7 +179,6 @@ private val MapHighwayAmber = Color(0xFFFFE082)
 object GoogleMapsConfigHelper {
     private const val MANIFEST_MAPS_KEY = "com.google.android.geo.API_KEY"
     private const val PLACEHOLDER_MAPS_KEY = "YOUR_GOOGLE_MAPS_API_KEY"
-    const val DEFAULT_MAPS_API_KEY = "AIzaSyCs64cJRbPjKSJJD_wsoYDsVtoaHZUTxxk"
 
     fun resolveMapsApiKey(context: Context): String {
         return try {
@@ -204,9 +204,9 @@ object GoogleMapsConfigHelper {
                 return buildConfigKey
             }
 
-            DEFAULT_MAPS_API_KEY
+            ""
         } catch (_: Throwable) {
-            DEFAULT_MAPS_API_KEY
+            ""
         }
     }
 
@@ -222,7 +222,7 @@ object GoogleMapsConfigHelper {
         return try {
             isValidGoogleMapsApiKey(resolveMapsApiKey(context))
         } catch (_: Throwable) {
-            true
+            false
         }
     }
 
@@ -289,13 +289,16 @@ fun IncomingEmergencyAlertDialog(
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
         )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.82f))
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 20.dp)
                 .testTag("incoming_emergency_alert_dialog"),
             contentAlignment = Alignment.Center

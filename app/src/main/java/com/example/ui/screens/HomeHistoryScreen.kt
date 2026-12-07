@@ -126,7 +126,7 @@ fun HomeHistoryScreen(
     onToggleReelLike: (String) -> Unit,
     onAddReelComment: (reelId: String, commentText: String) -> Unit,
     onStoryViewed: (String) -> Unit,
-    onPublishOwnStory: (title: String, subtitle: String, useMaaJasmaPhoto: Boolean, mediaUri: String?) -> Unit,
+    onPublishOwnStory: (title: String, subtitle: String, useMaaJasmaPhoto: Boolean, mediaUri: String?, creativeOverlay: com.example.ui.components.MediaCreativeOverlayConfig) -> Unit,
     onSelectHistorySection: (Int) -> Unit,
     onLineageSearchQueryChange: (String) -> Unit,
     onSelectLineageEra: (LineageEraPart?) -> Unit,
@@ -186,59 +186,62 @@ fun HomeHistoryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(IvoryBackground)
+            .background(if (uiState.homeFeedMode == 1) Color.Black else IvoryBackground)
     ) {
-        // 1. HOME TOP MODE SWITCHER BAR (Posts-Only Feed, Separate Dashboard, Reels, Stories, History)
         val strings = uiState.localizedStrings
-        Surface(
-            color = CardPureWhite,
-            shadowElevation = 2.dp,
-            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(SoftGoldCream)
-                    .border(1.3.dp, HeritageGold, RoundedCornerShape(14.dp))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+        // 1. CLEAN MINIMAL TOP MODE BAR (completely hidden in Reels mode so video is 100% edge-to-edge full-screen)
+        if (uiState.homeFeedMode != 1) {
+            Surface(
+                color = CardPureWhite,
+                shadowElevation = 0.dp
             ) {
-                val homeModes = listOf(
-                    0 to "📱 ${strings.homeModeFeed}",
-                    4 to "📊 ${strings.homeModeDashboard}",
-                    1 to "🎬 ${strings.homeModeReels}",
-                    3 to "⭕ स्टोरीज़",
-                    2 to "📜 ${strings.homeModeHistory}"
-                )
-                homeModes.forEach { (modeIdx, label) ->
-                    val isSelected = uiState.homeFeedMode == modeIdx
-                    Box(
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSelected) SaffronPrimary else Color.Transparent)
-                            .clickable { onSelectHomeFeedMode(modeIdx) }
-                            .padding(vertical = 8.dp, horizontal = 10.dp)
-                            .testTag("home_mode_tab_$modeIdx"),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = label,
-                            color = if (isSelected) Color.White else RoyalMaroon,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.5.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
+                        val homeModes = listOf(
+                            0 to strings.homeModeFeed,
+                            1 to strings.homeModeReels,
+                            3 to "स्टोरीज़",
+                            4 to strings.homeModeDashboard,
+                            2 to strings.homeModeHistory
                         )
+                        homeModes.forEach { (modeIdx, label) ->
+                            val isSelected = uiState.homeFeedMode == modeIdx
+                            Surface(
+                                color = if (isSelected) SaffronPrimary else Color(0xFFF5F1EC),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable { onSelectHomeFeedMode(modeIdx) }
+                                    .testTag("home_mode_tab_$modeIdx")
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSelected) Color.White else RoyalMaroon,
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
                     }
+                    HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f), thickness = 0.8.dp)
                 }
             }
         }
 
-        // 2. CONTENT AREA: FULL-SCREEN VERTICAL REELS PLAYER (NO STORIES CROWDING IT), DEDICATED STORIES HUB, OR SCROLLABLE FEED + KNOWLEDGE HUB
+        // 2. CONTENT AREA: FULL-SCREEN EDGE-TO-EDGE VERTICAL REELS PLAYER (ZERO TOP STRIPS), DEDICATED STORIES HUB, OR SCROLLABLE FEED + KNOWLEDGE HUB
         if (uiState.homeFeedMode == 1) {
+            androidx.activity.compose.BackHandler {
+                onSelectHomeFeedMode(0)
+            }
             val activeUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
             VerticalReelsPlayerSection(
                 reels = visibleReels,
@@ -247,9 +250,7 @@ fun HomeHistoryScreen(
                 onToggleReelLike = onToggleReelLike,
                 onOpenReelComments = { reel -> activeReelIdForComments = reel.id },
                 onShareReel = onOpenReferralSheet,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 onReportReel = { reel, reason ->
                     onReportContent("REEL", reel.id, reel.authorName, reason)
                 },
@@ -260,12 +261,13 @@ fun HomeHistoryScreen(
                 },
                 onOpenStoriesOption = { onSelectHomeFeedMode(3) },
                 currentUserUid = activeUid,
-                isAdmin = uiState.isAdminLoggedIn,
+                isAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
                 onEditReel = onEditReel,
                 onDeleteReel = onDeleteReel,
                 focusedReelId = uiState.focusedReelId,
                 onConsumeFocusedReel = onConsumeFocusedReel,
-                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
+                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                onBackFromReels = { onSelectHomeFeedMode(0) }
             )
         } else if (uiState.homeFeedMode == 3) {
             DedicatedSamajStoriesScreen(
@@ -293,8 +295,8 @@ fun HomeHistoryScreen(
                 if (uiState.homeFeedMode == 0 && visiblePosts.isNotEmpty()) {
                     val postIndex = visiblePosts.indexOfFirst { it.id == targetPostId }
                     if (postIndex >= 0) {
-                        // Mode 0 has 2 header items (create-post banner + community feed header) before post items
-                        runCatching { feedListState.animateScrollToItem(2 + postIndex) }
+                        // Mode 0 has 1 compact top bar item before post items
+                        runCatching { feedListState.animateScrollToItem(1 + postIndex) }
                         onConsumeFocusedPost()
                     }
                 }
@@ -304,9 +306,13 @@ fun HomeHistoryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .background(if (uiState.homeFeedMode == 0) CardPureWhite else IvoryBackground)
                     .testTag("home_history_list"),
-                contentPadding = PaddingValues(top = 10.dp, bottom = 88.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(
+                    top = if (uiState.homeFeedMode == 0) 0.dp else 10.dp,
+                    bottom = 88.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (uiState.homeFeedMode == 0) 0.dp else 14.dp)
             ) {
                 if (uiState.homeFeedMode == 4) {
                     // =========================================================================
@@ -566,23 +572,20 @@ fun HomeHistoryScreen(
                     }
                 }
 
-                // TIMELINE POSTS SECTION ONLY (Strict Posts-Only Feed Mode 0 — zero dashboard/history mixing)
+                // TIMELINE POSTS SECTION ONLY (Clean Instagram-Style Edge-to-Edge Feed)
                 if (uiState.homeFeedMode == 0) {
                     item {
-                        Surface(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenCreateContentSheet() }
-                                .testTag("home_create_post_banner"),
-                            color = CardPureWhite,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.4.dp, HeritageGold),
-                            shadowElevation = 2.dp
+                                .background(CardPureWhite)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenCreateContentSheet() }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("home_create_post_banner"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -592,108 +595,52 @@ fun HomeHistoryScreen(
                                 ) {
                                     RoyalMemberAvatar(
                                         initials = uiState.currentUser.avatarInitials,
-                                        size = 38.dp,
+                                        size = 36.dp,
                                         isVerified = uiState.currentUser.isVerifiedMember,
                                         avatarStyleId = uiState.currentUser.avatarStyleId,
                                         photoUrl = uiState.currentUser.photoStatusLabel
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = "नया पोस्ट या रील साझा करें...",
-                                            fontSize = 13.sp,
-                                            color = RoyalMaroon,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "फोटो, विचार, कुलदेवी दर्शन या वीडियो",
-                                            fontSize = 11.sp,
-                                            color = TextMutedBrown
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    color = SaffronPrimary,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text("डालें", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "समाज टाइमलाइन पोस्ट (Community Feed)",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        color = RoyalMaroon,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                )
-                                Text(
-                                    text = "लाइक (❤️), कमेंट और सदस्यों को फॉलो करें",
-                                    fontSize = 12.sp,
-                                    color = TextMutedBrown
-                                )
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                IconButton(
-                                    onClick = onRefreshData,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(SoftGoldCream)
-                                        .border(1.dp, HeritageGold, RoundedCornerShape(10.dp))
-                                        .testTag("home_feed_refresh_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = "फ़ीड रिफ्रेश करें",
-                                        tint = RoyalMaroon,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                OutlinedButton(
-                                    onClick = { onSelectHomeFeedMode(1) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.2.dp, SaffronPrimary),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayCircleFilled,
-                                        contentDescription = null,
-                                        tint = DeepSaffron,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "रील्स प्लेयर",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = RoyalMaroon
+                                        text = "कुछ नया साझा करें...",
+                                        fontSize = 13.5.sp,
+                                        color = TextMutedBrown,
+                                        fontWeight = FontWeight.Medium
                                     )
                                 }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = onRefreshData,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("home_feed_refresh_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "रिफ्रेश",
+                                            tint = RoyalMaroon,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        color = SaffronPrimary,
+                                        shape = RoundedCornerShape(18.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text("पोस्ट", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
                             }
+                            HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f), thickness = 0.8.dp)
                         }
                     }
 
@@ -715,9 +662,8 @@ fun HomeHistoryScreen(
                     } else {
                         items(visiblePosts, key = { it.id }) { post ->
                             val activeUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
-                            val canModifyPost = uiState.isAdminLoggedIn ||
-                                (post.authorId.isNotBlank() && post.authorId == activeUid) ||
-                                (post.authorId == uiState.currentUser.uid && uiState.currentUser.uid.isNotBlank())
+                            val canModifyPost = uiState.isCurrentUserVerifiedSuperAdmin ||
+                                (post.authorId.isNotBlank() && activeUid.isNotBlank() && post.authorId == activeUid)
                             val matchedAuthorPhoto = remember(post.authorId, uiState.allMembers, uiState.currentUser.photoStatusLabel) {
                                 if (post.authorId == activeUid || post.authorId == uiState.currentUser.uid) {
                                     uiState.currentUser.photoStatusLabel
@@ -1054,8 +1000,8 @@ fun HomeHistoryScreen(
     // 24-HOUR TEMPORARY STORY UPLOAD MODAL ("➕ आपकी स्टोरी")
     if (showUploadStoryModal) {
         UploadStoryModalDialog(
-            onPublishStory = { title, subtitle, useMaaJasma, mediaUri ->
-                onPublishOwnStory(title, subtitle, useMaaJasma, mediaUri)
+            onPublishStory = { title, subtitle, useMaaJasma, mediaUri, creativeOverlay ->
+                onPublishOwnStory(title, subtitle, useMaaJasma, mediaUri, creativeOverlay)
                 showUploadStoryModal = false
                 activeStoryViewerIndex = 0
             },

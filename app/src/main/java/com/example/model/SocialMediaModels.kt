@@ -26,7 +26,16 @@ data class SocialStory(
     val visualThemeId: Int = 0,
     val useMaaJasmaPhoto: Boolean = false,
     val mediaUrl: String = "",
-    val mediaType: String = "TEXT"
+    val mediaType: String = "TEXT",
+    val mediaFilterId: String = "ORIGINAL",
+    val overlayText: String = "",
+    val overlayEmoji: String = "",
+    val overlayTextColorHex: String = "#FFFFFF",
+    val overlayPosition: String = "CENTER",
+    val audioTrackName: String = "",
+    val audioArtistName: String = "",
+    val audioPreviewUrl: String = "",
+    val audioArtworkUrl: String = ""
 )
 
 data class SocialPost(
@@ -49,6 +58,11 @@ data class SocialPost(
     val useMaaJasmaPhoto: Boolean = false,
     val mediaUrl: String = "",
     val mediaType: String = "TEXT",
+    val mediaFilterId: String = "ORIGINAL",
+    val overlayText: String = "",
+    val overlayEmoji: String = "",
+    val overlayTextColorHex: String = "#FFFFFF",
+    val overlayPosition: String = "CENTER",
     val comments: List<SocialComment> = emptyList()
 )
 
@@ -70,6 +84,14 @@ data class SocialReel(
     val useMaaJasmaPhoto: Boolean = false,
     val mediaUrl: String = "",
     val mediaType: String = "TEXT",
+    val mediaFilterId: String = "ORIGINAL",
+    val overlayText: String = "",
+    val overlayEmoji: String = "",
+    val overlayTextColorHex: String = "#FFFFFF",
+    val overlayPosition: String = "CENTER",
+    val audioArtistName: String = "",
+    val audioPreviewUrl: String = "",
+    val audioArtworkUrl: String = "",
     val comments: List<SocialComment> = emptyList()
 )
 

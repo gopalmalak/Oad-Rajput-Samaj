@@ -1,11 +1,15 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,20 +19,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,12 +55,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.theme.BrightGold
@@ -283,12 +303,15 @@ fun isVideoMediaUrl(url: String?, mediaType: String? = null): Boolean {
     if (lower.isBlank()) return false
     if (lower.startsWith("data:image/")) return false
     return lower.contains(".mp4") ||
+        lower.contains(".m4v") ||
         lower.contains(".webm") ||
         lower.contains(".3gp") ||
         lower.contains(".mov") ||
         lower.contains(".mkv") ||
+        lower.contains(".m3u8") ||
         lower.contains("/video/") ||
         lower.contains("%2fvideo%2f") ||
+        lower.contains("reels_media") ||
         lower.contains("media_vid_") ||
         lower.contains("content://media/external/video") ||
         lower.contains("video%3a")
@@ -316,13 +339,15 @@ fun RobustRemoteMediaImage(
     url: String,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    colorFilter: androidx.compose.ui.graphics.ColorFilter? = null
 ) {
     val model = androidx.compose.runtime.remember(url) { toCoilImageModel(url) }
     coil.compose.SubcomposeAsyncImage(
         model = model,
         contentDescription = contentDescription,
         contentScale = contentScale,
+        colorFilter = colorFilter,
         modifier = modifier,
         loading = {
             Box(
@@ -375,209 +400,328 @@ fun RobustRemoteMediaImage(
     )
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun InAppVideoPlayerBox(
     videoUrl: String,
     modifier: Modifier = Modifier,
     autoPlay: Boolean = true,
     loop: Boolean = true,
-    showControls: Boolean = true
+    showControls: Boolean = true,
+    muteButtonAtTopStart: Boolean = false,
+    muteButtonStartOffsetDp: Int = 14,
+    forceMuteOriginalAudio: Boolean = false,
+    onPlayStateChanged: ((Boolean) -> Unit)? = null,
+    onBufferingChanged: ((Boolean) -> Unit)? = null
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var isPrepared by androidx.compose.runtime.remember(videoUrl) { androidx.compose.runtime.mutableStateOf(false) }
-    var isPlaying by androidx.compose.runtime.remember(videoUrl, autoPlay) { androidx.compose.runtime.mutableStateOf(autoPlay) }
-    var isMuted by androidx.compose.runtime.remember(videoUrl) { androidx.compose.runtime.mutableStateOf(false) }
-    var hasError by androidx.compose.runtime.remember(videoUrl) { androidx.compose.runtime.mutableStateOf(false) }
-    var mediaPlayerRef by androidx.compose.runtime.remember(videoUrl) {
-        androidx.compose.runtime.mutableStateOf<android.media.MediaPlayer?>(null)
-    }
-    var videoViewRef by androidx.compose.runtime.remember(videoUrl) {
-        androidx.compose.runtime.mutableStateOf<android.widget.VideoView?>(null)
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val cleanUrl = remember(videoUrl) { videoUrl.trim() }
+
+    var retryAttempt by remember(cleanUrl) { mutableStateOf(0) }
+    var isBuffering by remember(cleanUrl, retryAttempt) { mutableStateOf(true) }
+    var hasRenderedFirstFrame by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
+    var isUserPaused by remember(cleanUrl) { mutableStateOf(!autoPlay) }
+    var isMuted by remember(cleanUrl) { mutableStateOf(false) }
+    var hasError by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
+    var isLifecycleResumed by remember { mutableStateOf(true) }
+
+    // Whenever active page toggles in VerticalPager, auto-play when active & pause when swiped away
+    LaunchedEffect(autoPlay, cleanUrl) {
+        isUserPaused = !autoPlay
     }
 
-    androidx.compose.runtime.LaunchedEffect(autoPlay, isPrepared) {
-        val vv = videoViewRef ?: return@LaunchedEffect
-        if (isPrepared) {
-            if (autoPlay && isPlaying) {
-                runCatching { if (!vv.isPlaying) vv.start() }
-            } else {
-                runCatching { if (vv.isPlaying) vv.pause() }
+    val shouldPlay = autoPlay && !isUserPaused && isLifecycleResumed && !hasError
+
+    // Build ExoPlayer synchronously per URL/retry so PlayerView attaches TextureView immediately on first frame
+    val exoPlayer = remember(cleanUrl, retryAttempt) {
+        val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
+            .setUserAgent("OadRajputSamaj-Android/1.0")
+        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory)
+        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
+        val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttrs, false)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                videoScalingMode = androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
+                if (cleanUrl.isNotBlank()) {
+                    setMediaItem(MediaItem.fromUri(Uri.parse(cleanUrl)))
+                    prepare()
+                }
+            }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val bufferingNow = playbackState == Player.STATE_BUFFERING ||
+                    (playbackState == Player.STATE_IDLE && !hasError)
+                isBuffering = bufferingNow
+                onBufferingChanged?.invoke(bufferingNow)
+                if (playbackState == Player.STATE_READY) {
+                    hasError = false
+                    isBuffering = false
+                    onBufferingChanged?.invoke(false)
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                isBuffering = false
+                hasError = false
+                onBufferingChanged?.invoke(false)
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                onPlayStateChanged?.invoke(playing)
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                Log.e("InAppVideoPlayerBox", "ExoPlayer playback error (${error.errorCodeName}): ${error.message}", error)
+                hasError = true
+                isBuffering = false
+                onBufferingChanged?.invoke(false)
+                onPlayStateChanged?.invoke(false)
+            }
+        }
+        exoPlayer.addListener(listener)
+
+        onDispose {
+            exoPlayer.removeListener(listener)
+            runCatching {
+                exoPlayer.stop()
+                exoPlayer.clearVideoSurface()
+                exoPlayer.release()
             }
         }
     }
 
-    androidx.compose.runtime.DisposableEffect(videoUrl) {
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    isLifecycleResumed = false
+                    runCatching { exoPlayer.pause() }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-            mediaPlayerRef = null
-            videoViewRef = null
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
+    LaunchedEffect(exoPlayer, shouldPlay) {
+        exoPlayer.playWhenReady = shouldPlay
+        if (shouldPlay) {
+            if (exoPlayer.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
+                exoPlayer.prepare()
+            }
+            exoPlayer.play()
+        } else {
+            exoPlayer.pause()
+        }
+    }
+
+    LaunchedEffect(exoPlayer, loop) {
+        exoPlayer.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    LaunchedEffect(exoPlayer, isMuted, forceMuteOriginalAudio) {
+        exoPlayer.volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
+    }
+
     Box(
-        modifier = modifier
-            .background(Color.Black),
+        modifier = modifier.background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        if (!hasError) {
-            androidx.compose.ui.viewinterop.AndroidView(
+        if (!hasError && cleanUrl.isNotBlank()) {
+            AndroidView(
                 factory = { ctx ->
-                    android.widget.VideoView(ctx).apply {
-                        videoViewRef = this
-                        setOnPreparedListener { mp ->
-                            mediaPlayerRef = mp
-                            mp.isLooping = loop
-                            val vol = if (isMuted) 0f else 1f
-                            runCatching { mp.setVolume(vol, vol) }
-                            isPrepared = true
-                            if (autoPlay) {
-                                isPlaying = true
-                                runCatching { start() }
-                            } else {
-                                seekTo(100)
-                            }
-                        }
-                        setOnErrorListener { _, _, _ ->
-                            hasError = true
-                            isPrepared = false
-                            true
-                        }
-                        runCatching {
-                            setVideoURI(android.net.Uri.parse(videoUrl))
-                        }.onFailure {
-                            hasError = true
-                        }
+                    val inflated = android.view.LayoutInflater.from(ctx)
+                        .inflate(com.example.R.layout.view_reel_player_texture, null) as PlayerView
+                    inflated.apply {
+                        layoutParams = android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        keepScreenOn = shouldPlay
+                        player = exoPlayer
                     }
                 },
-                update = { vv ->
-                    videoViewRef = vv
+                update = { pv ->
+                    if (pv.player !== exoPlayer) {
+                        pv.player = exoPlayer
+                    }
+                    if (pv.resizeMode != AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+                        pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    }
+                    pv.keepScreenOn = shouldPlay
+                },
+                onRelease = { pv ->
+                    pv.player = null
+                    pv.keepScreenOn = false
                 },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        if (!isPrepared && !hasError) {
+        val showLoadingSpinner = !hasError && cleanUrl.isNotBlank() &&
+            (isBuffering || (shouldPlay && !hasRenderedFirstFrame))
+        if (showLoadingSpinner) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF1A070A)),
+                    .background(Color.Black.copy(alpha = if (hasRenderedFirstFrame) 0.20f else 0.45f)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        color = BrightGold,
-                        strokeWidth = 2.8.dp,
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "वीडियो लोड हो रहा है...",
-                        color = SoftGoldCream,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.6.dp,
+                    modifier = Modifier.size(34.dp)
+                )
             }
         }
 
-        if (hasError) {
+        if (hasError || cleanUrl.isBlank()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(DeepMaroon, Color(0xFF140608))))
-                    .padding(16.dp),
+                    .background(Color(0xFF140608))
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "🎬 वीडियो प्लेबैक त्रुटि",
-                    color = BrightGold,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 13.5.sp
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "यह वीडियो सीधे बाहरी प्लेयर में खोला जा सकता है।",
-                    color = SoftGoldCream,
-                    fontSize = 11.5.sp,
+                    text = "वीडियो लोड नहीं हो सका",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                androidx.compose.material3.Button(
-                    onClick = {
-                        runCatching {
-                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                                setDataAndType(android.net.Uri.parse(videoUrl), "video/*")
-                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(intent)
-                        }
-                    },
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
-                    shape = RoundedCornerShape(10.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("वीडियो खोलें", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Button(
+                        onClick = {
+                            hasError = false
+                            isBuffering = true
+                            hasRenderedFirstFrame = false
+                            retryAttempt += 1
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text("पुनः प्रयास", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    if (cleanUrl.isNotBlank()) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(Uri.parse(cleanUrl), "video/*")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(intent)
+                                }
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))
+                        ) {
+                            Text("बाहर चलाएं", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                        }
+                    }
                 }
             }
         }
 
-        if (showControls && !hasError) {
-            // Center play/pause tap overlay
+        if (showControls && !hasError && cleanUrl.isNotBlank()) {
+            // Center play/pause tap overlay (zero visual ripple tint so video stays pure)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable {
-                        val vv = videoViewRef ?: return@clickable
-                        if (!isPrepared) return@clickable
-                        if (vv.isPlaying) {
-                            runCatching { vv.pause() }
-                            isPlaying = false
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        val nextPaused = !isUserPaused
+                        isUserPaused = nextPaused
+                        if (nextPaused) {
+                            exoPlayer.pause()
+                            onPlayStateChanged?.invoke(false)
                         } else {
-                            runCatching { vv.start() }
-                            isPlaying = true
+                            exoPlayer.playWhenReady = true
+                            exoPlayer.play()
+                            onPlayStateChanged?.invoke(true)
                         }
                     }
             )
 
-            if (isPrepared && !isPlaying) {
+            if (isUserPaused) {
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.65f),
-                    border = BorderStroke(1.5.dp, BrightGold),
-                    modifier = Modifier.size(54.dp)
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier.size(60.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "▶",
-                            color = BrightGold,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Play Video",
+                            tint = Color.White,
+                            modifier = Modifier.size(36.dp)
                         )
                     }
                 }
             }
 
-            // Mute/unmute pill at bottom-end
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.Black.copy(alpha = 0.62f),
-                border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(10.dp)
-                    .clickable {
-                        isMuted = !isMuted
-                        val vol = if (isMuted) 0f else 1f
-                        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+            // Minimal translucent mute toggle icon (hidden when an attached music track controls audio)
+            if (!forceMuteOriginalAudio) {
+                val muteModifier = if (muteButtonAtTopStart) {
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(start = muteButtonStartOffsetDp.dp, top = 14.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp)
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.52f),
+                    modifier = muteModifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable { isMuted = !isMuted }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-            ) {
-                Text(
-                    text = if (isMuted) "🔇 म्यूट" else "🔊 ध्वनि",
-                    color = Color.White,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                )
+                }
             }
         }
     }

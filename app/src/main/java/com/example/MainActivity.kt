@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -25,9 +26,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -173,6 +176,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         // Initialize default FirebaseApp FIRST inside try-catch (with FirebaseOptions fallback)
         try {
@@ -181,7 +194,6 @@ class MainActivity : ComponentActivity() {
             android.util.Log.w("MainActivity", "FirebaseApp init warning: ${t.message}")
         }
 
-        runCatching { enableEdgeToEdge() }
         runCatching { SamajNotificationHelper.ensureNotificationChannels(this) }
         runCatching { handleCallActionIntent(intent) }
         runCatching { handleNotificationDeepLinkIntent(intent) }
@@ -291,15 +303,11 @@ fun OadRajputSamajAppRoot(
     var showCreateContentSheet by remember { mutableStateOf(false) }
     var showSettingsPrivacyPolicyDialog by remember { mutableStateOf(false) }
 
-    // Live Stream Simulator State (Host / Viewer Room)
+    // Live Stream Room State (Real Host Session)
     var isLiveStreamRoomOpen by remember { mutableStateOf(false) }
-    var liveStreamTitle by remember {
-        mutableStateOf("॥ जय माता जसमा ओडन — समाज लाइव संवाद व महाआरती ॥")
-    }
-    var liveStreamTopic by remember {
-        mutableStateOf("🚩 कुलदेवी महाआरती व दर्शन")
-    }
-    var liveStreamUseMaaJasmaBg by remember { mutableStateOf(true) }
+    var liveStreamTitle by remember { mutableStateOf("") }
+    var liveStreamTopic by remember { mutableStateOf("") }
+    var liveStreamUseMaaJasmaBg by remember { mutableStateOf(false) }
     var liveViewerCount by remember { mutableIntStateOf(0) }
 
     // Ensure FirebaseApp is initialized before accessing Firebase.auth
@@ -582,23 +590,27 @@ fun OadRajputSamajAppRoot(
             )
         }
     } else {
+        val isImmersiveReelsView = (uiState.currentTab == MainTab.REELS && !showDedicatedStoriesInReelsTab) ||
+            (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 1 && uiState.activeServiceModule == null)
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             topBar = {
-                _RoyalTopAppBar(
-                    currentTab = uiState.currentTab,
-                    localizedStrings = uiState.localizedStrings,
-                    isAdminLoggedIn = uiState.isAdminLoggedIn,
-                    onRefreshData = { samajViewModel.forceRefreshAllData(context) },
-                    onOpenAdminDashboard = { samajViewModel.setShowAdminDashboard(true) },
-                    onOpenCreateContent = { showCreateContentSheet = true },
-                    onOpenSettings = { samajViewModel.setShowSettingsScreen(true) },
-                    onOpenReferral = { samajViewModel.toggleReferralSheet(true) }
-                )
+                if (!isImmersiveReelsView) {
+                    _RoyalTopAppBar(
+                        currentTab = uiState.currentTab,
+                        localizedStrings = uiState.localizedStrings,
+                        isAdminLoggedIn = uiState.isAdminLoggedIn,
+                        onRefreshData = { samajViewModel.forceRefreshAllData(context) },
+                        onOpenAdminDashboard = { samajViewModel.setShowAdminDashboard(true) },
+                        onOpenCreateContent = { showCreateContentSheet = true },
+                        onOpenSettings = { samajViewModel.setShowSettingsScreen(true) },
+                        onOpenReferral = { samajViewModel.toggleReferralSheet(true) }
+                    )
+                }
             },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (uiState.currentTab != MainTab.REELS) {
+                    if (!isImmersiveReelsView) {
                         BannerAdView(modifier = Modifier.fillMaxWidth())
                     }
                     _RoyalBottomNavigationBar(
@@ -648,9 +660,18 @@ fun OadRajputSamajAppRoot(
             }
         ) { innerPadding ->
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
+                modifier = if (isImmersiveReelsView) {
+                    val reelsBottomInset = PaddingValues(bottom = innerPadding.calculateBottomPadding())
+                    Modifier
+                        .fillMaxSize()
+                        .padding(reelsBottomInset)
+                        .consumeWindowInsets(reelsBottomInset)
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                }
             ) {
                 when (uiState.currentTab) {
                     MainTab.HOME_HISTORY -> {
@@ -764,7 +785,7 @@ fun OadRajputSamajAppRoot(
                                     showDedicatedStoriesInReelsTab = true
                                 },
                                 currentUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
-                                isAdmin = uiState.isAdminLoggedIn,
+                                isAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
                                 onEditReel = { reel, title, caption, audioTrack, newMediaUri ->
                                     samajViewModel.editReel(reel.id, title, caption, audioTrack, newMediaUri = newMediaUri)
                                 },
@@ -791,8 +812,8 @@ fun OadRajputSamajAppRoot(
                         }
                         if (showReelsTabUploadStoryModal) {
                             UploadStoryModalDialog(
-                                onPublishStory = { title, subtitle, useMaaJasma, mediaUri ->
-                                    samajViewModel.publishOwnStory(title, subtitle, useMaaJasma, mediaUri)
+                                onPublishStory = { title, subtitle, useMaaJasma, mediaUri, creativeOverlay ->
+                                    samajViewModel.publishOwnStory(title, subtitle, useMaaJasma, mediaUri, creativeOverlay)
                                     showReelsTabUploadStoryModal = false
                                     activeReelsTabStoryViewerIndex = 0
                                 },
@@ -1020,13 +1041,14 @@ fun OadRajputSamajAppRoot(
                 liveStreamTitle = title
                 liveStreamTopic = topic
                 liveStreamUseMaaJasmaBg = useMaaJasma
+                liveViewerCount = 1
                 isLiveStreamRoomOpen = true
             },
             onDismiss = { showCreateContentSheet = false }
         )
     }
 
-    // FULL-SCREEN HOST / COMMUNITY LIVE STREAMING ROOM DIALOG
+    // FULL-SCREEN LIVE STREAMING ROOM DIALOG
     if (isLiveStreamRoomOpen) {
         SamajLiveStreamRoomDialog(
             hostMember = uiState.currentUser,
@@ -1039,6 +1061,7 @@ fun OadRajputSamajAppRoot(
             },
             onEndLive = {
                 isLiveStreamRoomOpen = false
+                liveViewerCount = 0
             }
         )
     }
@@ -1477,6 +1500,7 @@ fun RoyalMaintenanceModeScreen(
                     )
                 )
                 .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(20.dp)
         ) {
             Column(
