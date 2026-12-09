@@ -207,12 +207,12 @@ data class SamajUiState(
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
-        currentClientVersionCode = 14,
+        currentClientVersionCode = 15,
         minimumSupportedVersionCode = 1,
-        latestPlayStoreVersionName = "1.0.13",
+        latestPlayStoreVersionName = "1.0.14",
         isForceUpdateActive = false
     ),
-    val simulatedClientVersionCode: Int = 14,
+    val simulatedClientVersionCode: Int = 15,
     val isRefreshing: Boolean = false,
     val adminUsersByUid: Map<String, SamajMember> = emptyMap(),
     val liveUserLocationLatLng: EmergencyLatLng? = null,
@@ -6979,7 +6979,7 @@ class SamajViewModel : ViewModel() {
         }
         val nextConfig = _uiState.value.versionControlConfig.copy(
             minimumSupportedVersionCode = minVersionCode.coerceAtLeast(1),
-            latestPlayStoreVersionName = latestVersionName.ifBlank { "1.0.13" },
+            latestPlayStoreVersionName = latestVersionName.ifBlank { "1.0.14" },
             releaseNotesHindi = releaseNotesHindi.ifBlank { "नवीनतम सुरक्षा व वंशावली अपडेट" }
         )
         _uiState.update { state ->
