@@ -212,9 +212,11 @@
 -dontwarn coil.**
 
 # ------------------------------------------------------------------------------
-# 11. Media3 ExoPlayer & UI
+# 11. Media3 ExoPlayer, DataSource, Extractors & UI
 # ------------------------------------------------------------------------------
 -keep class androidx.media3.exoplayer.** { *; }
+-keep class androidx.media3.datasource.** { *; }
+-keep class androidx.media3.extractor.** { *; }
 -keep class androidx.media3.ui.** { *; }
 -keep class androidx.media3.common.** { *; }
 -dontwarn androidx.media3.**

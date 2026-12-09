@@ -88,9 +88,9 @@ object AdMobConfig {
     fun resolveBannerAdUnitId(context: Context): String {
         val fromResources = runCatching {
             context.getString(R.string.admob_banner_ad_unit_id).trim()
-        }.getOrNull()
+        }.getOrDefault("")
         return when {
-            isValidAdUnitId(fromResources) -> fromResources!!
+            isValidAdUnitId(fromResources) -> fromResources
             isValidAdUnitId(BANNER_AD_UNIT_ID) -> BANNER_AD_UNIT_ID
             else -> ""
         }
@@ -104,9 +104,9 @@ object AdMobConfig {
     fun resolveInterstitialAdUnitId(context: Context): String {
         val fromResources = runCatching {
             context.getString(R.string.admob_interstitial_ad_unit_id).trim()
-        }.getOrNull()
+        }.getOrDefault("")
         return when {
-            isValidAdUnitId(fromResources) -> fromResources!!
+            isValidAdUnitId(fromResources) -> fromResources
             isValidAdUnitId(INTERSTITIAL_AD_UNIT_ID) -> INTERSTITIAL_AD_UNIT_ID
             else -> ""
         }

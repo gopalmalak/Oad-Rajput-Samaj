@@ -3299,8 +3299,10 @@ class SamajViewModel : ViewModel() {
     }
 
     fun deleteRegionalCommunityGroup(roomId: String) {
-        val state = _uiState.value
-        if (!state.isAdminLoggedIn && state.adminRole == AdminRole.NONE) return
+        if (!isVerifiedAdminSession()) {
+            rejectUnauthorizedAction("⛔ केवल अधिकृत एडमिन ही क्षेत्रीय समाज ग्रुप हटा सकते हैं।")
+            return
+        }
         val repo = firebaseRepo ?: return
         viewModelScope.launch(safeSyncExceptionHandler) {
             repo.deleteRegionalGroup(roomId).onSuccess {

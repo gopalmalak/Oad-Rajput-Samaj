@@ -1710,7 +1710,7 @@ fun VerticalReelsPlayerSection(
                 .fillMaxSize()
                 .testTag("vertical_reels_pager")
         ) { pageIndex ->
-            val reel = visibleReels[pageIndex]
+            val reel = visibleReels.getOrNull(pageIndex) ?: return@VerticalPager
             val canManageReel = isAdmin || (currentUserUid.isNotBlank() && reel.authorId == currentUserUid)
             _SingleReelFullScreenPage(
                 reel = reel,
