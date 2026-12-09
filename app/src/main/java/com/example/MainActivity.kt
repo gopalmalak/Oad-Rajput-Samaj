@@ -108,6 +108,7 @@ import com.example.model.LocalizedUiStrings
 import com.example.model.SamajServiceModule
 import com.example.notifications.SamajNotificationHelper
 import com.example.ui.components.AdMobConfig
+import com.example.ui.components.AdMobInterstitialManager
 import com.example.ui.components.AdminEmailPasswordLoginDialog
 import com.example.ui.components.BannerAdView
 import com.example.ui.components.KeystoreFingerprintExtractor
@@ -592,6 +593,16 @@ fun OadRajputSamajAppRoot(
     } else {
         val isImmersiveReelsView = (uiState.currentTab == MainTab.REELS && !showDedicatedStoriesInReelsTab) ||
             (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 1 && uiState.activeServiceModule == null)
+        val isDedicatedStoriesView = showDedicatedStoriesInReelsTab ||
+            (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 3 && uiState.activeServiceModule == null)
+        val isEmergencyOrSensitiveScreen =
+            uiState.activeServiceModule == SamajServiceModule.BLOOD_SOS ||
+                uiState.activeEmergencyTrackingSession != null ||
+                uiState.activeCallSession != null ||
+                uiState.currentTab == MainTab.SECURE_CHAT ||
+                isLiveStreamRoomOpen ||
+                showCreateContentSheet
+        val shouldShowBottomBannerAd = !isImmersiveReelsView && !isDedicatedStoriesView && !isEmergencyOrSensitiveScreen
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             topBar = {
@@ -610,7 +621,7 @@ fun OadRajputSamajAppRoot(
             },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (!isImmersiveReelsView) {
+                    if (shouldShowBottomBannerAd) {
                         BannerAdView(modifier = Modifier.fillMaxWidth())
                     }
                     _RoyalBottomNavigationBar(
@@ -710,7 +721,16 @@ fun OadRajputSamajAppRoot(
                                 onNavigateToDirectory = { samajViewModel.selectTab(MainTab.DIRECTORY) },
                                 onNavigateToProfileDashboard = { samajViewModel.selectTab(MainTab.PROFILE_BIODATA) },
                                 onOpenCreateContentSheet = { showCreateContentSheet = true },
-                                onOpenServiceModule = samajViewModel::openServiceModule,
+                                onOpenServiceModule = { module ->
+                                    if (module == SamajServiceModule.BLOOD_SOS) {
+                                        samajViewModel.openServiceModule(module)
+                                    } else {
+                                        val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
+                                        AdMobInterstitialManager.showIfReady(hostActivity) {
+                                            samajViewModel.openServiceModule(module)
+                                        }
+                                    }
+                                },
                                 onReportContent = samajViewModel::reportUgcContent,
                                 onBlockUser = samajViewModel::blockUserAndHideContent,
                                 onDispatchEmergencyToHelper = { helper ->

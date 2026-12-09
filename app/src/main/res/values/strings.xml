@@ -10,4 +10,10 @@
     <string name="maps_status_fallback">लाइव GPS रडार मैप मोड (Google Maps API Key कॉन्फ़िगर नहीं है)</string>
     <string name="maps_open_google_maps">Google Maps</string>
     <string name="default_web_client_id" translatable="false">507532524254-npgbspjbggliashida914qinn5r21vbs.apps.googleusercontent.com</string>
+
+    <!-- Public Google AdMob Configuration (Update with your AdMob App ID & Ad Unit IDs) -->
+    <string name="admob_app_id" translatable="false">ca-app-pub-4698236314295289~8792021865</string>
+    <string name="admob_banner_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/3477657995</string>
+    <!-- Optional: Paste your real AdMob Interstitial Ad Unit ID (ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ) when ready; leave blank to keep interstitials disabled -->
+    <string name="admob_interstitial_ad_unit_id" translatable="false"></string>
 </resources>

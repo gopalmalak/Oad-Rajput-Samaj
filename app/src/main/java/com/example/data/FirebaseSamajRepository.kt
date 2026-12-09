@@ -2870,11 +2870,11 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 13, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.12", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 14, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.13", isForceUpdateActive = false)
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 13,
+                    currentClientVersionCode = 14,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.12"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.13"),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -2883,7 +2883,7 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 13, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.12", isForceUpdateActive = false))
+                emit(AppVersionControlConfig(currentClientVersionCode = 14, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.13", isForceUpdateActive = false))
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {

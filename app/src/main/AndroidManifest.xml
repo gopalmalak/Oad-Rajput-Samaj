@@ -45,10 +45,10 @@
             android:name="com.google.android.geo.API_KEY"
             android:value="${MAPS_API_KEY}" />
 
-        <!-- Google AdMob Production Application ID -->
+        <!-- Google AdMob Production Application ID (managed via res/values/strings.xml -> admob_app_id) -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-4698236314295289~8792021865"/>
+            android:value="@string/admob_app_id" />
 
         <!-- Optimize AdMob initialization and prevent eager AdServices Measurement service binding -->
         <meta-data

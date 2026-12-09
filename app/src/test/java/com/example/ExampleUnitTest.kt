@@ -21,6 +21,9 @@ class ExampleUnitTest {
     assertEquals("ca-app-pub-4698236314295289/3477657995", com.example.ui.components.AdMobConfig.PRODUCTION_BANNER_AD_UNIT_ID)
     assertFalse(com.example.ui.components.AdMobConfig.IS_TEST_MODE)
     assertEquals(com.example.ui.components.AdMobConfig.BANNER_AD_UNIT_ID, com.example.ui.components.AdMobConfig.activeBannerAdUnitId)
+    assertTrue(com.example.ui.components.AdMobConfig.isValidAdUnitId(com.example.ui.components.AdMobConfig.BANNER_AD_UNIT_ID))
+    assertFalse(com.example.ui.components.AdMobConfig.isValidAdUnitId(""))
+    assertFalse(com.example.ui.components.AdMobConfig.isValidAdUnitId("ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ"))
   }
 
   @Test
