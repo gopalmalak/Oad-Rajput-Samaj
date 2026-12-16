@@ -350,6 +350,14 @@
     "/broadcasts/{broadcastId}": {
       "schema": { "$ref": "#/entities/CommunityRecord" },
       "description": "Admin community broadcast history."
+    },
+    "/blue_tick_plans/{planId}": {
+      "schema": { "$ref": "#/entities/CommunityRecord" },
+      "description": "Super-Admin-managed Blue Tick subscription plans (1 Month, 6 Months, 1 Year)."
+    },
+    "/blue_tick_verifications/{verificationId}": {
+      "schema": { "$ref": "#/entities/UserScopedTransaction" },
+      "description": "Verified Google Play Billing and Super Admin Blue Tick activation records."
     }
   }
 }

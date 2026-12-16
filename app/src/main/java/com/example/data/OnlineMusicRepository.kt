@@ -64,6 +64,10 @@ object OnlineMusicRepository {
 
     private val categoryCache = ConcurrentHashMap<String, List<OnlineMusicTrack>>()
 
+    fun clearCache() {
+        categoryCache.clear()
+    }
+
     suspend fun fetchTrendingTracks(
         category: TrendingMusicCategory = TrendingMusicCategory.TOP_TRENDING,
         forceRefresh: Boolean = false

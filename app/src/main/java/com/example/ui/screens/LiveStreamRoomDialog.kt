@@ -800,9 +800,18 @@ private fun LiveCameraPreviewSurface(
             executor
         )
 
+        val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                runCatching { boundProvider?.unbindAll() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
         onDispose {
             isDisposed = true
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             runCatching { boundProvider?.unbindAll() }
+            boundProvider = null
         }
     }
 

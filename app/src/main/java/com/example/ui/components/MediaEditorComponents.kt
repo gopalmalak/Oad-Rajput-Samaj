@@ -380,10 +380,17 @@ fun InstagramStyleMediaEditorSection(
     var showMusicPickerDialog by remember { mutableStateOf(false) }
     var isPreviewMusicMuted by remember { mutableStateOf(false) }
     var isVideoPreviewPlaying by remember { mutableStateOf(true) }
-    val activeFilter = remember(config.mediaFilterId) { MediaVisualFilter.fromId(config.mediaFilterId) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val hasMedia = !mediaUri.isNullOrBlank()
-    val isPickedVideo = remember(mediaUri) { isVideoMediaUrl(mediaUri) }
+    val isPickedVideo = remember(mediaUri, context) { isVideoMediaUrl(mediaUri, null, context) }
     val hasAttachedMusic = enableMusicPicker && config.audioPreviewUrl.isNotBlank()
+    val activeFilter = remember(config.mediaFilterId) { MediaVisualFilter.fromId(config.mediaFilterId) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            com.example.SamajApplication.releaseMemoryCaches(context, clearAds = false)
+        }
+    }
 
     // Stream selected music track directly in preview (paused automatically while Music Picker dialog is open)
     if (hasAttachedMusic) {
@@ -411,19 +418,26 @@ fun InstagramStyleMediaEditorSection(
         ) {
             if (!mediaUri.isNullOrBlank()) {
                 if (isPickedVideo) {
-                    InAppVideoPlayerBox(
-                        videoUrl = mediaUri,
-                        autoPlay = !showMusicPickerDialog,
-                        loop = true,
-                        showControls = true,
-                        muteButtonAtTopStart = true,
-                        forceMuteOriginalAudio = hasAttachedMusic,
-                        onPlayStateChanged = { isVideoPreviewPlaying = it },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    androidx.compose.runtime.key(mediaUri) {
+                        InAppVideoPlayerBox(
+                            videoUrl = mediaUri,
+                            autoPlay = !showMusicPickerDialog,
+                            loop = true,
+                            showControls = true,
+                            muteButtonAtTopStart = true,
+                            forceMuteOriginalAudio = hasAttachedMusic,
+                            resizeModeFit = previewAspectRatio >= 1f,
+                            onPlayStateChanged = { isVideoPreviewPlaying = it },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 } else {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val previewRequest = remember(mediaUri) {
+                        buildBoundedImageRequest(context, mediaUri, maxWidthPx = 960, maxHeightPx = 960)
+                    }
                     AsyncImage(
-                        model = toCoilImageModel(mediaUri),
+                        model = previewRequest,
                         contentDescription = "मीडिया प्रीव्यू",
                         contentScale = ContentScale.Crop,
                         colorFilter = activeFilter.toColorFilter(),
@@ -740,9 +754,23 @@ fun InstagramStyleMediaEditorSection(
                                         .background(Brush.linearGradient(filter.swatchColors)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (!mediaUri.isNullOrBlank() && !isPickedVideo) {
+                                    if (!mediaUri.isNullOrBlank() && isPickedVideo) {
+                                        VideoFrameThumbnailImage(
+                                            videoUrl = mediaUri,
+                                            contentDescription = filter.labelHindi,
+                                            contentScale = ContentScale.Crop,
+                                            colorFilter = filter.toColorFilter(),
+                                            maxSizePx = 160,
+                                            showPlayIconOverlay = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else if (!mediaUri.isNullOrBlank()) {
+                                        val context = androidx.compose.ui.platform.LocalContext.current
+                                        val thumbRequest = remember(mediaUri) {
+                                            buildBoundedImageRequest(context, mediaUri, maxWidthPx = 160, maxHeightPx = 160)
+                                        }
                                         AsyncImage(
-                                            model = toCoilImageModel(mediaUri),
+                                            model = thumbRequest,
                                             contentDescription = filter.labelHindi,
                                             contentScale = ContentScale.Crop,
                                             colorFilter = filter.toColorFilter(),

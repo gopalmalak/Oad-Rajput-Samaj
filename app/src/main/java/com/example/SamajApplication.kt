@@ -1,19 +1,37 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
+import coil.Coil
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.example.data.OnlineMusicRepository
+import com.example.ui.components.AdMobInterstitialManager
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import java.io.File
+
+import android.app.Activity
+import android.os.Bundle
 
 /**
  * Custom Application class for Oad Rajput Samaj.
- * Ensures the default FirebaseApp is initialized safely at process startup
- * using default google-services.json resources with a reliable manual
- * FirebaseOptions fallback so Auth, Firestore, Storage, Realtime DB, and OTP
- * never fail with "Default FirebaseApp is not initialized".
+ * - Ensures the default FirebaseApp is initialized safely at process startup
+ *   using default google-services.json resources with a reliable manual
+ *   FirebaseOptions fallback so Auth, Firestore, Storage, Realtime DB, and OTP
+ *   never fail with "Default FirebaseApp is not initialized".
+ * - Configures a memory-conscious Coil [ImageLoader] (bounded RAM/disk cache + RGB_565)
+ *   and aggressively releases bitmap & media caches on [onTrimMemory] / [onLowMemory]
+ *   and activity backgrounding to keep anonymous RSS, swap, and graphics memory low.
  */
-class SamajApplication : Application() {
+class SamajApplication : Application(), ImageLoaderFactory {
+
+    private var startedActivityCount = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -28,10 +46,91 @@ class SamajApplication : Application() {
         }.onFailure { t ->
             Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
         }
+
+        // Automatic lifecycle-aware memory cleanup whenever all activities are stopped (backgrounded)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivityCount++
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+                if (startedActivityCount == 0) {
+                    // App went to background - release unused bitmap and media caches
+                    trimAppMemoryCaches(clearAds = true)
+                }
+            }
+
+            override fun onActivityDestroyed(activity: Activity) {
+                trimAppMemoryCaches(clearAds = false)
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        })
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.10)
+                    .strongReferencesEnabled(true)
+                    .weakReferencesEnabled(false)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "coil_image_cache"))
+                    .maxSizeBytes(20L * 1024L * 1024L)
+                    .build()
+            }
+            .allowRgb565(true)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .respectCacheHeaders(false)
+            .crossfade(100)
+            .build()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            trimAppMemoryCaches(clearAds = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimAppMemoryCaches(clearAds = true)
+    }
+
+    fun trimAppMemoryCaches(clearAds: Boolean) {
+        runCatching { Coil.imageLoader(this).memoryCache?.clear() }
+        runCatching { com.example.ui.components.VideoThumbnailCache.clear() }
+        runCatching { OnlineMusicRepository.clearCache() }
+        if (clearAds) {
+            runCatching { AdMobInterstitialManager.clearCachedAd() }
+        }
     }
 
     companion object {
         private const val TAG = "SamajApplication"
+
+        /**
+         * Safely releases memory caches (Coil bitmap memory cache, video thumbnails, online music metadata)
+         * across screen transitions, dialog closes, and tab switches.
+         */
+        fun releaseMemoryCaches(context: Context, clearAds: Boolean = false) {
+            val app = context.applicationContext as? SamajApplication
+            app?.trimAppMemoryCaches(clearAds = clearAds)
+        }
         private val initLock = Any()
 
         private fun isDefaultAppReady(appContext: Context): Boolean {

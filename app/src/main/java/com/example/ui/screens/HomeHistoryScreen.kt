@@ -267,6 +267,7 @@ fun HomeHistoryScreen(
                 focusedReelId = uiState.focusedReelId,
                 onConsumeFocusedReel = onConsumeFocusedReel,
                 verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                blueTickMemberIds = uiState.activeBlueTickMemberUids,
                 onBackFromReels = { onSelectHomeFeedMode(0) }
             )
         } else if (uiState.homeFeedMode == 3) {
@@ -281,6 +282,7 @@ fun HomeHistoryScreen(
                 onNavigateToProfileDashboard = onNavigateToProfileDashboard,
                 onBackToReelsPlayer = { onSelectHomeFeedMode(1) },
                 verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                blueTickMemberIds = uiState.activeBlueTickMemberUids,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -698,7 +700,8 @@ fun HomeHistoryScreen(
                                 isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(
                                     post.authorId,
                                     uiState.verifiedSuperAdminUid
-                                )
+                                ),
+                                isBlueTickAuthor = post.authorId in uiState.activeBlueTickMemberUids
                             )
                         }
                     }
@@ -980,7 +983,9 @@ fun HomeHistoryScreen(
         }
     }
 
-    // FULL-SCREEN STORY VIEWER OVERLAY (WITH TOP PROGRESS BAR & PRIVATE VIEW COUNTER)
+    val screenContext = androidx.compose.ui.platform.LocalContext.current
+
+    // FULL-SCREEN STORY VIEWER OVERLAY (WITH TOP PROGRESS BAR, UGC SAFETY & PRIVATE VIEW COUNTER)
     if (activeStoryViewerIndex != null) {
         FullScreenStoryViewerDialog(
             stories = uiState.stories,
@@ -992,8 +997,18 @@ fun HomeHistoryScreen(
                 activeStoryViewerIndex = null
                 showUploadStoryModal = true
             },
-            onDismiss = { activeStoryViewerIndex = null },
-            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
+            onDismiss = {
+                activeStoryViewerIndex = null
+                com.example.SamajApplication.releaseMemoryCaches(screenContext, clearAds = false)
+            },
+            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+            blueTickMemberIds = uiState.activeBlueTickMemberUids,
+            onReportStory = { story, reason ->
+                onReportContent("STORY", story.id, story.authorName, reason)
+            },
+            onBlockStoryAuthor = { story ->
+                onBlockUser(story.authorId, story.authorName)
+            }
         )
     }
 
@@ -1005,7 +1020,10 @@ fun HomeHistoryScreen(
                 showUploadStoryModal = false
                 activeStoryViewerIndex = 0
             },
-            onDismiss = { showUploadStoryModal = false }
+            onDismiss = {
+                showUploadStoryModal = false
+                com.example.SamajApplication.releaseMemoryCaches(screenContext, clearAds = false)
+            }
         )
     }
 
@@ -1016,7 +1034,10 @@ fun HomeHistoryScreen(
             contentTitle = postForComments.bannerTitleHindi,
             comments = postForComments.comments,
             onSendComment = { text -> onAddPostComment(postForComments.id, text) },
-            onDismiss = { activePostIdForComments = null },
+            onDismiss = {
+                activePostIdForComments = null
+                com.example.SamajApplication.releaseMemoryCaches(screenContext, clearAds = false)
+            },
             onReportComment = { comment, reason ->
                 onReportContent("COMMENT", comment.id, comment.authorName, reason)
             },
@@ -1024,7 +1045,8 @@ fun HomeHistoryScreen(
                 locallyBlockedAuthorNames = locallyBlockedAuthorNames + comment.authorName
                 onBlockUser("", comment.authorName)
             },
-            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
+            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+            blueTickMemberIds = uiState.activeBlueTickMemberUids
         )
     }
 
@@ -1043,7 +1065,8 @@ fun HomeHistoryScreen(
                 locallyBlockedAuthorNames = locallyBlockedAuthorNames + comment.authorName
                 onBlockUser("", comment.authorName)
             },
-            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
+            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+            blueTickMemberIds = uiState.activeBlueTickMemberUids
         )
     }
 

@@ -447,6 +447,8 @@ fun ReportAbuseDialog(
 ) {
     val reasons = listOf(
         "स्पैम या भ्रामक प्रचार (Spam)",
+        "सरकारी चिह्न/मुहर का दुरुपयोग या सरकारी प्रतिरूपण (Govt Seal / Impersonation)",
+        "भ्रामक या गैर-कानूनी सामग्री (Deceptive / Illegal Content)",
         "उत्पीड़न या अभद्र भाषा (Harassment)",
         "अनुचित फोटो या वीडियो (Inappropriate Media)",
         "फर्जी प्रोफाइल या गलत पहचान (Fake Profile)"
@@ -922,7 +924,7 @@ fun PrivacyPolicyAndTermsDialog(
                 ) {
                     _PolicySectionBlock(
                         badgeTitle = "0. गैर-सरकारी संस्था अस्वीकरण (Non-Government Entity Disclaimer)",
-                        bodyHindi = "अस्वीकरण (Disclaimer): यह ऐप केवल ओड राजपूत समाज के सामुदायिक एवं सांस्कृतिक जुड़ाव के लिए बनाया गया एक निजी प्लेटफॉर्म है। इसका किसी भी सरकारी विभाग या संस्था से कोई सीधा संबंध नहीं है। (This app is a private community initiative and is NOT an official government entity or affiliated with any government department)."
+                        bodyHindi = "अस्वीकरण (Disclaimer): यह ऐप केवल ओड राजपूत समाज के सामुदायिक एवं सांस्कृतिक जुड़ाव के लिए बनाया गया एक निजी प्लेटफॉर्म है। इसका किसी भी सरकारी विभाग या संस्था से कोई संबंध नहीं है। ऐप में किसी भी सरकारी चिह्न, राष्ट्रीय प्रतीक या आधिकारिक सरकारी मुहर का उपयोग नहीं किया जाता है और न ही किसी उपयोगकर्ता को ऐसा करने की अनुमति है। (This app is a private community initiative, is NOT affiliated with any government entity, and strictly prohibits misuse of government seals or emblems)."
                     )
 
                     _PolicySectionBlock(
@@ -949,9 +951,9 @@ fun PrivacyPolicyAndTermsDialog(
                     )
 
                     _PolicySectionBlock(
-                        badgeTitle = "4. यूज़र-जनरेटेड कंटेंट (UGC) मर्यादा एवं रिपोर्ट/ब्लॉक नियम (Google Play UGC Policy)",
-                        bodyHindi = "• समाज फ़ीड, रील्स, स्टोरी या चैट में किसी भी प्रकार की अभद्र भाषा, राजनैतिक द्वेष, स्पैम, भ्रामक या अनुचित मीडिया पोस्ट करना सख्त वर्जित है।\n" +
-                            "• प्रत्येक पोस्ट, रील, कमेंट और प्रोफाइल पर 3-डॉटेड (⋮) मेनू में '🚨 रिपोर्ट करें' और '🚫 ब्लॉक करें' की सुविधा उपलब्ध है। उल्लंघन करने वाले खाते को सुपर एडमिन द्वारा तुरंत प्रतिबंधित किया जाता है।"
+                        badgeTitle = "4. यूज़र-जनरेटेड कंटेंट (UGC) मर्यादा एवं रिपोर्ट/ब्लॉक नियम (Google Play UGC & Deceptive Behavior Policy)",
+                        bodyHindi = "• समाज फ़ीड, रील्स, स्टोरी या चैट में किसी भी प्रकार की अभद्र भाषा, सरकारी चिह्न/मुहर का अनुचित प्रयोग, सरकारी प्रतिरूपण, भ्रामक दावा, गैर-कानूनी सामग्री, स्पैम या अनुचित मीडिया पोस्ट करना सख्त वर्जित है।\n" +
+                            "• प्रत्येक पोस्ट, रील, स्टोरी, कमेंट, चैट और प्रोफाइल पर 3-डॉटेड (⋮) मेनू में '🚨 रिपोर्ट करें' और '🚫 ब्लॉक करें' की सुविधा उपलब्ध है। उल्लंघन करने वाली सामग्री और खाते पर एडमिन द्वारा त्वरित कार्रवाई एवं प्रतिबंध लगाया जाता है।"
                     )
 
                     _PolicySectionBlock(
@@ -1072,7 +1074,7 @@ fun CommunityGuidelinesAgreementCheckbox(
                     color = RoyalMaroon
                 )
                 Text(
-                    text = "अभद्र, भ्रामक या समाज विरोधी पोस्ट करने पर खाता ब्लॉक किया जा सकता है।",
+                    text = "अभद्र, भ्रामक, गैर-कानूनी सामग्री या सरकारी चिह्न/मुहर के दुरुपयोग पर सामग्री हटाई जाएगी व खाता ब्लॉक होगा।",
                     fontSize = 10.5.sp,
                     color = TextMutedBrown
                 )

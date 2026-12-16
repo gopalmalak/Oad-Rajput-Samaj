@@ -11,9 +11,12 @@
     <string name="maps_open_google_maps">Google Maps</string>
     <string name="default_web_client_id" translatable="false">507532524254-npgbspjbggliashida914qinn5r21vbs.apps.googleusercontent.com</string>
 
-    <!-- Public Google AdMob Configuration (Update with your AdMob App ID & Ad Unit IDs) -->
+    <!-- Public Google AdMob Configuration (Oad Rajput Samaj) -->
     <string name="admob_app_id" translatable="false">ca-app-pub-4698236314295289~8792021865</string>
-    <string name="admob_banner_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/3477657995</string>
-    <!-- Optional: Paste your real AdMob Interstitial Ad Unit ID (ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ) when ready; leave blank to keep interstitials disabled -->
+    <!-- Unit 1: Primary Adaptive Banner (Home Feed / Community Hub) -->
+    <string name="admob_banner_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/6418780987</string>
+    <!-- Unit 2: Secondary Adaptive Banner (Directory / Profile Bio-Data) -->
+    <string name="admob_secondary_banner_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/2550679006</string>
+    <!-- Unit 3 (Optional): Paste a real Interstitial Ad Unit ID (ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ) when available; leave blank to keep disabled -->
     <string name="admob_interstitial_ad_unit_id" translatable="false"></string>
 </resources>

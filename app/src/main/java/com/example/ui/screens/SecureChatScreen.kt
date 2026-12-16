@@ -20,11 +20,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -100,6 +102,7 @@ import com.example.model.ChatMediaType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
+import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.PhonePrivacyShieldBanner
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.SuperAdminIdentity
@@ -130,7 +133,9 @@ fun SecureChatScreen(
     onStartDirectCall: (ChatRoom, CallType) -> Unit = { _, _ -> },
     onStartOrJoinGroupCall: (ChatRoom, CallType) -> Unit = { _, _ -> },
     onCreateRegionalGroup: (scopeType: String, stateName: String, districtName: String, title: String, subtitle: String) -> Unit = { _, _, _, _, _ -> },
-    onDeleteRegionalGroup: (String) -> Unit = {}
+    onDeleteRegionalGroup: (String) -> Unit = {},
+    onReportChat: (contentType: String, contentId: String, authorName: String, reason: String) -> Unit = { _, _, _, _ -> },
+    onBlockChatUser: (userId: String, userName: String) -> Unit = { _, _ -> }
 ) {
     val activeRoom = uiState.activeChatRoom
 
@@ -140,6 +145,7 @@ fun SecureChatScreen(
             room = activeRoom,
             currentUserId = uiState.firebaseAuthUid?.takeIf { it.isNotBlank() } ?: uiState.currentUser.uid,
             verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+            blueTickMemberIds = uiState.activeBlueTickMemberUids,
             isUploadingMedia = uiState.isUploadingChatMedia,
             liveGroupCall = liveGroupCall,
             onBack = { onOpenChatRoom(null) },
@@ -158,6 +164,16 @@ fun SecureChatScreen(
                 } else {
                     onStartDirectCall(activeRoom, CallType.VIDEO)
                 }
+            },
+            onReportChat = { reason ->
+                val targetType = if (activeRoom.type == ChatRoomType.REGIONAL_GROUP) "GROUP_CHAT" else "DIRECT_CHAT"
+                onReportChat(targetType, activeRoom.chatId, activeRoom.title, reason)
+            },
+            onBlockChatPeer = {
+                val peerId = activeRoom.peerMember?.uid.orEmpty()
+                val peerName = activeRoom.peerMember?.fullName ?: activeRoom.title
+                onBlockChatUser(peerId, peerName)
+                onOpenChatRoom(null)
             }
         )
     } else {
@@ -304,6 +320,11 @@ private fun _ChatInboxListView(
                             currentUserId = currentUid,
                             verifiedSuperAdminUid = uiState.verifiedSuperAdminUid
                         ),
+                        isBlueTickPeer = isBlueTickDirectChatPeer(
+                            room = room,
+                            currentUserId = currentUid,
+                            blueTickMemberIds = uiState.activeBlueTickMemberUids
+                        ),
                         liveGroupCall = liveGroupCall,
                         canDelete = canManageGroups && room.type == ChatRoomType.REGIONAL_GROUP,
                         onClick = { onOpenChatRoom(room.chatId) },
@@ -342,10 +363,27 @@ private fun _ChatInboxListView(
     }
 }
 
+private fun isBlueTickDirectChatPeer(
+    room: ChatRoom,
+    currentUserId: String,
+    blueTickMemberIds: Set<String>
+): Boolean {
+    if (room.type != ChatRoomType.DIRECT_MESSAGE) return false
+    val peer = room.peerMember
+    if (peer != null) {
+        return peer.isBlueTickActive() || peer.uid in blueTickMemberIds
+    }
+    val otherPeerUid = room.participantUids.firstOrNull {
+        it.isNotBlank() && it != currentUserId
+    } ?: return false
+    return otherPeerUid in blueTickMemberIds
+}
+
 @Composable
 private fun _ChatRoomItemCard(
     room: ChatRoom,
     isSuperAdminPeer: Boolean = false,
+    isBlueTickPeer: Boolean = false,
     liveGroupCall: CallSession?,
     canDelete: Boolean,
     onClick: () -> Unit,
@@ -417,12 +455,13 @@ private fun _ChatRoomItemCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (isSuperAdminPeer) {
-                                SuperAdminVerifiedBadge(
-                                    iconSize = 13.dp,
-                                    testTag = "chat_list_super_admin_badge_${room.chatId}"
-                                )
-                            }
+                            MemberVerificationBadge(
+                                isSuperAdmin = isSuperAdminPeer,
+                                hasBlueTick = isBlueTickPeer,
+                                iconSize = 13.dp,
+                                superAdminTestTag = "chat_list_super_admin_badge_${room.chatId}",
+                                blueTickTestTag = "chat_list_blue_tick_badge_${room.chatId}"
+                            )
                         }
                         Text(
                             text = room.lastMessageTime,
@@ -610,13 +649,16 @@ private fun _ActiveChatConversationView(
     room: ChatRoom,
     currentUserId: String,
     verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    blueTickMemberIds: Set<String> = emptySet(),
     isUploadingMedia: Boolean,
     liveGroupCall: CallSession?,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
     onSendMediaMessage: (Uri, ChatMediaType, String) -> Unit,
     onStartVoiceCall: () -> Unit,
-    onStartVideoCall: () -> Unit
+    onStartVideoCall: () -> Unit,
+    onReportChat: (String) -> Unit = {},
+    onBlockChatPeer: () -> Unit = {}
 ) {
     BackHandler {
         onBack()
@@ -744,8 +786,19 @@ private fun _ActiveChatConversationView(
                     .clickable { previewImageUrl = null },
                 contentAlignment = Alignment.Center
             ) {
+                androidx.compose.runtime.DisposableEffect(previewImageUrl) {
+                    onDispose {
+                        com.example.SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                    }
+                }
                 val fullScreenModel = remember(previewImageUrl) {
-                    com.example.ui.components.toCoilImageModel(previewImageUrl.orEmpty())
+                    com.example.ui.components.buildBoundedImageRequest(
+                        context = context,
+                        url = previewImageUrl.orEmpty(),
+                        maxWidthPx = 1080,
+                        maxHeightPx = 1080,
+                        preferRgb565 = true
+                    )
                 }
                 AsyncImage(
                     model = fullScreenModel,
@@ -753,6 +806,9 @@ private fun _ActiveChatConversationView(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .displayCutoutPadding()
                         .padding(12.dp)
                 )
                 IconButton(
@@ -760,6 +816,7 @@ private fun _ActiveChatConversationView(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
+                        .displayCutoutPadding()
                         .padding(16.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.6f))
@@ -770,8 +827,34 @@ private fun _ActiveChatConversationView(
         }
     }
 
-    // Full-screen In-App Video Player Dialog (Real Video Playback inside App)
+    // Full-screen In-App Video Player Dialog (Lifecycle-safe VideoView cleanup on pause/stop/dismiss)
     if (playingVideoUrl != null) {
+        val videoLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        var videoViewRef by remember(playingVideoUrl) { mutableStateOf<VideoView?>(null) }
+
+        androidx.compose.runtime.DisposableEffect(videoLifecycleOwner, playingVideoUrl) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> runCatching { videoViewRef?.pause() }
+                    androidx.lifecycle.Lifecycle.Event.ON_STOP -> runCatching {
+                        videoViewRef?.stopPlayback()
+                        videoViewRef?.suspend()
+                    }
+                    else -> Unit
+                }
+            }
+            videoLifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                videoLifecycleOwner.lifecycle.removeObserver(observer)
+                runCatching {
+                    videoViewRef?.stopPlayback()
+                    videoViewRef?.suspend()
+                }
+                videoViewRef = null
+                com.example.SamajApplication.releaseMemoryCaches(context, clearAds = false)
+            }
+        }
+
         Dialog(
             onDismissRequest = { playingVideoUrl = null },
             properties = DialogProperties(
@@ -801,15 +884,28 @@ private fun _ActiveChatConversationView(
                                 Toast.makeText(ctx, "वीडियो लोड करने में समस्या हुई।", Toast.LENGTH_SHORT).show()
                                 true
                             }
+                            videoViewRef = this
                         }
                     },
-                    modifier = Modifier.fillMaxSize()
+                    onRelease = { vv ->
+                        runCatching {
+                            vv.stopPlayback()
+                            vv.suspend()
+                        }
+                        if (videoViewRef === vv) {
+                            videoViewRef = null
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
                 )
                 IconButton(
                     onClick = { playingVideoUrl = null },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
+                        .displayCutoutPadding()
                         .padding(16.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.65f))
@@ -871,13 +967,19 @@ private fun _ActiveChatConversationView(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (isPeerSuperAdmin) {
-                                SuperAdminVerifiedBadge(
-                                    iconSize = 13.dp,
-                                    onDarkBackground = true,
-                                    testTag = "chat_header_super_admin_badge_${room.chatId}"
-                                )
-                            }
+                            val isPeerBlueTick = isBlueTickDirectChatPeer(
+                                room = room,
+                                currentUserId = currentUserId,
+                                blueTickMemberIds = blueTickMemberIds
+                            )
+                            MemberVerificationBadge(
+                                isSuperAdmin = isPeerSuperAdmin,
+                                hasBlueTick = isPeerBlueTick,
+                                iconSize = 13.dp,
+                                onDarkBackground = true,
+                                superAdminTestTag = "chat_header_super_admin_badge_${room.chatId}",
+                                blueTickTestTag = "chat_header_blue_tick_badge_${room.chatId}"
+                            )
                         }
                         Text(
                             text = if (room.type == ChatRoomType.REGIONAL_GROUP && room.memberCount > 0) {
@@ -935,6 +1037,17 @@ private fun _ActiveChatConversationView(
                             )
                         }
                     }
+
+                    // UGC Safety & Reporting Menu for Direct / Group Conversations
+                    com.example.ui.components.UgcThreeDotsMenuButton(
+                        targetContentLabel = "चैट: ${room.title}",
+                        targetUserName = room.peerMember?.fullName ?: room.title,
+                        onReportSubmitted = onReportChat,
+                        onBlockUserConfirmed = onBlockChatPeer,
+                        iconTint = Color.White,
+                        containerColor = Color.Transparent,
+                        testTagPrefix = "chat_ugc_menu_${room.chatId}"
+                    )
                 }
 
                 // Active Live Group Call Join Bar
@@ -1039,6 +1152,7 @@ private fun _ActiveChatConversationView(
                         isMe = msg.senderId == currentUserId,
                         isGroup = room.type == ChatRoomType.REGIONAL_GROUP,
                         isSuperAdminSender = SuperAdminIdentity.isSuperAdminUid(msg.senderId, verifiedSuperAdminUid),
+                        isBlueTickSender = msg.senderId in blueTickMemberIds,
                         onOpenImage = { url -> previewImageUrl = url },
                         onPlayVideo = { url -> playingVideoUrl = url }
                     )
@@ -1360,6 +1474,7 @@ private fun _ChatMessageBubble(
     isMe: Boolean,
     isGroup: Boolean,
     isSuperAdminSender: Boolean = false,
+    isBlueTickSender: Boolean = false,
     onOpenImage: (String) -> Unit,
     onPlayVideo: (String) -> Unit
 ) {
@@ -1405,13 +1520,14 @@ private fun _ChatMessageBubble(
                             .weight(1f, fill = false)
                             .testTag("chat_msg_sender_${message.id}")
                     )
-                    if (isSuperAdminSender) {
-                        SuperAdminVerifiedBadge(
-                            iconSize = 11.dp,
-                            onDarkBackground = isMe,
-                            testTag = "chat_msg_super_admin_badge_${message.id}"
-                        )
-                    }
+                    MemberVerificationBadge(
+                        isSuperAdmin = isSuperAdminSender,
+                        hasBlueTick = isBlueTickSender,
+                        iconSize = 11.dp,
+                        onDarkBackground = isMe,
+                        superAdminTestTag = "chat_msg_super_admin_badge_${message.id}",
+                        blueTickTestTag = "chat_msg_blue_tick_badge_${message.id}"
+                    )
                 }
 
                 val resolvedChatImageUrl = remember(message.mediaType, message.mediaUrl, message.text) {

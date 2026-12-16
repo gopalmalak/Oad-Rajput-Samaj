@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.oadrajputsamaj.kxmzpq"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 15
-    versionName = System.getenv("VERSION_NAME") ?: "1.0.14"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 16
+    versionName = System.getenv("VERSION_NAME") ?: "1.0.15"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
@@ -80,7 +80,7 @@ android {
     release {
       isCrunchPngs = true
       isMinifyEnabled = true
-      isShrinkResources = false
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       configure<CrashlyticsExtension> {
         mappingFileUploadEnabled = false
@@ -107,6 +107,18 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  lint {
+    abortOnError = true
+    checkReleaseBuilds = true
+    warningsAsErrors = false
+    disable.addAll(
+      listOf(
+        "GradleDependency",
+        "NewerVersionAvailable",
+        "AndroidGradlePluginVersion"
+      )
+    )
   }
 }
 
@@ -176,6 +188,7 @@ dependencies {
   implementation("com.google.android.gms:play-services-ads:23.6.0")
   implementation(libs.play.app.update)
   implementation(libs.play.app.update.ktx)
+  implementation(libs.play.billing.ktx)
   implementation(libs.stream.webrtc.android)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)

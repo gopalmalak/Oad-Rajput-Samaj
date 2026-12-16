@@ -85,6 +85,7 @@ import kotlinx.coroutines.delay
  * Streams HTTPS audio directly without downloading files to device storage, loops seamlessly,
  * and cleans up resources immediately on dispose.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun BackgroundMusicStreamPlayer(
     audioUrl: String,
@@ -97,34 +98,86 @@ fun BackgroundMusicStreamPlayer(
     if (cleanUrl.isBlank()) return
 
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var exoPlayer by remember(cleanUrl) { mutableStateOf<ExoPlayer?>(null) }
+    var isLifecycleActive by remember { mutableStateOf(true) }
 
     DisposableEffect(cleanUrl) {
-        val player = runCatching {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(Uri.parse(cleanUrl)))
-                repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                playWhenReady = isPlaying
-                volume = if (isMuted) 0f else 1f
-                addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) {
-                        Log.w("BackgroundMusicStream", "Music stream error: ${error.message}")
-                        onPlaybackError?.invoke()
-                    }
-                })
-                prepare()
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w("BackgroundMusicStream", "Music stream error: ${error.message}")
+                onPlaybackError?.invoke()
             }
+        }
+        val player = runCatching {
+            val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(2_000, 6_000, 800, 1_500)
+                .setTargetBufferBytes(1 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            ExoPlayer.Builder(context.applicationContext)
+                .setLoadControl(loadControl)
+                .build()
+                .apply {
+                    setMediaItem(MediaItem.fromUri(Uri.parse(cleanUrl)))
+                    repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    playWhenReady = isPlaying && isLifecycleActive
+                    volume = if (isMuted) 0f else 1f
+                    addListener(listener)
+                    prepare()
+                }
         }.getOrNull()
         exoPlayer = player
 
         onDispose {
-            runCatching { player?.release() }
+            runCatching {
+                player?.removeListener(listener)
+                player?.stop()
+                player?.release()
+            }
             exoPlayer = null
         }
     }
 
-    LaunchedEffect(isPlaying, exoPlayer) {
-        exoPlayer?.playWhenReady = isPlaying
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleActive = true
+                    if (cleanUrl.isNotBlank() && isPlaying) {
+                        runCatching {
+                            if (exoPlayer?.playbackState == Player.STATE_IDLE) {
+                                exoPlayer?.prepare()
+                            }
+                        }
+                    }
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    isLifecycleActive = false
+                    runCatching { exoPlayer?.pause() }
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    isLifecycleActive = false
+                    runCatching {
+                        exoPlayer?.pause()
+                        exoPlayer?.stop()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(isPlaying, isLifecycleActive, exoPlayer) {
+        val active = isPlaying && isLifecycleActive
+        exoPlayer?.playWhenReady = active
+        if (!active) {
+            runCatching { exoPlayer?.pause() }
+        }
     }
 
     LaunchedEffect(isMuted, exoPlayer) {
@@ -175,8 +228,12 @@ fun AttachedMusicBadgePill(
                 contentAlignment = Alignment.Center
             ) {
                 if (artworkUrl.isNotBlank()) {
+                    val context = LocalContext.current
+                    val artRequest = remember(artworkUrl) {
+                        buildBoundedImageRequest(context, artworkUrl, maxWidthPx = 96, maxHeightPx = 96)
+                    }
                     AsyncImage(
-                        model = toCoilImageModel(artworkUrl),
+                        model = artRequest,
                         contentDescription = trackName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -302,6 +359,14 @@ fun InstagramMusicPickerDialog(
                 errorMessage = err.message ?: "ट्रेंडिंग गाने लोड नहीं हो सके।"
                 isLoading = false
             }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            auditioningTrackId = null
+            auditioningUrl = ""
+            OnlineMusicRepository.clearCache()
         }
     }
 
@@ -663,8 +728,12 @@ private fun _OnlineMusicTrackRow(
                 contentAlignment = Alignment.Center
             ) {
                 if (track.artworkUrl.isNotBlank()) {
+                    val context = LocalContext.current
+                    val rowArtRequest = remember(track.artworkUrl) {
+                        buildBoundedImageRequest(context, track.artworkUrl, maxWidthPx = 160, maxHeightPx = 160)
+                    }
                     AsyncImage(
-                        model = toCoilImageModel(track.artworkUrl),
+                        model = rowArtRequest,
                         contentDescription = track.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

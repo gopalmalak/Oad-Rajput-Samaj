@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -163,8 +165,10 @@ fun CreateContentBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp)
+                .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             // Clean Minimal Header Bar
@@ -307,10 +311,17 @@ private fun _CreateFeedPostForm(
     var selectedMediaUri by remember { mutableStateOf<String?>(null) }
     var creativeOverlay by remember { mutableStateOf(MediaCreativeOverlayConfig()) }
 
+    val pickerContext = androidx.compose.ui.platform.LocalContext.current
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                pickerContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             selectedMediaUri = uri.toString()
             useMaaJasmaPhoto = false
             visualThemeId = 1
@@ -473,10 +484,17 @@ private fun _CreateReelForm(
     var selectedReelMediaUri by remember { mutableStateOf<String?>(null) }
     var creativeOverlay by remember { mutableStateOf(MediaCreativeOverlayConfig()) }
 
+    val pickerContext = androidx.compose.ui.platform.LocalContext.current
     val reelMediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                pickerContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             selectedReelMediaUri = uri.toString()
             useMaaJasmaPhoto = false
         }

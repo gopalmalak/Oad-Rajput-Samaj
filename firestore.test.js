@@ -862,6 +862,124 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
         })
     );
   });
+
+  it("enforces Super Admin Blue Tick plan control, blocks self-granting, and allows verified activation", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const superAdminDb = testEnv
+      .authenticatedContext("6H9FiZlPbmd6PTg3RrJ54hljcSC2", {
+        email: "GopalMalak71@gmail.com",
+        email_verified: true,
+      })
+      .firestore();
+    const now = pastDate();
+    const startMs = Date.now();
+    const expiryMs = startMs + 30 * 24 * 60 * 60 * 1000;
+
+    // Regular user CANNOT create a Blue Tick plan
+    await assertFails(
+      aliceDb.collection("blue_tick_plans").doc("plan_hack").set({
+        id: "plan_hack",
+        name: "Free Hack",
+        durationDays: 365,
+        priceInr: 0,
+        googlePlayProductId: "blue_tick_1y",
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Super Admin creates Blue Tick plan and all signed-in users can read it
+    await assertSucceeds(
+      superAdminDb.collection("blue_tick_plans").doc("plan_1m").set({
+        id: "plan_1m",
+        name: "1 Month Blue Tick",
+        durationDays: 30,
+        priceInr: 99,
+        googlePlayProductId: "oad_blue_tick_1m",
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(aliceDb.collection("blue_tick_plans").get());
+
+    // Create Alice's base profile and directory entry
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").set({
+        uid: "alice",
+        fullName: "ठाकुर एलिस",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("members").doc("alice").set({
+        ownerUid: "alice",
+        visibility: "PUBLIC",
+        fullName: "ठाकुर एलिस",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Self-granting Blue Tick without verification record fails
+    await assertFails(
+      aliceDb.collection("users").doc("alice").update({
+        hasBlueTick: true,
+        blueTickPlanId: "plan_1m",
+        blueTickDurationDays: 30,
+        blueTickExpiryAtMillis: expiryMs,
+        updatedAt: pastDate(),
+      })
+    );
+
+    // Verified Play Billing purchase ledger + activation succeeds
+    await assertSucceeds(
+      aliceDb.collection("blue_tick_verifications").doc("ver_alice_1").set({
+        userId: "alice",
+        planId: "plan_1m",
+        planName: "1 Month Blue Tick",
+        durationDays: 30,
+        productId: "oad_blue_tick_1m",
+        orderId: "GPA.3311-2222-3333-44444",
+        purchaseToken: "tok_sample_verified_token_12345",
+        verifiedSource: "PLAY_BILLING",
+        status: "VERIFIED",
+        startAtMillis: startMs,
+        expiryAtMillis: expiryMs,
+        createdAt: now,
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        hasBlueTick: true,
+        blueTickPlanId: "plan_1m",
+        blueTickPlanName: "1 Month Blue Tick",
+        blueTickDurationDays: 30,
+        blueTickStartAtMillis: startMs,
+        blueTickExpiryAtMillis: expiryMs,
+        blueTickGrantedBy: "PLAY_BILLING",
+        blueTickVerificationId: "ver_alice_1",
+        updatedAt: pastDate(),
+      })
+    );
+
+    // Super Admin can directly revoke Blue Tick
+    await assertSucceeds(
+      superAdminDb.collection("users").doc("alice").update({
+        hasBlueTick: false,
+        blueTickPlanId: "",
+        blueTickPlanName: "",
+        blueTickDurationDays: 0,
+        blueTickStartAtMillis: 0,
+        blueTickExpiryAtMillis: 0,
+        blueTickGrantedBy: "SUPER_ADMIN_REVOKE",
+        updatedAt: pastDate(),
+      })
+    );
+  });
 });
+
 
 

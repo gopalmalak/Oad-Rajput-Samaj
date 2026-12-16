@@ -80,6 +80,7 @@ import com.example.ui.components.AllIndiaGenderCountOnlyCard
 import com.example.ui.components.SamajEmptyStateCard
 import com.example.ui.components.SamajLoadingIndicator
 import com.example.ui.components.RoyalMemberAvatar
+import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.SuperAdminIdentity
 import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.ui.components.UgcThreeDotsMenuButton
@@ -530,6 +531,7 @@ fun DirectorySearchScreen(
                             member = member,
                             isCurrentUser = member.uid == uiState.currentUser.uid,
                             isSuperAdmin = SuperAdminIdentity.isSuperAdminMember(member, uiState.verifiedSuperAdminUid),
+                            isBlueTickVerified = member.uid in uiState.activeBlueTickMemberUids || member.isBlueTickActive(),
                             onStartSecretChat = { onStartSecretChat(member) },
                             onStartVoiceCall = { onStartVoiceCall(member) },
                             onStartVideoCall = { onStartVideoCall(member) },
@@ -585,12 +587,13 @@ fun DirectorySearchScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (SuperAdminIdentity.isSuperAdminMember(m, uiState.verifiedSuperAdminUid)) {
-                                    SuperAdminVerifiedBadge(
-                                        iconSize = 14.dp,
-                                        testTag = "directory_modal_super_admin_badge_${m.uid}"
-                                    )
-                                }
+                                MemberVerificationBadge(
+                                    isSuperAdmin = SuperAdminIdentity.isSuperAdminMember(m, uiState.verifiedSuperAdminUid),
+                                    hasBlueTick = m.uid in uiState.activeBlueTickMemberUids || m.isBlueTickActive(),
+                                    iconSize = 14.dp,
+                                    superAdminTestTag = "directory_modal_super_admin_badge_${m.uid}",
+                                    blueTickTestTag = "directory_modal_blue_tick_badge_${m.uid}"
+                                )
                             }
                             val modalSubtitle = buildList {
                                 if (m.gotraOrLineage.isNotBlank()) add(m.gotraOrLineage)
@@ -958,6 +961,7 @@ private fun _DirectoryMemberCard(
     member: SamajMember,
     isCurrentUser: Boolean,
     isSuperAdmin: Boolean = false,
+    isBlueTickVerified: Boolean = false,
     onStartSecretChat: () -> Unit,
     onStartVoiceCall: () -> Unit = {},
     onStartVideoCall: () -> Unit = {},
@@ -1005,12 +1009,13 @@ private fun _DirectoryMemberCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (isSuperAdmin) {
-                                SuperAdminVerifiedBadge(
-                                    iconSize = 13.dp,
-                                    testTag = "directory_card_super_admin_badge_${member.uid}"
-                                )
-                            }
+                            MemberVerificationBadge(
+                                isSuperAdmin = isSuperAdmin,
+                                hasBlueTick = isBlueTickVerified,
+                                iconSize = 13.dp,
+                                superAdminTestTag = "directory_card_super_admin_badge_${member.uid}",
+                                blueTickTestTag = "directory_card_blue_tick_badge_${member.uid}"
+                            )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(

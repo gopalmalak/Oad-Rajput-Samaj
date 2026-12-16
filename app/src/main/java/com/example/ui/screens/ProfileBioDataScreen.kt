@@ -97,7 +97,9 @@ import com.example.model.MemberGender
 import com.example.model.SamajMember
 import com.example.model.WorkType
 import com.example.ui.components.AccountDeletionAndPrivacyComplianceCard
+import com.example.ui.components.BlueTickVerifiedBadge
 import com.example.ui.components.KeystoreFingerprintDialog
+import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.PrivacyPolicyAndTermsDialog
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.RoyalSectionCard
@@ -162,6 +164,7 @@ fun ProfileBioDataScreen(
     onSetShowDigitalIdModal: (Boolean) -> Unit = {},
     onUpdateBloodDonorStatus: (BloodGroup, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onSubmitGenderChangeRequest: (requestedGender: MemberGender, reason: String) -> Unit = { _, _ -> },
+    onOpenBlueTickSubscription: () -> Unit = {},
     onDeleteAccountAndData: () -> Unit = {}
 ) {
     // 0: मेरी पोस्ट्स व रील्स (Instagram 3-Column Grid ONLY), 1: डिजिटल बायो-डाटा कार्ड (Card ONLY), 2: प्रोफाइल एडिट (Village/District Form ONLY)
@@ -237,12 +240,13 @@ fun ProfileBioDataScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (uiState.isCurrentUserVerifiedSuperAdmin) {
-                                    SuperAdminVerifiedBadge(
-                                        iconSize = 14.dp,
-                                        testTag = "profile_header_super_admin_badge"
-                                    )
-                                }
+                                MemberVerificationBadge(
+                                    isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
+                                    hasBlueTick = uiState.currentUser.isBlueTickActive(),
+                                    iconSize = 14.dp,
+                                    superAdminTestTag = "profile_header_super_admin_badge",
+                                    blueTickTestTag = "profile_header_blue_tick_badge"
+                                )
                             }
                             Text(
                                 text = "${uiState.currentUser.district}, ${uiState.currentUser.state}",
@@ -416,12 +420,13 @@ fun ProfileBioDataScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (uiState.isCurrentUserVerifiedSuperAdmin) {
-                                        SuperAdminVerifiedBadge(
-                                            iconSize = 13.dp,
-                                            testTag = "profile_bio_super_admin_badge"
-                                        )
-                                    }
+                                    MemberVerificationBadge(
+                                        isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
+                                        hasBlueTick = uiState.currentUser.isBlueTickActive(),
+                                        iconSize = 13.dp,
+                                        superAdminTestTag = "profile_bio_super_admin_badge",
+                                        blueTickTestTag = "profile_bio_blue_tick_badge"
+                                    )
                                 }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
@@ -512,6 +517,40 @@ fun ProfileBioDataScreen(
                                     )
                                 }
 
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                val isBlueTickActive = uiState.currentUser.isBlueTickActive()
+                                OutlinedButton(
+                                    onClick = onOpenBlueTickSubscription,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("profile_blue_tick_subscription_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isBlueTickActive) Color(0xFFEAF6FF) else CardPureWhite,
+                                        contentColor = Color(0xFF1565C0)
+                                    ),
+                                    border = BorderStroke(1.2.dp, Color(0xFF1D9BF0)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp)
+                                ) {
+                                    BlueTickVerifiedBadge(iconSize = 14.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isBlueTickActive) {
+                                            val rem = uiState.currentUser.blueTickRemainingDays()
+                                            "✓ ब्लू टिक सक्रिय (${uiState.currentUser.blueTickPlanName.ifBlank { "Verified" }} • $rem दिन शेष)"
+                                        } else {
+                                            "✓ ब्लू टिक बैज प्राप्त करें (1 माह / 6 माह / 1 वर्ष प्लान)"
+                                        },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF0D47A1),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
                                 Spacer(modifier = Modifier.height(10.dp))
 
                                 // Interactive Emergency Blood Donor Registration Switch & Blood Group Dropdown
@@ -539,6 +578,7 @@ fun ProfileBioDataScreen(
                                 activeUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
                                 isAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
                                 verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                                blueTickMemberIds = uiState.activeBlueTickMemberUids,
                                 userPosts = uiState.currentUserPosts,
                                 userReels = uiState.currentUserReels,
                                 savedPosts = uiState.savedPosts,
@@ -2636,13 +2676,14 @@ private fun _DigitalBioDataView(
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 )
-                                if (isSuperAdmin) {
-                                    SuperAdminVerifiedBadge(
-                                        iconSize = 16.dp,
-                                        onDarkBackground = true,
-                                        testTag = "biodata_card_super_admin_badge"
-                                    )
-                                }
+                                MemberVerificationBadge(
+                                    isSuperAdmin = isSuperAdmin,
+                                    hasBlueTick = user.isBlueTickActive(),
+                                    iconSize = 16.dp,
+                                    onDarkBackground = true,
+                                    superAdminTestTag = "biodata_card_super_admin_badge",
+                                    blueTickTestTag = "biodata_card_blue_tick_badge"
+                                )
                             }
                             val subtitleText = listOfNotNull(
                                 user.gender.takeIf { it != MemberGender.UNSPECIFIED }?.hindiLabel,

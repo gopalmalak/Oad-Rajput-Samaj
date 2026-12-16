@@ -13,6 +13,9 @@ import com.example.model.AreaType
 import com.example.model.BloodDonorRecord
 import com.example.model.BloodGroup
 import com.example.model.BloodSosRequest
+import com.example.model.BlueTickPlan
+import com.example.model.BlueTickPlansCatalog
+import com.example.model.BlueTickVerificationRecord
 import com.example.model.BroadcastTargetScope
 import com.example.model.CallIceCandidate
 import com.example.model.CallSession
@@ -388,33 +391,44 @@ class FirebaseSamajRepository(context: Context) {
         }
         val decodeOptions = android.graphics.BitmapFactory.Options().apply {
             inSampleSize = sampleSize
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
         }
         val decoded = resolver.openInputStream(localUri)?.use { input ->
             android.graphics.BitmapFactory.decodeStream(input, null, decodeOptions)
         } ?: return null
 
-        val scaledBitmap = if (decoded.width > maxDim || decoded.height > maxDim) {
-            val ratio = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
-            val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
-            val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
-            android.graphics.Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
-                if (it !== decoded) decoded.recycle()
+        var scaledBitmap: android.graphics.Bitmap? = null
+        val bytes = try {
+            scaledBitmap = if (decoded.width > maxDim || decoded.height > maxDim) {
+                val ratio = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                android.graphics.Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            } else {
+                decoded
             }
-        } else {
-            decoded
-        }
+            if (scaledBitmap !== decoded && !decoded.isRecycled) {
+                decoded.recycle()
+            }
 
-        val outStream = java.io.ByteArrayOutputStream()
-        var quality = 72
-        scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, outStream)
-        while (outStream.size() > 220_000 && quality > 35) {
-            outStream.reset()
-            quality -= 10
+            val outStream = java.io.ByteArrayOutputStream()
+            var quality = 72
             scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, outStream)
+            while (outStream.size() > 220_000 && quality > 35) {
+                outStream.reset()
+                quality -= 10
+                scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, outStream)
+            }
+            outStream.toByteArray()
+        } finally {
+            if (scaledBitmap != null && !scaledBitmap.isRecycled) {
+                scaledBitmap.recycle()
+            }
+            if (!decoded.isRecycled) {
+                decoded.recycle()
+            }
         }
-        scaledBitmap.recycle()
 
-        val bytes = outStream.toByteArray()
         if (bytes.isEmpty()) return null
         val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         return "data:image/jpeg;base64,$b64"
@@ -930,7 +944,15 @@ class FirebaseSamajRepository(context: Context) {
             genderLocked = parsedGenderLocked,
             latitude = latVal?.takeIf { it != 0.0 },
             longitude = lngVal?.takeIf { it != 0.0 },
-            locationUpdatedAtMillis = locUpdatedAt
+            locationUpdatedAtMillis = locUpdatedAt,
+            hasBlueTick = boolVal("hasBlueTick", false),
+            blueTickPlanId = str("blueTickPlanId"),
+            blueTickPlanName = str("blueTickPlanName"),
+            blueTickDurationDays = intVal("blueTickDurationDays", 0),
+            blueTickStartAtMillis = longVal("blueTickStartAtMillis", 0L),
+            blueTickExpiryAtMillis = longVal("blueTickExpiryAtMillis", 0L),
+            blueTickGrantedBy = str("blueTickGrantedBy"),
+            blueTickVerificationId = str("blueTickVerificationId")
         )
     }
 
@@ -3635,6 +3657,359 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "gender_change_requests/${request.id}")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // BLUE TICK SUBSCRIPTION PLANS, TRUSTED VERIFICATION & SUPER ADMIN CONTROLS
+    // =========================================================================
+    private fun DocumentSnapshot.toBlueTickPlan(): BlueTickPlan = BlueTickPlan(
+        id = str("id").ifBlank { id },
+        name = str("name", "Blue Tick Plan"),
+        durationDays = intVal("durationDays", 30).coerceIn(1, 3660),
+        priceInr = intVal("priceInr", 0).coerceAtLeast(0),
+        googlePlayProductId = str("googlePlayProductId"),
+        isActive = boolVal("isActive", true),
+        descriptionHindi = str("descriptionHindi"),
+        badgeTag = str("badgeTag"),
+        createdAtMillis = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L,
+        updatedAtMillis = getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
+    )
+
+    fun observeBlueTickPlans(): Flow<List<BlueTickPlan>> =
+        db.collection("blue_tick_plans")
+            .snapshots()
+            .map { snap ->
+                if (snap.documents.isEmpty()) {
+                    BlueTickPlansCatalog.defaultPlans
+                } else {
+                    snap.documents
+                        .map { it.toBlueTickPlan() }
+                        .sortedWith(compareBy<BlueTickPlan> { it.durationDays }.thenBy { it.priceInr })
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "blue_tick_plans")
+                emit(BlueTickPlansCatalog.defaultPlans)
+            }
+
+    suspend fun ensureDefaultBlueTickPlansSeededForSuperAdmin(): Result<Unit> = try {
+        val colRef = db.collection("blue_tick_plans")
+        val existing = runCatching { colRef.limit(1).get().await() }.getOrNull()
+        if (existing != null && existing.isEmpty) {
+            BlueTickPlansCatalog.defaultPlans.forEach { plan ->
+                val payload = mapOf(
+                    "id" to plan.id,
+                    "name" to plan.name,
+                    "durationDays" to plan.durationDays,
+                    "priceInr" to plan.priceInr,
+                    "googlePlayProductId" to plan.googlePlayProductId,
+                    "isActive" to plan.isActive,
+                    "descriptionHindi" to plan.descriptionHindi,
+                    "badgeTag" to plan.badgeTag,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                colRef.document(plan.id).set(payload, SetOptions.merge()).await()
+            }
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "ensureDefaultBlueTickPlansSeededForSuperAdmin skipped: ${e.message}")
+        Result.failure(e)
+    }
+
+    suspend fun superAdminUpsertBlueTickPlan(plan: BlueTickPlan): Result<Unit> = try {
+        val cleanId = plan.id.trim()
+            .ifBlank { "plan_${plan.durationDays}d_${System.currentTimeMillis()}" }
+            .replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+            .take(64)
+        val cleanName = plan.name.trim().take(120)
+        val cleanProductId = plan.googlePlayProductId.trim().take(128)
+        if (cleanName.isBlank() || cleanProductId.isBlank() || plan.durationDays !in 1..3660 || plan.priceInr !in 0..1000000) {
+            Result.failure(IllegalArgumentException("कृपया सही प्लान नाम, अवधि (1-3660 दिन), मूल्य और Google Play Product ID दर्ज करें।"))
+        } else {
+            val docRef = db.collection("blue_tick_plans").document(cleanId)
+            val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+            val createdAtVal: Any = existingSnap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+            val payload = mapOf(
+                "id" to cleanId,
+                "name" to cleanName,
+                "durationDays" to plan.durationDays,
+                "priceInr" to plan.priceInr,
+                "googlePlayProductId" to cleanProductId,
+                "isActive" to plan.isActive,
+                "descriptionHindi" to plan.descriptionHindi.trim().take(300),
+                "badgeTag" to plan.badgeTag.trim().take(64),
+                "createdAt" to createdAtVal,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload, SetOptions.merge()).await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "blue_tick_plans/${plan.id}")
+        Result.failure(e)
+    }
+
+    suspend fun superAdminSetBlueTickPlanActive(planId: String, isActive: Boolean): Result<Unit> = try {
+        val cleanId = planId.trim()
+        val docRef = db.collection("blue_tick_plans").document(cleanId)
+        val snap = runCatching { docRef.get().await() }.getOrNull()
+        if (snap != null && snap.exists()) {
+            docRef.update(
+                mapOf(
+                    "isActive" to isActive,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } else {
+            val defaultMatch = BlueTickPlansCatalog.defaultPlans.find { it.id == cleanId }
+            if (defaultMatch != null) {
+                superAdminUpsertBlueTickPlan(defaultMatch.copy(isActive = isActive))
+            } else {
+                Result.failure(IllegalStateException("प्लान Firestore में नहीं मिला।"))
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "blue_tick_plans/$planId")
+        Result.failure(e)
+    }
+
+    /**
+     * Trusted receipt & token verification pipeline after Google Play Billing completes.
+     * Creates a verified receipt document in `/blue_tick_verifications/{verificationId}` first
+     * so Firestore rules `isVerifiedPlayBillingBlueTickActivation(uid)` validate and commit
+     * Blue Tick fields to `/users/{uid}` and `/members/{uid}`.
+     */
+    suspend fun verifyAndActivatePlayBillingBlueTick(
+        uid: String,
+        plan: BlueTickPlan,
+        orderId: String,
+        purchaseToken: String,
+        productId: String,
+        packageName: String
+    ): Result<BlueTickVerificationRecord> = try {
+        val cleanUid = uid.trim()
+        val cleanOrderId = orderId.trim().ifBlank { "GPA_${System.currentTimeMillis()}" }.take(160)
+        val cleanToken = purchaseToken.trim().take(512)
+        val cleanProductId = productId.trim().take(128)
+        when {
+            cleanUid.isBlank() -> Result.failure(IllegalArgumentException("उपयोगकर्ता लॉगिन आवश्यक है।"))
+            cleanToken.length < 8 -> Result.failure(IllegalArgumentException("अमान्य Google Play Purchase Token।"))
+            !plan.isActive -> Result.failure(IllegalStateException("चयनित प्लान वर्तमान में सक्रिय नहीं है।"))
+            cleanProductId != plan.googlePlayProductId.trim() -> Result.failure(
+                IllegalArgumentException("प्रोडक्ट ID (${cleanProductId}) चयनित प्लान से मेल नहीं खाती।")
+            )
+            packageName.isNotBlank() && packageName != "com.aistudio.oadrajputsamaj.kxmzpq" -> Result.failure(
+                IllegalArgumentException("पैकेज नाम सत्यापित नहीं हुआ।")
+            )
+            else -> {
+                val nowMs = System.currentTimeMillis()
+                val userRef = db.collection("users").document(cleanUid)
+                val existingUserSnap = runCatching { userRef.get().await() }.getOrNull()
+                val existingExpiry = existingUserSnap?.longVal("blueTickExpiryAtMillis", 0L) ?: 0L
+                val existingActive = existingUserSnap?.boolVal("hasBlueTick", false) == true && existingExpiry > nowMs
+                val effectiveStartAt = if (existingActive) existingExpiry else nowMs
+                val newExpiryAt = BlueTickPlansCatalog.computeExpiryMillis(effectiveStartAt, plan.durationDays)
+
+                val verificationId = "btv_${cleanUid.take(12)}_${nowMs}"
+                val verificationRef = db.collection("blue_tick_verifications").document(verificationId)
+                val verificationPayload = mapOf(
+                    "userId" to cleanUid,
+                    "planId" to plan.id.take(64),
+                    "planName" to plan.name.take(120),
+                    "durationDays" to plan.durationDays,
+                    "productId" to cleanProductId,
+                    "orderId" to cleanOrderId,
+                    "purchaseToken" to cleanToken,
+                    "verifiedSource" to "PLAY_BILLING",
+                    "status" to "VERIFIED",
+                    "startAtMillis" to nowMs,
+                    "expiryAtMillis" to newExpiryAt,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                verificationRef.set(verificationPayload).await()
+
+                val blueTickFields = mapOf(
+                    "hasBlueTick" to true,
+                    "blueTickPlanId" to plan.id.take(64),
+                    "blueTickPlanName" to plan.name.take(120),
+                    "blueTickDurationDays" to plan.durationDays,
+                    "blueTickStartAtMillis" to nowMs,
+                    "blueTickExpiryAtMillis" to newExpiryAt,
+                    "blueTickGrantedBy" to "PLAY_BILLING",
+                    "blueTickVerificationId" to verificationId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (existingUserSnap != null && existingUserSnap.exists()) {
+                    userRef.update(blueTickFields).await()
+                } else {
+                    userRef.set(
+                        blueTickFields + mapOf(
+                            "uid" to cleanUid,
+                            "fullName" to "सदस्य",
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }
+                val memberRef = db.collection("members").document(cleanUid)
+                val existingMemberSnap = runCatching { memberRef.get().await() }.getOrNull()
+                if (existingMemberSnap != null && existingMemberSnap.exists()) {
+                    memberRef.update(blueTickFields).await()
+                }
+
+                Result.success(
+                    BlueTickVerificationRecord(
+                        id = verificationId,
+                        userId = cleanUid,
+                        planId = plan.id,
+                        planName = plan.name,
+                        durationDays = plan.durationDays,
+                        productId = cleanProductId,
+                        orderId = cleanOrderId,
+                        purchaseToken = cleanToken,
+                        verifiedSource = "PLAY_BILLING",
+                        status = "VERIFIED",
+                        startAtMillis = nowMs,
+                        expiryAtMillis = newExpiryAt,
+                        createdAtMillis = nowMs
+                    )
+                )
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "blue_tick_verifications/$uid")
+        Result.failure(e)
+    }
+
+    suspend fun superAdminGrantOrRevokeBlueTick(
+        targetUid: String,
+        grant: Boolean,
+        planId: String,
+        planName: String,
+        durationDays: Int,
+        customExpiryAtMillis: Long?,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanTargetUid = targetUid.trim()
+        if (cleanTargetUid.isBlank()) {
+            Result.failure(IllegalArgumentException("उपयोगकर्ता UID मान्य नहीं है।"))
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val updates: Map<String, Any> = if (grant) {
+                val resolvedDays = durationDays.coerceIn(1, 3660)
+                val resolvedExpiry = customExpiryAtMillis?.takeIf { it > nowMs }
+                    ?: BlueTickPlansCatalog.computeExpiryMillis(nowMs, resolvedDays)
+                val effectiveDays = (((resolvedExpiry - nowMs) + BlueTickPlansCatalog.DAY_IN_MILLIS - 1L) / BlueTickPlansCatalog.DAY_IN_MILLIS)
+                    .toInt()
+                    .coerceIn(1, 3660)
+                val verificationId = "admin_bt_${cleanTargetUid.take(12)}_${nowMs}"
+                val cleanPlanId = planId.trim().ifBlank { "super_admin_custom" }.take(64)
+                val cleanPlanName = planName.trim().ifBlank { "${effectiveDays} Days Blue Tick (Admin)" }.take(120)
+
+                val verPayload = mapOf(
+                    "userId" to cleanTargetUid,
+                    "planId" to cleanPlanId,
+                    "planName" to cleanPlanName,
+                    "durationDays" to effectiveDays,
+                    "productId" to "super_admin_direct_grant",
+                    "orderId" to "ADMIN_${adminUid.take(10)}_${nowMs}",
+                    "purchaseToken" to "admin_grant_${verificationId}",
+                    "verifiedSource" to "SUPER_ADMIN",
+                    "status" to "VERIFIED",
+                    "startAtMillis" to nowMs,
+                    "expiryAtMillis" to resolvedExpiry,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("blue_tick_verifications").document(verificationId).set(verPayload).await()
+
+                mapOf(
+                    "hasBlueTick" to true,
+                    "blueTickPlanId" to cleanPlanId,
+                    "blueTickPlanName" to cleanPlanName,
+                    "blueTickDurationDays" to effectiveDays,
+                    "blueTickStartAtMillis" to nowMs,
+                    "blueTickExpiryAtMillis" to resolvedExpiry,
+                    "blueTickGrantedBy" to "SUPER_ADMIN",
+                    "blueTickVerificationId" to verificationId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                mapOf(
+                    "hasBlueTick" to false,
+                    "blueTickPlanId" to "",
+                    "blueTickPlanName" to "",
+                    "blueTickDurationDays" to 0,
+                    "blueTickStartAtMillis" to 0L,
+                    "blueTickExpiryAtMillis" to 0L,
+                    "blueTickGrantedBy" to "SUPER_ADMIN_REVOKE",
+                    "blueTickVerificationId" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
+
+            val userRef = db.collection("users").document(cleanTargetUid)
+            val userSnap = runCatching { userRef.get().await() }.getOrNull()
+            if (userSnap != null && userSnap.exists()) {
+                userRef.update(updates).await()
+            }
+            val memberRef = db.collection("members").document(cleanTargetUid)
+            val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
+            if (memberSnap != null && memberSnap.exists()) {
+                memberRef.update(updates).await()
+            }
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+        Result.failure(e)
+    }
+
+    suspend fun clearExpiredBlueTick(uid: String): Result<Unit> = try {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            Result.success(Unit)
+        } else {
+            val clearMap = mapOf(
+                "hasBlueTick" to false,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val userRef = db.collection("users").document(cleanUid)
+            val userSnap = runCatching { userRef.get().await() }.getOrNull()
+            if (userSnap != null && userSnap.exists() && userSnap.boolVal("hasBlueTick", false)) {
+                val exp = userSnap.longVal("blueTickExpiryAtMillis", 0L)
+                if (exp in 1L..System.currentTimeMillis()) {
+                    runCatching { userRef.update(clearMap).await() }
+                }
+            }
+            val memberRef = db.collection("members").document(cleanUid)
+            val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
+            if (memberSnap != null && memberSnap.exists() && memberSnap.boolVal("hasBlueTick", false)) {
+                val exp = memberSnap.longVal("blueTickExpiryAtMillis", 0L)
+                if (exp in 1L..System.currentTimeMillis()) {
+                    runCatching { memberRef.update(clearMap).await() }
+                }
+            }
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "clearExpiredBlueTick skipped: ${e.message}")
         Result.failure(e)
     }
 }

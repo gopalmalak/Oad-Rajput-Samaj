@@ -104,7 +104,15 @@ data class SamajMember(
     val genderLocked: Boolean = false,
     val latitude: Double? = null,
     val longitude: Double? = null,
-    val locationUpdatedAtMillis: Long = 0L
+    val locationUpdatedAtMillis: Long = 0L,
+    val hasBlueTick: Boolean = false,
+    val blueTickPlanId: String = "",
+    val blueTickPlanName: String = "",
+    val blueTickDurationDays: Int = 0,
+    val blueTickStartAtMillis: Long = 0L,
+    val blueTickExpiryAtMillis: Long = 0L,
+    val blueTickGrantedBy: String = "",
+    val blueTickVerificationId: String = ""
 ) {
     /**
      * Once a user saves Male or Female for the first time, gender is permanently locked
@@ -112,6 +120,19 @@ data class SamajMember(
      */
     val isGenderLocked: Boolean
         get() = genderLocked || gender != MemberGender.UNSPECIFIED
+
+    fun isBlueTickExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        hasBlueTick && blueTickExpiryAtMillis > 0L && blueTickExpiryAtMillis <= nowMillis
+
+    fun isBlueTickActive(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        hasBlueTick && (blueTickExpiryAtMillis <= 0L || blueTickExpiryAtMillis > nowMillis)
+
+    fun blueTickRemainingDays(nowMillis: Long = System.currentTimeMillis()): Int {
+        if (!isBlueTickActive(nowMillis) || blueTickExpiryAtMillis <= nowMillis) return 0
+        val diffMs = blueTickExpiryAtMillis - nowMillis
+        val dayMs = 24L * 60L * 60L * 1000L
+        return ((diffMs + dayMs - 1L) / dayMs).toInt().coerceAtLeast(1)
+    }
 
     val formattedLocation: String
         get() = listOf(villageOrWard, tehsilOrCity, district, state)
@@ -128,6 +149,88 @@ data class SamajMember(
                 .trim()
             return cleaned.firstOrNull()?.toString() ?: "ओ"
         }
+}
+
+data class BlueTickPlan(
+    val id: String,
+    val name: String,
+    val durationDays: Int,
+    val priceInr: Int,
+    val googlePlayProductId: String,
+    val isActive: Boolean = true,
+    val descriptionHindi: String = "",
+    val badgeTag: String = "",
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L
+) {
+    val formattedPrice: String
+        get() = if (priceInr <= 0) "निःशुल्क" else "₹$priceInr"
+
+    val formattedDurationHindi: String
+        get() = when (durationDays) {
+            30 -> "1 माह (30 दिन)"
+            180 -> "6 माह (180 दिन)"
+            365 -> "1 वर्ष (365 दिन)"
+            else -> "$durationDays दिन"
+        }
+}
+
+data class BlueTickVerificationRecord(
+    val id: String,
+    val userId: String,
+    val planId: String,
+    val planName: String,
+    val durationDays: Int,
+    val productId: String,
+    val orderId: String,
+    val purchaseToken: String,
+    val verifiedSource: String,
+    val status: String,
+    val startAtMillis: Long,
+    val expiryAtMillis: Long,
+    val createdAtMillis: Long
+)
+
+object BlueTickPlansCatalog {
+    const val DAY_IN_MILLIS = 24L * 60L * 60L * 1000L
+
+    val defaultPlans: List<BlueTickPlan> = listOf(
+        BlueTickPlan(
+            id = "plan_1_month",
+            name = "1 Month Blue Tick",
+            durationDays = 30,
+            priceInr = 99,
+            googlePlayProductId = "oad_blue_tick_1m",
+            isActive = true,
+            descriptionHindi = "प्रोफ़ाइल, पोस्ट, रील, डायरेक्टरी व चैट में 30 दिनों तक वेरिफाइड ब्लू टिक बैज।",
+            badgeTag = "मासिक प्लान"
+        ),
+        BlueTickPlan(
+            id = "plan_6_months",
+            name = "6 Months Blue Tick",
+            durationDays = 180,
+            priceInr = 499,
+            googlePlayProductId = "oad_blue_tick_6m",
+            isActive = true,
+            descriptionHindi = "180 दिनों तक निरंतर वेरिफाइड ब्लू टिक पहचान और समाज में विश्वसनीयता।",
+            badgeTag = "लोकप्रिय (बचत)"
+        ),
+        BlueTickPlan(
+            id = "plan_1_year",
+            name = "1 Year Blue Tick",
+            durationDays = 365,
+            priceInr = 899,
+            googlePlayProductId = "oad_blue_tick_1y",
+            isActive = true,
+            descriptionHindi = "पूरे 365 दिनों के लिए वार्षिक वेरिफाइड ब्लू टिक सदस्यता प्लान।",
+            badgeTag = "सर्वश्रेष्ठ मूल्य"
+        )
+    )
+
+    fun computeExpiryMillis(startAtMillis: Long, durationDays: Int): Long {
+        val safeDays = durationDays.coerceIn(1, 3660).toLong()
+        return startAtMillis + (safeDays * DAY_IN_MILLIS)
+    }
 }
 
 enum class GenderChangeRequestStatus(val hindiLabel: String) {

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -18,16 +19,24 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -111,6 +120,7 @@ import com.example.model.SocialStory
 import com.example.ui.components.CommunityGuidelinesAgreementCheckbox
 import com.example.ui.components.InAppVideoPlayerBox
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.RobustRemoteMediaImage
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.SuperAdminIdentity
@@ -195,6 +205,7 @@ fun DedicatedSamajStoriesScreen(
     onNavigateToProfileDashboard: () -> Unit,
     onBackToReelsPlayer: (() -> Unit)? = null,
     verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    blueTickMemberIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -305,11 +316,16 @@ fun DedicatedSamajStoriesScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (SuperAdminIdentity.isSuperAdminUid(story.authorId, verifiedSuperAdminUid)) {
+                            val isStorySuperAdmin = SuperAdminIdentity.isSuperAdminUid(story.authorId, verifiedSuperAdminUid)
+                            val isStoryBlueTick = story.authorId in blueTickMemberIds
+                            if (isStorySuperAdmin || isStoryBlueTick) {
                                 Spacer(modifier = Modifier.width(4.dp))
-                                SuperAdminVerifiedBadge(
+                                MemberVerificationBadge(
+                                    isSuperAdmin = isStorySuperAdmin,
+                                    hasBlueTick = isStoryBlueTick,
                                     iconSize = 13.dp,
-                                    testTag = "story_card_super_admin_badge_${story.id}"
+                                    superAdminTestTag = "story_card_super_admin_badge_${story.id}",
+                                    blueTickTestTag = "story_card_blue_tick_badge_${story.id}"
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
@@ -464,7 +480,10 @@ fun FullScreenStoryViewerDialog(
     onStoryViewed: (String) -> Unit,
     onOpenUploadStoryModal: () -> Unit,
     onDismiss: () -> Unit,
-    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    blueTickMemberIds: Set<String> = emptySet(),
+    onReportStory: ((SocialStory, String) -> Unit)? = null,
+    onBlockStoryAuthor: ((SocialStory) -> Unit)? = null
 ) {
     var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, (stories.size - 1).coerceAtLeast(0))) }
     val currentStory = stories.getOrNull(currentIndex) ?: return
@@ -672,7 +691,11 @@ fun FullScreenStoryViewerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Row(
@@ -720,12 +743,17 @@ fun FullScreenStoryViewerDialog(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (SuperAdminIdentity.isSuperAdminUid(currentStory.authorId, verifiedSuperAdminUid)) {
+                            val isViewerSuperAdmin = SuperAdminIdentity.isSuperAdminUid(currentStory.authorId, verifiedSuperAdminUid)
+                            val isViewerBlueTick = currentStory.authorId in blueTickMemberIds
+                            if (isViewerSuperAdmin || isViewerBlueTick) {
                                 Spacer(modifier = Modifier.width(4.dp))
-                                SuperAdminVerifiedBadge(
+                                MemberVerificationBadge(
+                                    isSuperAdmin = isViewerSuperAdmin,
+                                    hasBlueTick = isViewerBlueTick,
                                     iconSize = 13.dp,
                                     onDarkBackground = true,
-                                    testTag = "story_viewer_super_admin_badge_${currentStory.id}"
+                                    superAdminTestTag = "story_viewer_super_admin_badge_${currentStory.id}",
+                                    blueTickTestTag = "story_viewer_blue_tick_badge_${currentStory.id}"
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
@@ -746,6 +774,23 @@ fun FullScreenStoryViewerDialog(
                             testTag = "story_follow_button"
                         )
                         Spacer(modifier = Modifier.width(4.dp))
+                        if (onReportStory != null || onBlockStoryAuthor != null) {
+                            UgcThreeDotsMenuButton(
+                                targetContentLabel = "स्टोरी: ${cleanStoryTitle.ifBlank { currentStory.authorName }}",
+                                targetUserName = currentStory.authorName,
+                                onReportSubmitted = { reason ->
+                                    onReportStory?.invoke(currentStory, reason)
+                                },
+                                onBlockUserConfirmed = {
+                                    onBlockStoryAuthor?.invoke(currentStory)
+                                    onDismiss()
+                                },
+                                iconTint = Color.White,
+                                containerColor = Color.Black.copy(alpha = 0.38f),
+                                testTagPrefix = "story_ugc_menu_${currentStory.id}"
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                        }
                     }
 
                     IconButton(
@@ -1103,7 +1148,8 @@ fun SocialTimelinePostCard(
     onEditPost: ((title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit)? = null,
     onDeletePost: (() -> Unit)? = null,
     authorPhotoUrl: String? = null,
-    isSuperAdminAuthor: Boolean = false
+    isSuperAdminAuthor: Boolean = false,
+    isBlueTickAuthor: Boolean = false
 ) {
     var showEditPostDialog by remember { mutableStateOf(false) }
     var showDeletePostConfirmDialog by remember { mutableStateOf(false) }
@@ -1142,12 +1188,13 @@ fun SocialTimelinePostCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isSuperAdminAuthor) {
-                        SuperAdminVerifiedBadge(
-                            iconSize = 14.dp,
-                            testTag = "post_super_admin_badge_${post.id}"
-                        )
-                    }
+                    MemberVerificationBadge(
+                        isSuperAdmin = isSuperAdminAuthor,
+                        hasBlueTick = isBlueTickAuthor,
+                        iconSize = 14.dp,
+                        superAdminTestTag = "post_super_admin_badge_${post.id}",
+                        blueTickTestTag = "post_blue_tick_badge_${post.id}"
+                    )
                 }
                 Text(
                     text = listOf(post.authorLocation, post.timeAgo)
@@ -1198,8 +1245,11 @@ fun SocialTimelinePostCard(
         val cleanCaption = remember(post.captionHindi) {
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.captionHindi)
         }
+        val cardContext = LocalContext.current
         val hasRealPostMedia = isRenderableMediaUrl(effectivePostMediaUrl)
-        val isPostVideo = isVideoMediaUrl(effectivePostMediaUrl, post.mediaType)
+        val isPostVideo = remember(effectivePostMediaUrl, post.mediaType, cardContext) {
+            isVideoMediaUrl(effectivePostMediaUrl, post.mediaType, cardContext)
+        }
         val postFilter = remember(post.mediaFilterId) {
             com.example.ui.components.MediaVisualFilter.fromId(post.mediaFilterId)
         }
@@ -1212,13 +1262,16 @@ fun SocialTimelinePostCard(
                     .aspectRatio(1f)
             ) {
                 if (isPostVideo) {
-                    InAppVideoPlayerBox(
-                        videoUrl = effectivePostMediaUrl,
-                        autoPlay = false,
-                        loop = true,
-                        showControls = true,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    androidx.compose.runtime.key(post.id, effectivePostMediaUrl) {
+                        InAppVideoPlayerBox(
+                            videoUrl = effectivePostMediaUrl,
+                            autoPlay = false,
+                            loop = true,
+                            showControls = true,
+                            resizeModeFit = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 } else {
                     RobustRemoteMediaImage(
                         url = effectivePostMediaUrl,
@@ -1542,8 +1595,17 @@ fun SocialTimelinePostCard(
                         color = RoyalMaroon
                     )
                     if (isRenderableMediaUrl(previewMediaUrl)) {
+                        val editPostCtx = LocalContext.current
+                        val editPostImgReq = remember(previewMediaUrl) {
+                            com.example.ui.components.buildBoundedImageRequest(
+                                context = editPostCtx,
+                                url = previewMediaUrl,
+                                maxWidthPx = 720,
+                                maxHeightPx = 720
+                            )
+                        }
                         AsyncImage(
-                            model = toCoilImageModel(previewMediaUrl),
+                            model = editPostImgReq,
                             contentDescription = "पोस्ट इमेज प्रीव्यू",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1648,6 +1710,7 @@ fun VerticalReelsPlayerSection(
     focusedReelId: String? = null,
     onConsumeFocusedReel: () -> Unit = {},
     verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    blueTickMemberIds: Set<String> = emptySet(),
     onBackFromReels: (() -> Unit)? = null
 ) {
     var locallyBlockedAuthorIds by remember { mutableStateOf(setOf<String>()) }
@@ -1734,6 +1797,7 @@ fun VerticalReelsPlayerSection(
                 } else null,
                 onDeleteReel = if (onDeleteReel != null) ({ onDeleteReel(reel) }) else null,
                 isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(reel.authorId, verifiedSuperAdminUid),
+                isBlueTickAuthor = reel.authorId in blueTickMemberIds,
                 onBackFromReels = onBackFromReels
             )
         }
@@ -1758,21 +1822,25 @@ private fun _SingleReelFullScreenPage(
     onEditReel: ((title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit)? = null,
     onDeleteReel: (() -> Unit)? = null,
     isSuperAdminAuthor: Boolean = false,
+    isBlueTickAuthor: Boolean = false,
     onBackFromReels: (() -> Unit)? = null
 ) {
     var showEditReelDialog by remember { mutableStateOf(false) }
     var isReelMusicMuted by remember(reel.id) { mutableStateOf(false) }
     var isReelVideoPlaying by remember(reel.id, isActivePage) { mutableStateOf(isActivePage) }
 
+    val reelContext = LocalContext.current
     val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-    val isReelVideo = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
+    val isReelVideo = remember(reel.mediaUrl, reel.mediaType, reelContext) {
+        isVideoMediaUrl(reel.mediaUrl, reel.mediaType, reelContext)
+    }
     val hasReelMusic = reel.audioPreviewUrl.isNotBlank()
 
-    // Stream attached Reel music directly via Media3 ExoPlayer when this Reel page is active
-    if (hasReelMusic) {
+    // Stream attached Reel music ONLY while this Reel page is active so inactive pager pages hold zero ExoPlayers
+    if (hasReelMusic && isActivePage) {
         com.example.ui.components.BackgroundMusicStreamPlayer(
             audioUrl = reel.audioPreviewUrl,
-            isPlaying = isActivePage && (!isReelVideo || isReelVideoPlaying),
+            isPlaying = !isReelVideo || isReelVideoPlaying,
             isMuted = isReelMusicMuted,
             loop = true
         )
@@ -1797,17 +1865,30 @@ private fun _SingleReelFullScreenPage(
         }
         if (hasRealReelMedia) {
             if (isReelVideo) {
-                InAppVideoPlayerBox(
-                    videoUrl = reel.mediaUrl,
-                    autoPlay = isActivePage,
-                    loop = true,
-                    showControls = true,
-                    muteButtonAtTopStart = true,
-                    muteButtonStartOffsetDp = if (onBackFromReels != null) 62 else 14,
-                    forceMuteOriginalAudio = hasReelMusic,
-                    onPlayStateChanged = { isReelVideoPlaying = it },
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (isActivePage) {
+                    androidx.compose.runtime.key(reel.id, reel.mediaUrl) {
+                        InAppVideoPlayerBox(
+                            videoUrl = reel.mediaUrl,
+                            autoPlay = true,
+                            loop = true,
+                            showControls = true,
+                            muteButtonAtTopStart = true,
+                            muteButtonStartOffsetDp = if (onBackFromReels != null) 62 else 14,
+                            forceMuteOriginalAudio = hasReelMusic,
+                            onPlayStateChanged = { isReelVideoPlaying = it },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    com.example.ui.components.VideoFrameThumbnailImage(
+                        videoUrl = reel.mediaUrl,
+                        contentDescription = reel.reelTitleHindi,
+                        contentScale = ContentScale.Crop,
+                        maxSizePx = 720,
+                        showPlayIconOverlay = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             } else {
                 RobustRemoteMediaImage(
                     url = reel.mediaUrl,
@@ -1837,7 +1918,11 @@ private fun _SingleReelFullScreenPage(
                 onClick = onBackFromReels,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .statusBarsPadding()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Start)
+                    )
                     .padding(14.dp)
                     .size(40.dp)
                     .clip(CircleShape)
@@ -1857,7 +1942,11 @@ private fun _SingleReelFullScreenPage(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .statusBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.statusBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top + WindowInsetsSides.End)
+                )
                 .padding(14.dp)
         ) {
             UgcThreeDotsMenuButton(
@@ -1950,8 +2039,17 @@ private fun _SingleReelFullScreenPage(
                             color = RoyalMaroon
                         )
                         if (isRenderableMediaUrl(previewMediaUrl)) {
+                            val editReelCtx = LocalContext.current
+                            val editReelImgReq = remember(previewMediaUrl) {
+                                com.example.ui.components.buildBoundedImageRequest(
+                                    context = editReelCtx,
+                                    url = previewMediaUrl,
+                                    maxWidthPx = 720,
+                                    maxHeightPx = 720
+                                )
+                            }
                             AsyncImage(
-                                model = toCoilImageModel(previewMediaUrl),
+                                model = editReelImgReq,
                                 contentDescription = "रील प्रीव्यू",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -2077,13 +2175,14 @@ private fun _SingleReelFullScreenPage(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (isSuperAdminAuthor) {
-                            SuperAdminVerifiedBadge(
-                                iconSize = 13.dp,
-                                onDarkBackground = true,
-                                testTag = "reel_super_admin_badge_${reel.id}"
-                            )
-                        }
+                        MemberVerificationBadge(
+                            isSuperAdmin = isSuperAdminAuthor,
+                            hasBlueTick = isBlueTickAuthor,
+                            iconSize = 13.dp,
+                            onDarkBackground = true,
+                            superAdminTestTag = "reel_super_admin_badge_${reel.id}",
+                            blueTickTestTag = "reel_blue_tick_badge_${reel.id}"
+                        )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     DynamicFollowButton(
@@ -2246,7 +2345,8 @@ fun SocialCommentsBottomSheet(
     onDismiss: () -> Unit,
     onReportComment: (SocialComment, String) -> Unit = { _, _ -> },
     onBlockCommentAuthor: (SocialComment) -> Unit = {},
-    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID
+    verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    blueTickMemberIds: Set<String> = emptySet()
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var commentInput by remember { mutableStateOf("") }
@@ -2265,6 +2365,8 @@ fun SocialCommentsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.72f)
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp)
                 .testTag("comments_bottom_sheet")
@@ -2362,12 +2464,13 @@ fun SocialCommentsBottomSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
-                                            if (SuperAdminIdentity.isSuperAdminUid(comment.authorId, verifiedSuperAdminUid)) {
-                                                SuperAdminVerifiedBadge(
-                                                    iconSize = 12.dp,
-                                                    testTag = "comment_super_admin_badge_${comment.id}"
-                                                )
-                                            }
+                                            MemberVerificationBadge(
+                                                isSuperAdmin = SuperAdminIdentity.isSuperAdminUid(comment.authorId, verifiedSuperAdminUid),
+                                                hasBlueTick = comment.authorId in blueTickMemberIds,
+                                                iconSize = 12.dp,
+                                                superAdminTestTag = "comment_super_admin_badge_${comment.id}",
+                                                blueTickTestTag = "comment_blue_tick_badge_${comment.id}"
+                                            )
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(

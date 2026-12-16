@@ -22,15 +22,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +54,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,6 +113,7 @@ fun SettingsScreen(
     onOpenPrivacyPolicy: () -> Unit,
     onDeleteAccountAndData: () -> Unit,
     onSignOut: () -> Unit,
+    onOpenBlueTickSubscription: () -> Unit = {},
     onCheckForPlayUpdate: ((String) -> Unit) -> Unit = {}
 ) {
     BackHandler { onBack() }
@@ -156,7 +164,11 @@ fun SettingsScreen(
                     .background(
                         Brush.horizontalGradient(listOf(DeepMaroon, RoyalMaroon, DeepSaffron))
                     )
-                    .statusBarsPadding()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    )
                     .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -188,15 +200,11 @@ fun SettingsScreen(
             }
         }
 
-        val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                top = 16.dp,
-                end = 16.dp,
-                bottom = 16.dp + navBarBottomInset
-            ),
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding(),
+            contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // 1. STATE / REGION MULTI-LANGUAGE SWITCHER
@@ -453,6 +461,21 @@ fun SettingsScreen(
                             testTag = "settings_digital_id_row"
                         )
 
+                        val isBlueTickActive = uiState.currentUser.isBlueTickActive()
+                        _SettingsActionRow(
+                            icon = Icons.Default.Verified,
+                            title = "ब्लू टिक वेरिफिकेशन प्लान (Blue Tick)",
+                            subtitle = if (isBlueTickActive) {
+                                "✓ सक्रिय (${uiState.currentUser.blueTickPlanName.ifBlank { "Verified" }} • ${uiState.currentUser.blueTickRemainingDays()} दिन शेष)"
+                            } else {
+                                "वैकल्पिक — 1 माह / 6 माह / 1 वर्ष प्लान देखें"
+                            },
+                            onClick = {
+                                onOpenBlueTickSubscription()
+                            },
+                            testTag = "settings_blue_tick_row"
+                        )
+
                         _SettingsActionRow(
                             icon = Icons.Default.Share,
                             title = strings.shareAppLabel,
@@ -619,6 +642,10 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            item {
+                Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
         }
     }

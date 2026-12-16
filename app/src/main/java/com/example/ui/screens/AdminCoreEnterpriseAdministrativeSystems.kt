@@ -1920,8 +1920,15 @@ private fun _AdminAppOpenPopupBannerManagerCard(
 
             if (com.example.ui.components.isRenderableMediaUrl(imageUrlInput)) {
                 Spacer(modifier = Modifier.height(8.dp))
+                val previewContext = androidx.compose.ui.platform.LocalContext.current
                 AsyncImage(
-                    model = com.example.ui.components.toCoilImageModel(imageUrlInput),
+                    model = com.example.ui.components.buildBoundedImageRequest(
+                        context = previewContext,
+                        url = imageUrlInput,
+                        maxWidthPx = 720,
+                        maxHeightPx = 480,
+                        preferRgb565 = true
+                    ),
                     contentDescription = "पॉपअप बैनर पूर्वावलोकन",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -2109,6 +2116,11 @@ private fun _AdminAppOpenPopupBannerManagerCard(
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(previewData)
+                                .size(720, 360)
+                                .precision(coil.size.Precision.INEXACT)
+                                .scale(coil.size.Scale.FIT)
+                                .allowRgb565(true)
+                                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
                                 .crossfade(true)
                                 .placeholder(R.drawable.img_maa_jasma_shrine)
                                 .error(R.drawable.img_maa_jasma_shrine)

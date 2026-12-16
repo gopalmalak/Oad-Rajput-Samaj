@@ -21,6 +21,11 @@ import com.example.model.AreaType
 import com.example.model.BloodDonorRecord
 import com.example.model.BloodGroup
 import com.example.model.BloodSosRequest
+import com.example.model.BlueTickPlan
+import com.example.model.BlueTickPlansCatalog
+import com.example.billing.BlueTickBillingManager
+import com.example.billing.BlueTickBillingSnapshot
+import com.android.billingclient.api.Purchase
 import com.example.call.SamajCallForegroundService
 import com.example.model.BroadcastTargetScope
 import com.example.model.CallSession
@@ -391,8 +396,35 @@ data class SamajUiState(
     val focusedReelId: String? = null,
     val verifiedSuperAdminUid: String = SamajViewModel.AUTHORIZED_SUPER_ADMIN_UID,
     val myGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
-    val adminGenderChangeRequests: List<GenderChangeRequest> = emptyList()
+    val adminGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
+
+    // Blue Tick Subscription Plans & Play Billing State
+    val blueTickPlans: List<BlueTickPlan> = BlueTickPlansCatalog.defaultPlans,
+    val showBlueTickSubscriptionDialog: Boolean = false,
+    val isProcessingBlueTickPurchase: Boolean = false,
+    val blueTickStatusMessage: String? = null,
+    val billingSnapshot: BlueTickBillingSnapshot = BlueTickBillingSnapshot()
 ) {
+    val activeBlueTickMemberUids: Set<String>
+        get() = buildSet {
+            val now = System.currentTimeMillis()
+            if (currentUser.uid.isNotBlank() && currentUser.isBlueTickActive(now)) {
+                add(currentUser.uid)
+            }
+            allMembers.forEach { member ->
+                if (member.uid.isNotBlank() && member.isBlueTickActive(now)) {
+                    add(member.uid)
+                }
+            }
+            adminUsersByUid.values.forEach { user ->
+                if (user.uid.isNotBlank() && user.isBlueTickActive(now)) {
+                    add(user.uid)
+                }
+            }
+        }
+
+    fun isMemberBlueTickActive(uid: String): Boolean = uid.trim() in activeBlueTickMemberUids
+
     val pendingGenderChangeRequestsCount: Int
         get() = adminGenderChangeRequests.count { it.status == GenderChangeRequestStatus.PENDING }
 
@@ -605,6 +637,12 @@ class SamajViewModel : ViewModel() {
             (state.isAdminLoggedIn && state.adminRole == AdminRole.SUPER_ADMIN)
     }
 
+    private fun requireSuperAdminSession(): Boolean {
+        if (isVerifiedSuperAdminSession()) return true
+        rejectUnauthorizedAction("केवल सत्यापित सुपर एडमिन ही ब्लू टिक सेटिंग्स बदल सकते हैं।")
+        return false
+    }
+
     private fun isVerifiedAdminSession(): Boolean {
         val state = _uiState.value
         val activeUid = activeSignedInUid()
@@ -666,6 +704,44 @@ class SamajViewModel : ViewModel() {
     @Transient
     private val subscribedGroupTopicIds = mutableSetOf<String>()
 
+    @Transient
+    private var billingManager: BlueTickBillingManager? = null
+
+    @Transient
+    private val autoExpiredBlueTickClearedUids = mutableSetOf<String>()
+
+    @Transient
+    private val processedPurchaseTokens = mutableSetOf<String>()
+
+    @Transient
+    private var lastPendingPurchasedPlanId: String? = null
+
+    private fun ensureBillingManager(context: android.content.Context): BlueTickBillingManager {
+        val existing = billingManager
+        if (existing != null) return existing
+        val created = BlueTickBillingManager(
+            context = context.applicationContext,
+            onPurchaseReadyForVerification = { purchase ->
+                onPlayBillingPurchaseReceived(purchase)
+            },
+            onBillingStatusEvent = { message ->
+                _uiState.update {
+                    it.copy(
+                        isProcessingBlueTickPurchase = false,
+                        blueTickStatusMessage = message
+                    )
+                }
+            }
+        )
+        billingManager = created
+        viewModelScope.launch {
+            created.snapshot.collect { snap ->
+                _uiState.update { it.copy(billingSnapshot = snap) }
+            }
+        }
+        return created
+    }
+
     private fun formatNowChatTimeLabel(): String =
         runCatching { SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date()) }
             .getOrDefault("अभी")
@@ -724,6 +800,15 @@ class SamajViewModel : ViewModel() {
             ensureRepo(context)
         } catch (t: Throwable) {
             Log.w("SamajViewModel", "ensureRepo startup warning: ${t.message}")
+        }
+        try {
+            val bm = ensureBillingManager(context)
+            val productIds = _uiState.value.blueTickPlans
+                .filter { it.isActive }
+                .map { it.googlePlayProductId }
+            bm.connectAndQuery(productIds)
+        } catch (t: Throwable) {
+            Log.w("SamajViewModel", "ensureBillingManager startup warning: ${t.message}")
         }
         try {
             SamajRepository.initPersistence(context)
@@ -941,6 +1026,11 @@ class SamajViewModel : ViewModel() {
         // 1. User Private Profile
         activeListenerJobs += launchSafeSync {
             repo.observeUserProfile(uid).collect { profile ->
+                val isProfileBlueTickExpired = profile?.isBlueTickExpired() == true
+                if (profile != null && isProfileBlueTickExpired && uid !in autoExpiredBlueTickClearedUids) {
+                    autoExpiredBlueTickClearedUids.add(uid)
+                    launchSafeSync { repo.clearExpiredBlueTick(uid) }
+                }
                 _uiState.update { state ->
                     if (profile != null) {
                         val mergedPhone = profile.publicPhoneIfAllowed.trim()
@@ -965,7 +1055,8 @@ class SamajViewModel : ViewModel() {
                             maskedPhoneHint = mergedMask,
                             adminRole = resolvedUserAdminRole,
                             adminState = state.adminState,
-                            adminDistrict = state.adminDistrict
+                            adminDistrict = state.adminDistrict,
+                            hasBlueTick = if (isProfileBlueTickExpired) false else profile.hasBlueTick
                         )
                         val incomplete = isBioDataIncomplete(hydratedMember)
                         val shouldShowModal = when {
@@ -1029,13 +1120,31 @@ class SamajViewModel : ViewModel() {
                 _uiState.update { state ->
                     val mergedMembers = members.map { dirMember ->
                         val adminUser = state.adminUsersByUid[dirMember.uid]
-                        if (adminUser != null && adminUser.publicPhoneIfAllowed.isNotBlank()) {
-                            dirMember.copy(
-                                publicPhoneIfAllowed = adminUser.publicPhoneIfAllowed,
-                                maskedPhoneHint = adminUser.maskedPhoneHint.ifBlank { dirMember.maskedPhoneHint }
-                            )
+                        val cleanExpired = if (dirMember.isBlueTickExpired()) {
+                            if (state.isCurrentUserVerifiedSuperAdmin && dirMember.uid !in autoExpiredBlueTickClearedUids) {
+                                autoExpiredBlueTickClearedUids.add(dirMember.uid)
+                                launchSafeSync { repo.clearExpiredBlueTick(dirMember.uid) }
+                            }
+                            dirMember.copy(hasBlueTick = false)
                         } else {
                             dirMember
+                        }
+                        if (adminUser != null) {
+                            val adminExpired = adminUser.isBlueTickExpired()
+                            cleanExpired.copy(
+                                publicPhoneIfAllowed = adminUser.publicPhoneIfAllowed.ifBlank { cleanExpired.publicPhoneIfAllowed },
+                                maskedPhoneHint = adminUser.maskedPhoneHint.ifBlank { cleanExpired.maskedPhoneHint },
+                                hasBlueTick = if (adminExpired) false else (adminUser.hasBlueTick || cleanExpired.hasBlueTick),
+                                blueTickPlanId = adminUser.blueTickPlanId.ifBlank { cleanExpired.blueTickPlanId },
+                                blueTickPlanName = adminUser.blueTickPlanName.ifBlank { cleanExpired.blueTickPlanName },
+                                blueTickDurationDays = if (adminUser.blueTickDurationDays > 0) adminUser.blueTickDurationDays else cleanExpired.blueTickDurationDays,
+                                blueTickStartAtMillis = if (adminUser.blueTickStartAtMillis > 0L) adminUser.blueTickStartAtMillis else cleanExpired.blueTickStartAtMillis,
+                                blueTickExpiryAtMillis = if (adminUser.blueTickExpiryAtMillis > 0L) adminUser.blueTickExpiryAtMillis else cleanExpired.blueTickExpiryAtMillis,
+                                blueTickGrantedBy = adminUser.blueTickGrantedBy.ifBlank { cleanExpired.blueTickGrantedBy },
+                                blueTickVerificationId = adminUser.blueTickVerificationId.ifBlank { cleanExpired.blueTickVerificationId }
+                            )
+                        } else {
+                            cleanExpired
                         }
                     }
                     state.copy(
@@ -1370,6 +1479,18 @@ class SamajViewModel : ViewModel() {
         activeListenerJobs += launchSafeSync {
             repo.observeBroadcasts().collect { list -> _uiState.update { it.copy(broadcastHistory = list) } }
         }
+        activeListenerJobs += launchSafeSync {
+            repo.observeBlueTickPlans().collect { plans ->
+                _uiState.update { it.copy(blueTickPlans = plans) }
+                appContextRef?.let { ctx ->
+                    runCatching {
+                        ensureBillingManager(ctx).connectAndQuery(
+                            plans.filter { it.isActive }.map { it.googlePlayProductId }
+                        )
+                    }
+                }
+            }
+        }
 
         // 8. Check Authoritative Admin Privilege (and attach admin-only streams ONLY if authorized)
         activeListenerJobs += launchSafeSync {
@@ -1441,10 +1562,23 @@ class SamajViewModel : ViewModel() {
                     val enrichedDirectory = state.allMembers.map { m ->
                         val u = byUid[m.uid]
                         if (u != null) {
+                            val isExpired = u.isBlueTickExpired()
+                            if (isExpired && u.uid !in autoExpiredBlueTickClearedUids) {
+                                autoExpiredBlueTickClearedUids.add(u.uid)
+                                launchSafeSync { repo.clearExpiredBlueTick(u.uid) }
+                            }
                             m.copy(
                                 publicPhoneIfAllowed = u.publicPhoneIfAllowed.ifBlank { m.publicPhoneIfAllowed },
                                 maskedPhoneHint = u.maskedPhoneHint.ifBlank { m.maskedPhoneHint },
-                                gender = if (m.gender == MemberGender.UNSPECIFIED) u.gender else m.gender
+                                gender = if (m.gender == MemberGender.UNSPECIFIED) u.gender else m.gender,
+                                hasBlueTick = if (isExpired) false else u.hasBlueTick,
+                                blueTickPlanId = u.blueTickPlanId,
+                                blueTickPlanName = u.blueTickPlanName,
+                                blueTickDurationDays = u.blueTickDurationDays,
+                                blueTickStartAtMillis = u.blueTickStartAtMillis,
+                                blueTickExpiryAtMillis = u.blueTickExpiryAtMillis,
+                                blueTickGrantedBy = u.blueTickGrantedBy,
+                                blueTickVerificationId = u.blueTickVerificationId
                             )
                         } else {
                             m
@@ -1468,6 +1602,9 @@ class SamajViewModel : ViewModel() {
             repo.observeAuditLogs().collect { list -> _uiState.update { it.copy(auditLogs = list) } }
         }
         if (_uiState.value.isCurrentUserVerifiedSuperAdmin || _uiState.value.adminRole == AdminRole.SUPER_ADMIN) {
+            activeListenerJobs += launchSafeSync {
+                repo.ensureDefaultBlueTickPlansSeededForSuperAdmin()
+            }
             activeListenerJobs += launchSafeSync {
                 repo.observeAllGenderChangeRequestsForSuperAdmin().collect { list ->
                     _uiState.update { it.copy(adminGenderChangeRequests = list) }
@@ -1496,6 +1633,7 @@ class SamajViewModel : ViewModel() {
         hasInitializedRoomsForNotification = false
         notifiedRoomMessageIds.clear()
         subscribedGroupTopicIds.clear()
+        autoExpiredBlueTickClearedUids.clear()
     }
 
     fun signOutUser() {
@@ -1520,6 +1658,10 @@ class SamajViewModel : ViewModel() {
     override fun onCleared() {
         cancelOtpResendTimer(clearLastPhone = true)
         stopLiveFirestoreSync()
+        billingManager?.release()
+        billingManager = null
+        webSocketManager.release()
+        appContextRef = null
         super.onCleared()
     }
 
@@ -1527,6 +1669,10 @@ class SamajViewModel : ViewModel() {
     // NAVIGATION & LOGIN / ONBOARDING FLOW
     // ========================================================================
     fun selectTab(tab: MainTab) {
+        if (tab != MainTab.SECURE_CHAT && _uiState.value.activeChatRoomId != null) {
+            activeChatMessagesJob?.cancel()
+            activeChatMessagesJob = null
+        }
         _uiState.update {
             it.copy(
                 currentTab = tab,
@@ -4596,6 +4742,11 @@ class SamajViewModel : ViewModel() {
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(creativeOverlay.overlayText)
         )
         val cleanLocalMedia = mediaUri?.trim().orEmpty()
+        val initialPostMediaType = when {
+            cleanLocalMedia.isBlank() -> "TEXT"
+            com.example.ui.components.isVideoMediaUrl(cleanLocalMedia, null, appContextRef) -> "VIDEO"
+            else -> "IMAGE"
+        }
         val postId = "post_${System.currentTimeMillis()}"
 
         val newPost = SocialPost(
@@ -4617,7 +4768,7 @@ class SamajViewModel : ViewModel() {
             visualThemeId = visualThemeId,
             useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
             mediaUrl = cleanLocalMedia,
-            mediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT",
+            mediaType = initialPostMediaType,
             mediaFilterId = creativeOverlay.mediaFilterId.ifBlank { "ORIGINAL" },
             overlayText = cleanOverlayText,
             overlayEmoji = creativeOverlay.overlayEmoji.trim(),
@@ -4639,7 +4790,7 @@ class SamajViewModel : ViewModel() {
         if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch {
                 var finalMediaUrl = cleanLocalMedia
-                var finalMediaType = if (cleanLocalMedia.isNotBlank()) "IMAGE" else "TEXT"
+                var finalMediaType = initialPostMediaType
                 if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
                     val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
                     if (uri != null) {
@@ -4806,6 +4957,11 @@ class SamajViewModel : ViewModel() {
         }
         val user = _uiState.value.currentUser
         val cleanLocalMedia = mediaUri?.trim().orEmpty()
+        val initialReelMediaType = when {
+            cleanLocalMedia.isBlank() -> "TEXT"
+            com.example.ui.components.isVideoMediaUrl(cleanLocalMedia, null, appContextRef) -> "VIDEO"
+            else -> "IMAGE"
+        }
         val cleanOverlayText = sanitizeProfanity(
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(creativeOverlay.overlayText)
         )
@@ -4835,7 +4991,7 @@ class SamajViewModel : ViewModel() {
             visualThemeId = visualThemeId,
             useMaaJasmaPhoto = useMaaJasmaPhoto && cleanLocalMedia.isBlank(),
             mediaUrl = cleanLocalMedia,
-            mediaType = if (cleanLocalMedia.isNotBlank()) "VIDEO" else "TEXT",
+            mediaType = initialReelMediaType,
             mediaFilterId = creativeOverlay.mediaFilterId.ifBlank { "ORIGINAL" },
             overlayText = cleanOverlayText,
             overlayEmoji = creativeOverlay.overlayEmoji.trim(),
@@ -4860,7 +5016,7 @@ class SamajViewModel : ViewModel() {
         if (repo != null && uid.isNotBlank()) {
             viewModelScope.launch {
                 var finalMediaUrl = cleanLocalMedia
-                var finalMediaType = if (cleanLocalMedia.isNotBlank()) "VIDEO" else "TEXT"
+                var finalMediaType = initialReelMediaType
                 if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
                     val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
                     if (uri != null) {
@@ -6047,15 +6203,15 @@ class SamajViewModel : ViewModel() {
         _uiState.update { state ->
             val newScheme = GuidanceResourceItem(
                 id = "scheme_adm_${System.currentTimeMillis()}",
-                titleHindi = schemeTitleHindi.trim().ifBlank { "ओड राजपूत युवा स्वरोजगार एवं छात्रवृत्ति सरकारी योजना 2026" },
-                categoryBadge = categoryBadge.trim().ifBlank { "🏛️ सरकारी योजना अपडेट" },
-                authorMentorName = ministryOrAuthority.trim().ifBlank { "केंद्र एवं राज्य सरकार कल्याण प्रकोष्ठ (Admin Verified)" },
-                summaryPointsHindi = summaryBenefitsHindi.trim().ifBlank { "समाज के विद्यार्थियों व उद्यमियों के लिए बिना ब्याज ऋण एवं उच्च शिक्षा अनुदान।" },
+                titleHindi = schemeTitleHindi.trim().ifBlank { "ओड राजपूत युवा स्वरोजगार एवं छात्रवृत्ति जानकारी 2026" },
+                categoryBadge = categoryBadge.trim().ifBlank { "📚 जन-कल्याण एवं छात्रवृत्ति जानकारी" },
+                authorMentorName = ministryOrAuthority.trim().ifBlank { "समाज शिक्षा एवं मार्गदर्शन डेस्क (सामुदायिक सूचना — गैर-सरकारी)" },
+                summaryPointsHindi = summaryBenefitsHindi.trim().ifBlank { "समाज के विद्यार्थियों व उद्यमियों हेतु जन-कल्याण एवं छात्रवृत्ति योजनाओं की सार्वजनिक जानकारी। कृपया आधिकारिक विवरण संबंधित पोर्टल से सत्यापित करें।" },
                 targetExamLabel = eligibilityLabel.trim().ifBlank { "पात्रता: समस्त समाज विद्यार्थी एवं युवा" }
             )
             state.copy(
                 guidanceResources = listOf(newScheme) + state.guidanceResources,
-                statusBannerMessage = "🏛️ नई सरकारी योजना ('${newScheme.titleHindi}') शिक्षा व मार्गदर्शन केंद्र में लाइव कर दी गई है!"
+                statusBannerMessage = "📚 नई छात्रवृत्ति/योजना जानकारी ('${newScheme.titleHindi}') शिक्षा व मार्गदर्शन केंद्र में लाइव कर दी गई है!"
             )
         }
     }
@@ -7635,6 +7791,327 @@ class SamajViewModel : ViewModel() {
                 completedEmergencySessionsCount = state.completedEmergencySessionsCount + 1,
                 statusBannerMessage = "✅ सहायता पूर्ण हुई (End Tracking Session) — लाइव लोकेशन शेयरिंग समाप्त कर दी गई है।"
             )
+        }
+    }
+
+    // =========================================================================
+    // BLUE TICK SUBSCRIPTION SYSTEM, PLAY BILLING VERIFICATION & ADMIN CONTROLS
+    // =========================================================================
+    fun setShowBlueTickSubscriptionDialog(show: Boolean) {
+        _uiState.update {
+            it.copy(
+                showBlueTickSubscriptionDialog = show,
+                blueTickStatusMessage = if (show) null else it.blueTickStatusMessage
+            )
+        }
+        if (show) {
+            refreshBlueTickStoreCatalog()
+        }
+    }
+
+    fun dismissBlueTickStatusMessage() {
+        _uiState.update { it.copy(blueTickStatusMessage = null) }
+    }
+
+    fun refreshBlueTickStoreCatalog() {
+        val ctx = appContextRef ?: return
+        val productIds = _uiState.value.blueTickPlans
+            .filter { it.isActive }
+            .map { it.googlePlayProductId }
+        runCatching {
+            ensureBillingManager(ctx).connectAndQuery(productIds)
+        }
+    }
+
+    fun purchaseBlueTickPlan(activity: Activity?, plan: BlueTickPlan) {
+        if (!plan.isActive) {
+            _uiState.update {
+                it.copy(blueTickStatusMessage = "⚠️ यह प्लान वर्तमान में सुपर एडमिन द्वारा बंद (Inactive) किया गया है।")
+            }
+            return
+        }
+        val uid = _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (uid.isBlank()) {
+            _uiState.update {
+                it.copy(blueTickStatusMessage = "⚠️ ब्लू टिक प्लान खरीदने के लिए कृपया पहले लॉगिन करें।")
+            }
+            return
+        }
+        if (activity == null) {
+            _uiState.update {
+                it.copy(blueTickStatusMessage = "⚠️ Google Play भुगतान स्क्रीन खोलने में समस्या आई। कृपया पुनः प्रयास करें।")
+            }
+            return
+        }
+
+        lastPendingPurchasedPlanId = plan.id
+        _uiState.update {
+            it.copy(
+                isProcessingBlueTickPurchase = true,
+                blueTickStatusMessage = "🔄 Google Play Billing के माध्यम से '${plan.name}' की भुगतान प्रक्रिया शुरू हो रही है..."
+            )
+        }
+
+        val bm = ensureBillingManager(activity)
+        viewModelScope.launch {
+            val result = bm.launchPurchase(activity = activity, plan = plan, userUid = uid)
+            result.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isProcessingBlueTickPurchase = false,
+                        blueTickStatusMessage = "ℹ️ ${err.message ?: "Google Play Store अभी उपलब्ध नहीं है। आप बिना प्लान के भी पूरा ऐप उपयोग कर सकते हैं।"}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun onPlayBillingPurchaseReceived(purchase: Purchase) {
+        val token = purchase.purchaseToken.trim()
+        if (token.isBlank() || token in processedPurchaseTokens) return
+        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+            ?: _uiState.value.firebaseAuthUid
+            ?: _uiState.value.currentUser.uid
+        if (uid.isBlank()) return
+
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        val purchasedProductIds = purchase.products
+        val catalog = (_uiState.value.blueTickPlans + BlueTickPlansCatalog.defaultPlans).distinctBy { it.id }
+        val matchedPlan = catalog.firstOrNull { plan ->
+            plan.googlePlayProductId in purchasedProductIds || plan.id == lastPendingPurchasedPlanId
+        } ?: return
+
+        val matchedProductId = purchasedProductIds.firstOrNull { it == matchedPlan.googlePlayProductId }
+            ?: matchedPlan.googlePlayProductId
+
+        processedPurchaseTokens.add(token)
+        _uiState.update {
+            it.copy(
+                isProcessingBlueTickPurchase = true,
+                blueTickStatusMessage = "🔐 Google Play रसीद व बैकएंड सत्यापन जारी है..."
+            )
+        }
+
+        viewModelScope.launch {
+            val verifyResult = repo.verifyAndActivatePlayBillingBlueTick(
+                uid = uid,
+                plan = matchedPlan,
+                orderId = purchase.orderId ?: "",
+                purchaseToken = token,
+                productId = matchedProductId,
+                packageName = purchase.packageName
+            )
+            verifyResult.onSuccess { record ->
+                runCatching { billingManager?.acknowledgePurchase(token) }
+                _uiState.update { state ->
+                    val updatedUser = state.currentUser.copy(
+                        hasBlueTick = true,
+                        blueTickPlanId = record.planId,
+                        blueTickPlanName = record.planName,
+                        blueTickDurationDays = record.durationDays,
+                        blueTickStartAtMillis = record.startAtMillis,
+                        blueTickExpiryAtMillis = record.expiryAtMillis,
+                        blueTickGrantedBy = "PLAY_BILLING",
+                        blueTickVerificationId = record.id
+                    )
+                    state.copy(
+                        isProcessingBlueTickPurchase = false,
+                        currentUser = updatedUser,
+                        allMembers = state.allMembers.map { m ->
+                            if (m.uid == uid) updatedUser.copy(publicPhoneIfAllowed = m.publicPhoneIfAllowed) else m
+                        },
+                        blueTickStatusMessage = "✅ सत्यापन सफल! आपके अकाउंट पर '${record.planName}' ब्लू टिक बैज सक्रिय हो गया है।",
+                        statusBannerMessage = "✅ ब्लू टिक बैज सक्रिय हो गया (${record.planName})!"
+                    )
+                }
+            }.onFailure { err ->
+                processedPurchaseTokens.remove(token)
+                _uiState.update {
+                    it.copy(
+                        isProcessingBlueTickPurchase = false,
+                        blueTickStatusMessage = "❌ रसीद सत्यापन असफल: ${err.message ?: "कृपया पुनः प्रयास करें।"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun superAdminSaveBlueTickPlan(plan: BlueTickPlan) {
+        if (!requireSuperAdminSession()) return
+        val repo = firebaseRepo ?: return
+        viewModelScope.launch {
+            val res = repo.superAdminUpsertBlueTickPlan(plan)
+            res.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = "✅ ब्लू टिक प्लान '${plan.name}' (${plan.durationDays} दिन • ${plan.formattedPrice}) सहेजा गया।"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ प्लान अपडेट विफल: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun superAdminToggleBlueTickPlanActive(planId: String, isActive: Boolean) {
+        if (!requireSuperAdminSession()) return
+        val repo = firebaseRepo ?: return
+        viewModelScope.launch {
+            val res = repo.superAdminSetBlueTickPlanActive(planId, isActive)
+            res.onSuccess {
+                val stateLabel = if (isActive) "सक्रिय (Enabled)" else "बंद (Disabled)"
+                _uiState.update {
+                    it.copy(statusBannerMessage = "✅ प्लान स्थिति बदली गई: $stateLabel")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ प्लान स्थिति बदलने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun superAdminGrantBlueTickToUser(
+        targetUid: String,
+        plan: BlueTickPlan?,
+        customDurationDays: Int? = null,
+        customExpiryAtMillis: Long? = null
+    ) {
+        if (!requireSuperAdminSession()) return
+        val repo = firebaseRepo ?: return
+        val adminUid = _uiState.value.firebaseAuthUid ?: _uiState.value.verifiedSuperAdminUid
+        val resolvedDays = (customDurationDays ?: plan?.durationDays ?: 30).coerceIn(1, 3660)
+        val resolvedPlanId = plan?.id ?: "super_admin_${resolvedDays}d"
+        val resolvedPlanName = plan?.name ?: "$resolvedDays Days Blue Tick (Admin)"
+
+        viewModelScope.launch {
+            val res = repo.superAdminGrantOrRevokeBlueTick(
+                targetUid = targetUid,
+                grant = true,
+                planId = resolvedPlanId,
+                planName = resolvedPlanName,
+                durationDays = resolvedDays,
+                customExpiryAtMillis = customExpiryAtMillis,
+                adminUid = adminUid
+            )
+            res.onSuccess {
+                val nowMs = System.currentTimeMillis()
+                val expiry = customExpiryAtMillis?.takeIf { it > nowMs }
+                    ?: BlueTickPlansCatalog.computeExpiryMillis(nowMs, resolvedDays)
+                _uiState.update { state ->
+                    val updatedAdminMap = state.adminUsersByUid.toMutableMap()
+                    updatedAdminMap[targetUid]?.let { existing ->
+                        updatedAdminMap[targetUid] = existing.copy(
+                            hasBlueTick = true,
+                            blueTickPlanId = resolvedPlanId,
+                            blueTickPlanName = resolvedPlanName,
+                            blueTickDurationDays = resolvedDays,
+                            blueTickStartAtMillis = nowMs,
+                            blueTickExpiryAtMillis = expiry,
+                            blueTickGrantedBy = "SUPER_ADMIN"
+                        )
+                    }
+                    state.copy(
+                        adminUsersByUid = updatedAdminMap,
+                        allMembers = state.allMembers.map { m ->
+                            if (m.uid == targetUid) {
+                                m.copy(
+                                    hasBlueTick = true,
+                                    blueTickPlanId = resolvedPlanId,
+                                    blueTickPlanName = resolvedPlanName,
+                                    blueTickDurationDays = resolvedDays,
+                                    blueTickStartAtMillis = nowMs,
+                                    blueTickExpiryAtMillis = expiry,
+                                    blueTickGrantedBy = "SUPER_ADMIN"
+                                )
+                            } else m
+                        },
+                        currentUser = if (state.currentUser.uid == targetUid) {
+                            state.currentUser.copy(
+                                hasBlueTick = true,
+                                blueTickPlanId = resolvedPlanId,
+                                blueTickPlanName = resolvedPlanName,
+                                blueTickDurationDays = resolvedDays,
+                                blueTickStartAtMillis = nowMs,
+                                blueTickExpiryAtMillis = expiry,
+                                blueTickGrantedBy = "SUPER_ADMIN"
+                            )
+                        } else state.currentUser,
+                        statusBannerMessage = "✅ सदस्य को '$resolvedPlanName' ब्लू टिक प्रदान किया गया।"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ ब्लू टिक प्रदान करने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun superAdminRevokeBlueTickFromUser(targetUid: String) {
+        if (!requireSuperAdminSession()) return
+        val repo = firebaseRepo ?: return
+        val adminUid = _uiState.value.firebaseAuthUid ?: _uiState.value.verifiedSuperAdminUid
+        viewModelScope.launch {
+            val res = repo.superAdminGrantOrRevokeBlueTick(
+                targetUid = targetUid,
+                grant = false,
+                planId = "",
+                planName = "",
+                durationDays = 0,
+                customExpiryAtMillis = null,
+                adminUid = adminUid
+            )
+            res.onSuccess {
+                _uiState.update { state ->
+                    val updatedAdminMap = state.adminUsersByUid.toMutableMap()
+                    updatedAdminMap[targetUid]?.let { existing ->
+                        updatedAdminMap[targetUid] = existing.copy(
+                            hasBlueTick = false,
+                            blueTickPlanId = "",
+                            blueTickPlanName = "",
+                            blueTickDurationDays = 0,
+                            blueTickStartAtMillis = 0L,
+                            blueTickExpiryAtMillis = 0L,
+                            blueTickGrantedBy = "SUPER_ADMIN_REVOKE"
+                        )
+                    }
+                    state.copy(
+                        adminUsersByUid = updatedAdminMap,
+                        allMembers = state.allMembers.map { m ->
+                            if (m.uid == targetUid) {
+                                m.copy(
+                                    hasBlueTick = false,
+                                    blueTickPlanId = "",
+                                    blueTickPlanName = "",
+                                    blueTickDurationDays = 0,
+                                    blueTickStartAtMillis = 0L,
+                                    blueTickExpiryAtMillis = 0L,
+                                    blueTickGrantedBy = "SUPER_ADMIN_REVOKE"
+                                )
+                            } else m
+                        },
+                        currentUser = if (state.currentUser.uid == targetUid) {
+                            state.currentUser.copy(
+                                hasBlueTick = false,
+                                blueTickPlanId = "",
+                                blueTickPlanName = "",
+                                blueTickDurationDays = 0,
+                                blueTickStartAtMillis = 0L,
+                                blueTickExpiryAtMillis = 0L,
+                                blueTickGrantedBy = "SUPER_ADMIN_REVOKE"
+                            )
+                        } else state.currentUser,
+                        statusBannerMessage = "🚫 सदस्य का ब्लू टिक हटा दिया (Revoke) गया है।"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ ब्लू टिक हटाने में त्रुटि: ${err.message}")
+                }
+            }
         }
     }
 }

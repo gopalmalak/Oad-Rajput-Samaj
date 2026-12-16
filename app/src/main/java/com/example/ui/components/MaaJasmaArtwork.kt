@@ -53,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -297,24 +298,275 @@ fun isRenderableMediaUrl(url: String?): Boolean {
         trimmed.startsWith("data:image/", ignoreCase = true)
 }
 
-fun isVideoMediaUrl(url: String?, mediaType: String? = null): Boolean {
-    if (mediaType.equals("VIDEO", ignoreCase = true)) return true
-    val lower = url?.trim()?.lowercase().orEmpty()
-    if (lower.isBlank()) return false
+fun isVideoMediaUrl(
+    url: String?,
+    mediaType: String? = null,
+    context: android.content.Context? = null
+): Boolean {
+    val clean = url?.trim().orEmpty()
+    val lower = clean.lowercase()
     if (lower.startsWith("data:image/")) return false
-    return lower.contains(".mp4") ||
+
+    val hasExplicitVideoExt = lower.contains(".mp4") ||
         lower.contains(".m4v") ||
         lower.contains(".webm") ||
         lower.contains(".3gp") ||
         lower.contains(".mov") ||
         lower.contains(".mkv") ||
-        lower.contains(".m3u8") ||
+        lower.contains(".m3u8")
+
+    if (mediaType.equals("VIDEO", ignoreCase = true)) return true
+    if (mediaType.equals("IMAGE", ignoreCase = true)) return hasExplicitVideoExt
+    if (clean.isBlank()) return false
+
+    if (context != null && (clean.startsWith("content://", ignoreCase = true) || clean.startsWith("file://", ignoreCase = true))) {
+        val mimeType = runCatching { context.contentResolver.getType(Uri.parse(clean)) }.getOrNull()
+        if (!mimeType.isNullOrBlank()) {
+            if (mimeType.startsWith("video/", ignoreCase = true)) return true
+            if (mimeType.startsWith("image/", ignoreCase = true)) return false
+        }
+    }
+
+    if (hasExplicitVideoExt ||
         lower.contains("/video/") ||
         lower.contains("%2fvideo%2f") ||
-        lower.contains("reels_media") ||
         lower.contains("media_vid_") ||
         lower.contains("content://media/external/video") ||
         lower.contains("video%3a")
+    ) {
+        return true
+    }
+
+    if (context != null && (clean.startsWith("content://", ignoreCase = true) || clean.startsWith("file://", ignoreCase = true))) {
+        val hasVideoTrack = runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context.applicationContext, Uri.parse(clean))
+                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrDefault(false)
+        if (hasVideoTrack) return true
+    }
+
+    return false
+}
+
+/**
+ * Memory-bounded LRU cache for extracted video thumbnail frames (max 4 MB).
+ * Cleared automatically on low memory / trim memory from [com.example.SamajApplication].
+ */
+object VideoThumbnailCache {
+    private const val MAX_CACHE_BYTES = 4 * 1024 * 1024
+
+    private val cache = object : android.util.LruCache<String, android.graphics.Bitmap>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int {
+            return value.allocationByteCount.coerceAtLeast(1)
+        }
+    }
+
+    fun get(key: String): android.graphics.Bitmap? = synchronized(cache) {
+        cache.get(key)?.takeIf { !it.isRecycled }
+    }
+
+    fun put(key: String, bitmap: android.graphics.Bitmap) {
+        if (bitmap.isRecycled) return
+        synchronized(cache) {
+            cache.put(key, bitmap)
+        }
+    }
+
+    fun clear() {
+        synchronized(cache) {
+            cache.evictAll()
+        }
+    }
+}
+
+/**
+ * Safely extracts a scaled real frame from a local (content://, file://) or remote (http/https)
+ * video URI/URL on a background thread, bounded to [maxSizePx] to keep bitmap RSS low.
+ */
+suspend fun loadVideoThumbnailBitmap(
+    context: android.content.Context,
+    videoUrl: String,
+    maxSizePx: Int = 480
+): android.graphics.Bitmap? {
+    val cleanUrl = videoUrl.trim()
+    if (cleanUrl.isBlank()) return null
+    val targetMaxPx = maxSizePx.coerceIn(64, 480)
+    val cacheKey = "${cleanUrl}|$targetMaxPx"
+    VideoThumbnailCache.get(cacheKey)?.let { return it }
+
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        VideoThumbnailCache.get(cacheKey)?.let { return@withContext it }
+        val appContext = context.applicationContext
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            if (cleanUrl.startsWith("content://", ignoreCase = true) ||
+                cleanUrl.startsWith("file://", ignoreCase = true)
+            ) {
+                retriever.setDataSource(appContext, Uri.parse(cleanUrl))
+            } else if (cleanUrl.startsWith("http://", ignoreCase = true) ||
+                cleanUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                retriever.setDataSource(
+                    cleanUrl,
+                    mapOf("User-Agent" to "OadRajputSamaj-Android/1.0")
+                )
+            } else {
+                return@withContext null
+            }
+
+            fun extractFrame(timeUs: Long): android.graphics.Bitmap? {
+                return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        timeUs,
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        targetMaxPx,
+                        targetMaxPx
+                    )
+                } else {
+                    retriever.getFrameAtTime(
+                        timeUs,
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                }
+            }
+
+            // Try 0.5s first to avoid initial black fade-in frames, then fall back to 0s
+            val rawFrame = runCatching { extractFrame(500_000L) }.getOrNull()
+                ?: runCatching { extractFrame(0L) }.getOrNull()
+                ?: return@withContext null
+
+            val scaledBitmap = if (rawFrame.width > targetMaxPx || rawFrame.height > targetMaxPx) {
+                val scale = targetMaxPx.toFloat() / maxOf(rawFrame.width, rawFrame.height).toFloat()
+                val targetW = (rawFrame.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (rawFrame.height * scale).toInt().coerceAtLeast(1)
+                val resized = android.graphics.Bitmap.createScaledBitmap(rawFrame, targetW, targetH, true)
+                if (resized !== rawFrame) rawFrame.recycle()
+                resized
+            } else {
+                rawFrame
+            }
+
+            val compactBitmap = if (scaledBitmap.config != android.graphics.Bitmap.Config.RGB_565) {
+                val converted = runCatching {
+                    scaledBitmap.copy(android.graphics.Bitmap.Config.RGB_565, false)
+                }.getOrNull()
+                if (converted != null) {
+                    if (converted !== scaledBitmap) scaledBitmap.recycle()
+                    converted
+                } else {
+                    scaledBitmap
+                }
+            } else {
+                scaledBitmap
+            }
+
+            VideoThumbnailCache.put(cacheKey, compactBitmap)
+            compactBitmap
+        } catch (t: Throwable) {
+            Log.w("VideoThumbnailLoader", "Could not extract video frame for ${cleanUrl.take(80)}: ${t.message}")
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+}
+
+/**
+ * Displays a real extracted video thumbnail frame for Profile Grids, inactive Reel Feed pages,
+ * Editor Filter thumbnails, and Player first-frame backdrops (replacing static text placeholders).
+ */
+@Composable
+fun VideoFrameThumbnailImage(
+    videoUrl: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    colorFilter: androidx.compose.ui.graphics.ColorFilter? = null,
+    maxSizePx: Int = 480,
+    showPlayIconOverlay: Boolean = false
+) {
+    val context = LocalContext.current
+    val cleanUrl = remember(videoUrl) { videoUrl.trim() }
+    val cacheKey = remember(cleanUrl, maxSizePx) { "$cleanUrl|$maxSizePx" }
+    var frameBitmap by remember(cacheKey) { mutableStateOf(VideoThumbnailCache.get(cacheKey)) }
+    var isLoading by remember(cacheKey) { mutableStateOf(frameBitmap == null && cleanUrl.isNotBlank()) }
+
+    androidx.compose.runtime.DisposableEffect(cacheKey) {
+        onDispose {
+            frameBitmap = null
+        }
+    }
+
+    LaunchedEffect(cacheKey) {
+        if (cleanUrl.isBlank()) {
+            frameBitmap = null
+            isLoading = false
+            return@LaunchedEffect
+        }
+        val cached = VideoThumbnailCache.get(cacheKey)
+        if (cached != null) {
+            frameBitmap = cached
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        val extracted = loadVideoThumbnailBitmap(context, cleanUrl, maxSizePx)
+        frameBitmap = extracted
+        isLoading = false
+    }
+
+    Box(
+        modifier = modifier.background(
+            Brush.verticalGradient(listOf(Color(0xFF24090E), Color(0xFF120507)))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        val currentBitmap = frameBitmap?.takeIf { !it.isRecycled }
+        if (currentBitmap != null) {
+            Image(
+                bitmap = currentBitmap.asImageBitmap(),
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                colorFilter = colorFilter,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (isLoading) {
+            CircularProgressIndicator(
+                color = BrightGold.copy(alpha = 0.85f),
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(22.dp)
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = contentDescription,
+                tint = BrightGold.copy(alpha = 0.72f),
+                modifier = Modifier.size(34.dp)
+            )
+        }
+
+        if (showPlayIconOverlay && currentBitmap != null) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.45f),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 fun toCoilImageModel(url: String): Any {
@@ -334,17 +586,63 @@ fun toCoilImageModel(url: String): Any {
     return trimmed
 }
 
+/**
+ * Builds a memory-safe, bounded Coil [coil.request.ImageRequest] that caps decoded bitmap
+ * dimensions (preventing full-resolution multi-megapixel bitmap allocations in anonymous RSS/swap),
+ * prefers RGB_565 when transparency is unnecessary, and assigns a stable memoryCacheKey for
+ * Base64 data:image URIs so scrolling never decodes duplicate bitmaps.
+ */
+fun buildBoundedImageRequest(
+    context: android.content.Context,
+    url: String,
+    maxWidthPx: Int = 1080,
+    maxHeightPx: Int = 1080,
+    preferRgb565: Boolean = true
+): coil.request.ImageRequest {
+    val trimmed = url.trim()
+    val dataModel = toCoilImageModel(trimmed)
+    val safeWidth = maxWidthPx.coerceIn(48, 1080)
+    val safeHeight = maxHeightPx.coerceIn(48, 1080)
+    val builder = coil.request.ImageRequest.Builder(context.applicationContext)
+        .data(dataModel)
+        .size(safeWidth, safeHeight)
+        .precision(coil.size.Precision.INEXACT)
+        .scale(coil.size.Scale.FIT)
+        .allowRgb565(preferRgb565)
+        .bitmapConfig(
+            if (preferRgb565) android.graphics.Bitmap.Config.RGB_565
+            else android.graphics.Bitmap.Config.ARGB_8888
+        )
+        .crossfade(false)
+
+    if (trimmed.startsWith("data:image/", ignoreCase = true)) {
+        val cacheKey = "data_img_${trimmed.hashCode()}_${trimmed.length}_${safeWidth}x${safeHeight}"
+        builder.memoryCacheKey(cacheKey)
+    }
+    return builder.build()
+}
+
 @Composable
 fun RobustRemoteMediaImage(
     url: String,
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    colorFilter: androidx.compose.ui.graphics.ColorFilter? = null
+    colorFilter: androidx.compose.ui.graphics.ColorFilter? = null,
+    maxImagePx: Int = 1080
 ) {
-    val model = androidx.compose.runtime.remember(url) { toCoilImageModel(url) }
+    val context = LocalContext.current
+    val request = androidx.compose.runtime.remember(url, maxImagePx) {
+        buildBoundedImageRequest(
+            context = context,
+            url = url,
+            maxWidthPx = maxImagePx,
+            maxHeightPx = maxImagePx,
+            preferRgb565 = true
+        )
+    }
     coil.compose.SubcomposeAsyncImage(
-        model = model,
+        model = request,
         contentDescription = contentDescription,
         contentScale = contentScale,
         colorFilter = colorFilter,
@@ -411,6 +709,7 @@ fun InAppVideoPlayerBox(
     muteButtonAtTopStart: Boolean = false,
     muteButtonStartOffsetDp: Int = 14,
     forceMuteOriginalAudio: Boolean = false,
+    resizeModeFit: Boolean = false,
     onPlayStateChanged: ((Boolean) -> Unit)? = null,
     onBufferingChanged: ((Boolean) -> Unit)? = null
 ) {
@@ -419,46 +718,76 @@ fun InAppVideoPlayerBox(
     val cleanUrl = remember(videoUrl) { videoUrl.trim() }
 
     var retryAttempt by remember(cleanUrl) { mutableStateOf(0) }
-    var isBuffering by remember(cleanUrl, retryAttempt) { mutableStateOf(true) }
+    var isBuffering by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var hasRenderedFirstFrame by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var isUserPaused by remember(cleanUrl) { mutableStateOf(!autoPlay) }
     var isMuted by remember(cleanUrl) { mutableStateOf(false) }
     var hasError by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
-    var isLifecycleResumed by remember { mutableStateOf(true) }
+    var isLifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+    }
+    var playerViewRef by remember(cleanUrl, retryAttempt) { mutableStateOf<PlayerView?>(null) }
 
-    // Whenever active page toggles in VerticalPager, auto-play when active & pause when swiped away
+    // Keep play/pause synced when pager page or modal visibility toggles autoPlay
     LaunchedEffect(autoPlay, cleanUrl) {
         isUserPaused = !autoPlay
     }
 
-    val shouldPlay = autoPlay && !isUserPaused && isLifecycleResumed && !hasError
+    // IMPORTANT: Allow tapping Play even when autoPlay = false (e.g. Post feed cards)!
+    val shouldPlay = !isUserPaused && isLifecycleResumed && !hasError
 
-    // Build ExoPlayer synchronously per URL/retry so PlayerView attaches TextureView immediately on first frame
+    val targetResizeMode = if (resizeModeFit) {
+        AspectRatioFrameLayout.RESIZE_MODE_FIT
+    } else {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    }
+    val targetScalingMode = if (resizeModeFit) {
+        androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+    } else {
+        androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+    }
+
+    // Build memory-bounded ExoPlayer with applicationContext to avoid Activity leaks & excessive buffer RSS
     val exoPlayer = remember(cleanUrl, retryAttempt) {
+        val appContext = context.applicationContext
         val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
             .setUserAgent("OadRajputSamaj-Android/1.0")
-        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory)
+        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(appContext, httpFactory)
         val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 4_000,
+                /* maxBufferMs = */ 12_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+            )
+            .setTargetBufferBytes(4 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
         val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        ExoPlayer.Builder(context)
+        ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                videoScalingMode = androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                videoScalingMode = targetScalingMode
                 volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
                 if (cleanUrl.isNotBlank()) {
-                    setMediaItem(MediaItem.fromUri(Uri.parse(cleanUrl)))
-                    prepare()
+                    val parsedUri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
+                    if (parsedUri != null) {
+                        setMediaItem(MediaItem.fromUri(parsedUri))
+                        prepare()
+                    }
                 }
             }
     }
@@ -466,8 +795,7 @@ fun InAppVideoPlayerBox(
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                val bufferingNow = playbackState == Player.STATE_BUFFERING ||
-                    (playbackState == Player.STATE_IDLE && !hasError)
+                val bufferingNow = playbackState == Player.STATE_BUFFERING
                 isBuffering = bufferingNow
                 onBufferingChanged?.invoke(bufferingNow)
                 if (playbackState == Player.STATE_READY) {
@@ -492,6 +820,7 @@ fun InAppVideoPlayerBox(
                 Log.e("InAppVideoPlayerBox", "ExoPlayer playback error (${error.errorCodeName}): ${error.message}", error)
                 hasError = true
                 isBuffering = false
+                hasRenderedFirstFrame = false
                 onBufferingChanged?.invoke(false)
                 onPlayStateChanged?.invoke(false)
             }
@@ -501,6 +830,8 @@ fun InAppVideoPlayerBox(
         onDispose {
             exoPlayer.removeListener(listener)
             runCatching {
+                playerViewRef?.player = null
+                playerViewRef = null
                 exoPlayer.stop()
                 exoPlayer.clearVideoSurface()
                 exoPlayer.release()
@@ -511,11 +842,37 @@ fun InAppVideoPlayerBox(
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_START,
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleResumed = true
+                    runCatching {
+                        playerViewRef?.let { pv ->
+                            if (pv.player !== exoPlayer) {
+                                pv.player = exoPlayer
+                            }
+                            pv.onResume()
+                        }
+                        if (exoPlayer.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank() && !hasError) {
+                            exoPlayer.prepare()
+                        }
+                    }
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    isLifecycleResumed = false
+                    runCatching {
+                        exoPlayer.pause()
+                        playerViewRef?.onPause()
+                    }
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                     isLifecycleResumed = false
-                    runCatching { exoPlayer.pause() }
+                    hasRenderedFirstFrame = false
+                    runCatching {
+                        exoPlayer.pause()
+                        exoPlayer.stop()
+                        exoPlayer.clearVideoSurface()
+                        playerViewRef?.onPause()
+                    }
                 }
                 else -> Unit
             }
@@ -542,6 +899,10 @@ fun InAppVideoPlayerBox(
         exoPlayer.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
+    LaunchedEffect(exoPlayer, targetScalingMode) {
+        exoPlayer.videoScalingMode = targetScalingMode
+    }
+
     LaunchedEffect(exoPlayer, isMuted, forceMuteOriginalAudio) {
         exoPlayer.volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
     }
@@ -550,6 +911,19 @@ fun InAppVideoPlayerBox(
         modifier = modifier.background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
+        // Real decoded video thumbnail backdrop so the preview box is NEVER blank/black
+        // while buffering, paused at 0s, or rebinding TextureView after lifecycle changes.
+        if (cleanUrl.isNotBlank() && (!hasRenderedFirstFrame || hasError)) {
+            VideoFrameThumbnailImage(
+                videoUrl = cleanUrl,
+                contentDescription = null,
+                contentScale = if (resizeModeFit) ContentScale.Fit else ContentScale.Crop,
+                maxSizePx = 720,
+                showPlayIconOverlay = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         if (!hasError && cleanUrl.isNotBlank()) {
             AndroidView(
                 factory = { ctx ->
@@ -561,21 +935,28 @@ fun InAppVideoPlayerBox(
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        resizeMode = targetResizeMode
                         keepScreenOn = shouldPlay
                         player = exoPlayer
+                        playerViewRef = this
                     }
                 },
                 update = { pv ->
+                    playerViewRef = pv
                     if (pv.player !== exoPlayer) {
                         pv.player = exoPlayer
                     }
-                    if (pv.resizeMode != AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
-                        pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    if (pv.resizeMode != targetResizeMode) {
+                        pv.resizeMode = targetResizeMode
                     }
                     pv.keepScreenOn = shouldPlay
                 },
                 onRelease = { pv ->
+                    if (playerViewRef === pv) {
+                        playerViewRef = null
+                    }
                     pv.player = null
                     pv.keepScreenOn = false
                 },
@@ -584,12 +965,12 @@ fun InAppVideoPlayerBox(
         }
 
         val showLoadingSpinner = !hasError && cleanUrl.isNotBlank() &&
-            (isBuffering || (shouldPlay && !hasRenderedFirstFrame))
+            shouldPlay && (isBuffering || !hasRenderedFirstFrame)
         if (showLoadingSpinner) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (hasRenderedFirstFrame) 0.20f else 0.45f)),
+                    .background(Color.Black.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(
@@ -604,7 +985,7 @@ fun InAppVideoPlayerBox(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF140608))
+                    .background(Color(0xB3140608))
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -669,6 +1050,9 @@ fun InAppVideoPlayerBox(
                             exoPlayer.pause()
                             onPlayStateChanged?.invoke(false)
                         } else {
+                            if (exoPlayer.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
+                                exoPlayer.prepare()
+                            }
                             exoPlayer.playWhenReady = true
                             exoPlayer.play()
                             onPlayStateChanged?.invoke(true)
@@ -755,8 +1139,18 @@ fun RoyalMemberAvatar(
             contentAlignment = Alignment.Center
         ) {
             if (validPhotoUrl != null) {
+                val context = LocalContext.current
+                val avatarRequest = remember(validPhotoUrl) {
+                    buildBoundedImageRequest(
+                        context = context,
+                        url = validPhotoUrl,
+                        maxWidthPx = 256,
+                        maxHeightPx = 256,
+                        preferRgb565 = true
+                    )
+                }
                 AsyncImage(
-                    model = toCoilImageModel(validPhotoUrl),
+                    model = avatarRequest,
                     contentDescription = "सदस्य प्रोफ़ाइल फोटो",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

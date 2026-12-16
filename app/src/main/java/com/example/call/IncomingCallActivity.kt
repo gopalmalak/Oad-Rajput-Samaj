@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -78,14 +79,11 @@ class IncomingCallActivity : ComponentActivity() {
     private var callStatusListener: ListenerRegistration? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isNavigationBarContrastEnforced = false
-        }
+        super.onCreate(savedInstanceState)
         configureLockScreenWindowFlags()
 
         val callId = intent.getStringExtra(SamajCallForegroundService.EXTRA_CALL_ID).orEmpty()
@@ -245,6 +243,7 @@ private fun LockScreenIncomingCallUi(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
+            .displayCutoutPadding()
             .padding(horizontal = 24.dp, vertical = 28.dp)
             .testTag("lock_screen_incoming_call_ui")
     ) {

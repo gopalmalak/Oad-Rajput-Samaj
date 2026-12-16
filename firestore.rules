@@ -65,6 +65,77 @@ service cloud.firestore {
       return ('gender' in data) && data.gender is string && (data.gender == 'MALE' || data.gender == 'FEMALE');
     }
 
+    function isValidBlueTickOptionalFields(data) {
+      return (!('hasBlueTick' in data) || data.hasBlueTick is bool)
+        && isOptionalString(data, 'blueTickPlanId', 64)
+        && isOptionalString(data, 'blueTickPlanName', 120)
+        && (!('blueTickDurationDays' in data) || (data.blueTickDurationDays is int && data.blueTickDurationDays >= 0 && data.blueTickDurationDays <= 3660))
+        && (!('blueTickStartAtMillis' in data) || (data.blueTickStartAtMillis is int && data.blueTickStartAtMillis >= 0))
+        && (!('blueTickExpiryAtMillis' in data) || (data.blueTickExpiryAtMillis is int && data.blueTickExpiryAtMillis >= 0))
+        && isOptionalString(data, 'blueTickGrantedBy', 64)
+        && isOptionalString(data, 'blueTickVerificationId', 128);
+    }
+
+    function isBlueTickFieldsUnchanged() {
+      return incoming().get('hasBlueTick', false) == existing().get('hasBlueTick', false)
+        && incoming().get('blueTickPlanId', '') == existing().get('blueTickPlanId', '')
+        && incoming().get('blueTickPlanName', '') == existing().get('blueTickPlanName', '')
+        && incoming().get('blueTickDurationDays', 0) == existing().get('blueTickDurationDays', 0)
+        && incoming().get('blueTickStartAtMillis', 0) == existing().get('blueTickStartAtMillis', 0)
+        && incoming().get('blueTickExpiryAtMillis', 0) == existing().get('blueTickExpiryAtMillis', 0)
+        && incoming().get('blueTickGrantedBy', '') == existing().get('blueTickGrantedBy', '')
+        && incoming().get('blueTickVerificationId', '') == existing().get('blueTickVerificationId', '');
+    }
+
+    function isBlueTickExpiredCleanup() {
+      return incoming().get('hasBlueTick', false) == false
+        && existing().get('hasBlueTick', false) == true
+        && existing().get('blueTickExpiryAtMillis', 0) > 0
+        && existing().get('blueTickExpiryAtMillis', 0) <= request.time.toMillis();
+    }
+
+    function isVerifiedPlayBillingBlueTickActivation(uid) {
+      return incoming().get('hasBlueTick', false) == true
+        && ('blueTickVerificationId' in incoming())
+        && isValidId(incoming().blueTickVerificationId)
+        && exists(/databases/$(database)/documents/blue_tick_verifications/$(incoming().blueTickVerificationId))
+        && get(/databases/$(database)/documents/blue_tick_verifications/$(incoming().blueTickVerificationId)).data.userId == uid
+        && get(/databases/$(database)/documents/blue_tick_verifications/$(incoming().blueTickVerificationId)).data.status == 'VERIFIED'
+        && get(/databases/$(database)/documents/blue_tick_verifications/$(incoming().blueTickVerificationId)).data.planId == incoming().get('blueTickPlanId', '')
+        && get(/databases/$(database)/documents/blue_tick_verifications/$(incoming().blueTickVerificationId)).data.durationDays == incoming().get('blueTickDurationDays', 0)
+        && get(/databases/$(database)/documents/blue_tick_verifications/$(incoming().blueTickVerificationId)).data.expiryAtMillis == incoming().get('blueTickExpiryAtMillis', 0);
+    }
+
+    function isValidBlueTickPlan(data) {
+      return data.keys().hasAll(['id', 'name', 'durationDays', 'priceInr', 'googlePlayProductId', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.name, 120)
+        && data.durationDays is int && data.durationDays > 0 && data.durationDays <= 3660
+        && data.priceInr is int && data.priceInr >= 0 && data.priceInr <= 1000000
+        && isNonEmptyString(data.googlePlayProductId, 128)
+        && data.isActive is bool
+        && isOptionalString(data, 'descriptionHindi', 300)
+        && isOptionalString(data, 'badgeTag', 64)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBlueTickVerification(data) {
+      return data.keys().hasAll(['userId', 'planId', 'planName', 'durationDays', 'productId', 'orderId', 'purchaseToken', 'verifiedSource', 'status', 'startAtMillis', 'expiryAtMillis', 'createdAt'])
+        && isValidId(data.userId)
+        && isNonEmptyString(data.planId, 64)
+        && isNonEmptyString(data.planName, 120)
+        && data.durationDays is int && data.durationDays > 0 && data.durationDays <= 3660
+        && isNonEmptyString(data.productId, 128)
+        && isNonEmptyString(data.orderId, 160)
+        && isNonEmptyString(data.purchaseToken, 512)
+        && data.verifiedSource in ['PLAY_BILLING', 'SUPER_ADMIN']
+        && data.status == 'VERIFIED'
+        && data.startAtMillis is int && data.startAtMillis > 0
+        && data.expiryAtMillis is int && data.expiryAtMillis > data.startAtMillis
+        && isValidTimestamp(data.createdAt);
+    }
+
     // =========================================================================
     // ENTITY VALIDATION HELPERS
     // =========================================================================
@@ -93,6 +164,7 @@ service cloud.firestore {
         && isOptionalString(data, 'bloodGroup', 16)
         && isOptionalString(data, 'fcmToken', 512)
         && isOptionalString(data, 'liveLocationLabel', 180)
+        && isValidBlueTickOptionalFields(data)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt)
         && !('adminRole' in data)
@@ -117,6 +189,7 @@ service cloud.firestore {
         && (!('genderLocked' in data) || data.genderLocked is bool)
         && isOptionalString(data, 'liveLocationLabel', 180)
         && isOptionalString(data, 'photoUrl', 500000)
+        && isValidBlueTickOptionalFields(data)
         && !('email' in data)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -283,7 +356,8 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(userId)
         && isOwner(userId)
-        && isValidUserProfile(incoming(), userId);
+        && isValidUserProfile(incoming(), userId)
+        && (incoming().get('hasBlueTick', false) == false || isSuperAdmin());
       allow update: if isValidId(userId) && (
         (
           isOwner(userId)
@@ -291,11 +365,26 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
+          && (
+            isBlueTickFieldsUnchanged()
+            || isBlueTickExpiredCleanup()
+            || isVerifiedPlayBillingBlueTickActivation(userId)
+            || isSuperAdmin()
+          )
         ) || (
           isSuperAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['gender', 'genderLocked', 'updatedAt'])
           && incoming().gender in ['MALE', 'FEMALE']
           && (!('genderLocked' in incoming()) || incoming().genderLocked is bool)
+          && isValidTimestamp(incoming().updatedAt)
+        ) || (
+          isSuperAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'hasBlueTick', 'blueTickPlanId', 'blueTickPlanName', 'blueTickDurationDays',
+            'blueTickStartAtMillis', 'blueTickExpiryAtMillis', 'blueTickGrantedBy',
+            'blueTickVerificationId', 'updatedAt'
+          ])
+          && isValidBlueTickOptionalFields(incoming())
           && isValidTimestamp(incoming().updatedAt)
         )
       );
@@ -312,7 +401,8 @@ service cloud.firestore {
         && isSignedIn()
         && incoming().ownerUid == request.auth.uid
         && memberId == request.auth.uid
-        && isValidMemberEntry(incoming());
+        && isValidMemberEntry(incoming())
+        && (incoming().get('hasBlueTick', false) == false || isSuperAdmin());
       allow update: if isValidId(memberId)
         && isSignedIn()
         && incoming().ownerUid == existing().ownerUid
@@ -322,6 +412,12 @@ service cloud.firestore {
           (
             isOwner(existing().ownerUid)
             && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
+            && (
+              isBlueTickFieldsUnchanged()
+              || isBlueTickExpiredCleanup()
+              || isVerifiedPlayBillingBlueTickActivation(existing().ownerUid)
+              || isSuperAdmin()
+            )
           ) || isAdmin()
         );
       allow delete: if isValidId(memberId) && (isOwner(existing().ownerUid) || isAdmin());
@@ -717,6 +813,40 @@ service cloud.firestore {
         && isOptionalString(incoming(), 'reviewNote', 300)
         && isValidTimestamp(incoming().updatedAt);
       allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 7C. BLUE TICK SUBSCRIPTION PLANS (/blue_tick_plans/{planId})
+    // Readable by all signed-in members; manageable strictly by Super Admin
+    // =========================================================================
+    match /blue_tick_plans/{planId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(planId)
+        && isSuperAdmin()
+        && incoming().id == planId
+        && isValidBlueTickPlan(incoming());
+      allow update: if isValidId(planId)
+        && isSuperAdmin()
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && isValidBlueTickPlan(incoming());
+      allow delete: if isValidId(planId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 7D. BLUE TICK VERIFICATION LEDGER (/blue_tick_verifications/{verificationId})
+    // Immutable Play Billing purchase / Super Admin verification records
+    // =========================================================================
+    match /blue_tick_verifications/{verificationId} {
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow create: if isValidId(verificationId)
+        && isSignedIn()
+        && (
+          (incoming().userId == request.auth.uid && incoming().verifiedSource == 'PLAY_BILLING')
+          || isSuperAdmin()
+        )
+        && isValidBlueTickVerification(incoming());
+      allow update, delete: if isSuperAdmin();
     }
 
     // =========================================================================

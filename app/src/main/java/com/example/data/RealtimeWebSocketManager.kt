@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,18 +85,21 @@ class RealtimeWebSocketManager(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val okHttpClient: OkHttpClient? by lazy {
-        runCatching {
-            OkHttpClient.Builder()
-                .pingInterval(25, TimeUnit.SECONDS)
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSockets
-                .retryOnConnectionFailure(true)
-                .build()
-        }.onFailure { t ->
-            Log.w(TAG, "OkHttpClient lazy init warning: ${t.message}")
-        }.getOrNull()
-    }
+    @Volatile
+    private var okHttpClientInstance: OkHttpClient? = null
+    private val okHttpClient: OkHttpClient?
+        get() = okHttpClientInstance ?: synchronized(this) {
+            okHttpClientInstance ?: runCatching {
+                OkHttpClient.Builder()
+                    .pingInterval(25, TimeUnit.SECONDS)
+                    .connectTimeout(12, TimeUnit.SECONDS)
+                    .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSockets
+                    .retryOnConnectionFailure(true)
+                    .build()
+            }.onFailure { t ->
+                Log.w(TAG, "OkHttpClient lazy init warning: ${t.message}")
+            }.getOrNull().also { okHttpClientInstance = it }
+        }
 
     private val _snapshot = MutableStateFlow(WebSocketUiSnapshot())
     val snapshot: StateFlow<WebSocketUiSnapshot> = _snapshot.asStateFlow()
@@ -145,7 +149,9 @@ class RealtimeWebSocketManager(
         shouldStayConnected = false
         activeUid = ""
         reconnectJob?.cancel()
+        reconnectJob = null
         heartbeatJob?.cancel()
+        heartbeatJob = null
         closeSocketOnly()
         _snapshot.value = WebSocketUiSnapshot(
             status = WebSocketConnectionStatus.DISCONNECTED,
@@ -154,6 +160,22 @@ class RealtimeWebSocketManager(
             lastSyncTimeLabel = formatNow(),
             lastEventSummary = "डिस्कनेक्टेड"
         )
+    }
+
+    /**
+     * Releases coroutine scope and underlying OkHttp thread pool / socket connections
+     * when the owning ViewModel is cleared.
+     */
+    fun release() {
+        disconnect()
+        scope.cancel()
+        val client = okHttpClientInstance
+        okHttpClientInstance = null
+        if (client != null) {
+            runCatching { client.dispatcher.cancelAll() }
+            runCatching { client.connectionPool.evictAll() }
+            runCatching { client.dispatcher.executorService.shutdown() }
+        }
     }
 
     fun publishEvent(event: RealtimeSyncEvent) {

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -92,6 +93,7 @@ import com.example.model.SocialPost
 import com.example.model.SocialReel
 import com.example.ui.components.InAppVideoPlayerBox
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.RobustRemoteMediaImage
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.SuperAdminIdentity
@@ -135,6 +137,7 @@ fun InstagramProfileContentGrid(
     activeUserUid: String = currentUser.uid,
     isAdmin: Boolean = false,
     verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    blueTickMemberIds: Set<String> = emptySet(),
     onEditPost: (postId: String, title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
     onDeletePost: (String) -> Unit = {},
     onEditReel: (reelId: String, title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit = { _, _, _, _, _ -> },
@@ -373,6 +376,8 @@ fun InstagramProfileContentGrid(
             post = post,
             canEditDelete = canManagePost,
             verifiedSuperAdminUid = verifiedSuperAdminUid,
+            isBlueTickAuthor = post.authorId in blueTickMemberIds,
+            blueTickMemberIds = blueTickMemberIds,
             onToggleLike = { onTogglePostLike(post.id) },
             onAddComment = { commentText -> onAddPostComment(post.id, commentText) },
             onEditPost = { title, subtitle, caption, newMediaUri ->
@@ -396,6 +401,7 @@ fun InstagramProfileContentGrid(
             reel = reel,
             canEditDelete = canManageReel,
             verifiedSuperAdminUid = verifiedSuperAdminUid,
+            isBlueTickAuthor = reel.authorId in blueTickMemberIds,
             onToggleLike = { onToggleReelLike(reel.id) },
             onAddComment = { text -> onAddReelComment(reel.id, text) },
             onEditReel = { title, caption, audioTrack, newMediaUri ->
@@ -432,8 +438,11 @@ private fun _SquarePostGridItem(
         border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            val gridContext = LocalContext.current
             val hasRealMedia = isRenderableMediaUrl(post.mediaUrl)
-            val isVideo = isVideoMediaUrl(post.mediaUrl, post.mediaType)
+            val isVideo = remember(post.mediaUrl, post.mediaType, gridContext) {
+                isVideoMediaUrl(post.mediaUrl, post.mediaType, gridContext)
+            }
             if (hasRealMedia && !isVideo) {
                 RobustRemoteMediaImage(
                     url = post.mediaUrl,
@@ -442,34 +451,14 @@ private fun _SquarePostGridItem(
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (hasRealMedia && isVideo) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(DeepMaroon, Color(0xFF1A0609)))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircleFilled,
-                            contentDescription = "वीडियो पोस्ट",
-                            tint = BrightGold,
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = post.bannerTitleHindi.ifBlank { "वीडियो" }.take(22),
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                com.example.ui.components.VideoFrameThumbnailImage(
+                    videoUrl = post.mediaUrl,
+                    contentDescription = post.bannerTitleHindi.ifBlank { "वीडियो पोस्ट" },
+                    contentScale = ContentScale.Crop,
+                    maxSizePx = 420,
+                    showPlayIconOverlay = true,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else if (post.useMaaJasmaPhoto) {
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
@@ -605,8 +594,11 @@ private fun _VerticalReelGridItem(
         border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            val gridContext = LocalContext.current
             val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-            val isVideoReel = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
+            val isVideoReel = remember(reel.mediaUrl, reel.mediaType, gridContext) {
+                isVideoMediaUrl(reel.mediaUrl, reel.mediaType, gridContext)
+            }
             if (hasRealReelMedia && !isVideoReel) {
                 RobustRemoteMediaImage(
                     url = reel.mediaUrl,
@@ -615,34 +607,14 @@ private fun _VerticalReelGridItem(
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (hasRealReelMedia && isVideoReel) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(DeepMaroon, Color(0xFF180508)))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircleFilled,
-                            contentDescription = "वीडियो रील",
-                            tint = BrightGold,
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = reel.reelTitleHindi.take(26),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                com.example.ui.components.VideoFrameThumbnailImage(
+                    videoUrl = reel.mediaUrl,
+                    contentDescription = reel.reelTitleHindi.ifBlank { "वीडियो रील" },
+                    contentScale = ContentScale.Crop,
+                    maxSizePx = 420,
+                    showPlayIconOverlay = false,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else if (reel.useMaaJasmaPhoto) {
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
@@ -815,6 +787,8 @@ private fun _SinglePostDetailDialog(
     post: SocialPost,
     canEditDelete: Boolean,
     verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    isBlueTickAuthor: Boolean = false,
+    blueTickMemberIds: Set<String> = emptySet(),
     onToggleLike: () -> Unit,
     onAddComment: (String) -> Unit,
     onEditPost: (title: String, subtitle: String, caption: String, newMediaUri: String?) -> Unit,
@@ -876,12 +850,13 @@ private fun _SinglePostDetailDialog(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (SuperAdminIdentity.isSuperAdminUid(post.authorId, verifiedSuperAdminUid)) {
-                                    SuperAdminVerifiedBadge(
-                                        iconSize = 13.dp,
-                                        testTag = "profile_post_detail_super_admin_badge_${post.id}"
-                                    )
-                                }
+                                MemberVerificationBadge(
+                                    isSuperAdmin = SuperAdminIdentity.isSuperAdminUid(post.authorId, verifiedSuperAdminUid),
+                                    hasBlueTick = isBlueTickAuthor,
+                                    iconSize = 13.dp,
+                                    superAdminTestTag = "profile_post_detail_super_admin_badge_${post.id}",
+                                    blueTickTestTag = "profile_post_detail_blue_tick_badge_${post.id}"
+                                )
                             }
                             Text(
                                 text = "${post.authorLocation} • ${post.timeAgo}",
@@ -958,8 +933,11 @@ private fun _SinglePostDetailDialog(
                 }
 
                 // Edge-to-Edge Full-Width Post Media (Real Video / Image / Maa Jasma + Saved Filter & Creative Overlays)
+                val detailContext = LocalContext.current
                 val hasRealPostMedia = isRenderableMediaUrl(post.mediaUrl)
-                val isPostVideo = isVideoMediaUrl(post.mediaUrl, post.mediaType)
+                val isPostVideo = remember(post.mediaUrl, post.mediaType, detailContext) {
+                    isVideoMediaUrl(post.mediaUrl, post.mediaType, detailContext)
+                }
                 val postFilter = remember(post.mediaFilterId) {
                     com.example.ui.components.MediaVisualFilter.fromId(post.mediaFilterId)
                 }
@@ -971,13 +949,16 @@ private fun _SinglePostDetailDialog(
                             .aspectRatio(1f)
                     ) {
                         if (hasRealPostMedia && isPostVideo) {
-                            InAppVideoPlayerBox(
-                                videoUrl = post.mediaUrl,
-                                autoPlay = true,
-                                loop = true,
-                                showControls = true,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            androidx.compose.runtime.key(post.id, post.mediaUrl) {
+                                InAppVideoPlayerBox(
+                                    videoUrl = post.mediaUrl,
+                                    autoPlay = true,
+                                    loop = true,
+                                    showControls = true,
+                                    resizeModeFit = true,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         } else if (hasRealPostMedia) {
                             RobustRemoteMediaImage(
                                 url = post.mediaUrl,
@@ -1153,12 +1134,13 @@ private fun _SinglePostDetailDialog(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        if (SuperAdminIdentity.isSuperAdminUid(comment.authorId, verifiedSuperAdminUid)) {
-                                            SuperAdminVerifiedBadge(
-                                                iconSize = 11.dp,
-                                                testTag = "profile_comment_super_admin_badge_${comment.id}"
-                                            )
-                                        }
+                                        MemberVerificationBadge(
+                                            isSuperAdmin = SuperAdminIdentity.isSuperAdminUid(comment.authorId, verifiedSuperAdminUid),
+                                            hasBlueTick = comment.authorId in blueTickMemberIds,
+                                            iconSize = 11.dp,
+                                            superAdminTestTag = "profile_comment_super_admin_badge_${comment.id}",
+                                            blueTickTestTag = "profile_comment_blue_tick_badge_${comment.id}"
+                                        )
                                     }
                                     Text(
                                         text = comment.timeAgo,
@@ -1254,8 +1236,17 @@ private fun _SinglePostDetailDialog(
                         color = RoyalMaroon
                     )
                     if (isRenderableMediaUrl(previewMediaUrl)) {
+                        val previewCtx = LocalContext.current
+                        val postPreviewReq = remember(previewMediaUrl) {
+                            com.example.ui.components.buildBoundedImageRequest(
+                                context = previewCtx,
+                                url = previewMediaUrl,
+                                maxWidthPx = 720,
+                                maxHeightPx = 720
+                            )
+                        }
                         AsyncImage(
-                            model = toCoilImageModel(previewMediaUrl),
+                            model = postPreviewReq,
                             contentDescription = "पोस्ट प्रीव्यू इमेज",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1385,6 +1376,7 @@ private fun _SingleReelDetailDialog(
     reel: SocialReel,
     canEditDelete: Boolean,
     verifiedSuperAdminUid: String = SuperAdminIdentity.OFFICIAL_SUPER_ADMIN_UID,
+    isBlueTickAuthor: Boolean = false,
     onToggleLike: () -> Unit,
     onAddComment: (String) -> Unit,
     onEditReel: (title: String, caption: String, audioTrack: String, newMediaUri: String?) -> Unit,
@@ -1410,8 +1402,11 @@ private fun _SingleReelDetailDialog(
                 .background(Color.Black)
         ) {
             // Background Media / Video / Murti / Theme + Saved Filter, Overlays & Streaming Music
+            val detailContext = LocalContext.current
             val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-            val isReelVideo = isVideoMediaUrl(reel.mediaUrl, reel.mediaType)
+            val isReelVideo = remember(reel.mediaUrl, reel.mediaType, detailContext) {
+                isVideoMediaUrl(reel.mediaUrl, reel.mediaType, detailContext)
+            }
             val hasReelMusic = reel.audioPreviewUrl.isNotBlank()
             var isProfileReelMusicMuted by remember(reel.id) { mutableStateOf(false) }
             var isProfileReelVideoPlaying by remember(reel.id) { mutableStateOf(true) }
@@ -1427,16 +1422,18 @@ private fun _SingleReelDetailDialog(
                 )
             }
             if (hasRealReelMedia && isReelVideo) {
-                InAppVideoPlayerBox(
-                    videoUrl = reel.mediaUrl,
-                    autoPlay = true,
-                    loop = true,
-                    showControls = true,
-                    muteButtonAtTopStart = true,
-                    forceMuteOriginalAudio = hasReelMusic,
-                    onPlayStateChanged = { isProfileReelVideoPlaying = it },
-                    modifier = Modifier.fillMaxSize()
-                )
+                androidx.compose.runtime.key(reel.id, reel.mediaUrl) {
+                    InAppVideoPlayerBox(
+                        videoUrl = reel.mediaUrl,
+                        autoPlay = true,
+                        loop = true,
+                        showControls = true,
+                        muteButtonAtTopStart = true,
+                        forceMuteOriginalAudio = hasReelMusic,
+                        onPlayStateChanged = { isProfileReelVideoPlaying = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             } else if (hasRealReelMedia) {
                 RobustRemoteMediaImage(
                     url = reel.mediaUrl,
@@ -1614,13 +1611,14 @@ private fun _SingleReelDetailDialog(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (SuperAdminIdentity.isSuperAdminUid(reel.authorId, verifiedSuperAdminUid)) {
-                                SuperAdminVerifiedBadge(
-                                    iconSize = 13.dp,
-                                    onDarkBackground = true,
-                                    testTag = "profile_reel_detail_super_admin_badge_${reel.id}"
-                                )
-                            }
+                            MemberVerificationBadge(
+                                isSuperAdmin = SuperAdminIdentity.isSuperAdminUid(reel.authorId, verifiedSuperAdminUid),
+                                hasBlueTick = isBlueTickAuthor,
+                                iconSize = 13.dp,
+                                onDarkBackground = true,
+                                superAdminTestTag = "profile_reel_detail_super_admin_badge_${reel.id}",
+                                blueTickTestTag = "profile_reel_detail_blue_tick_badge_${reel.id}"
+                            )
                         }
                     }
 
@@ -1706,8 +1704,17 @@ private fun _SingleReelDetailDialog(
                         color = RoyalMaroon
                     )
                     if (isRenderableMediaUrl(previewMediaUrl)) {
+                        val reelPreviewCtx = LocalContext.current
+                        val reelPreviewReq = remember(previewMediaUrl) {
+                            com.example.ui.components.buildBoundedImageRequest(
+                                context = reelPreviewCtx,
+                                url = previewMediaUrl,
+                                maxWidthPx = 720,
+                                maxHeightPx = 720
+                            )
+                        }
                         AsyncImage(
-                            model = toCoilImageModel(previewMediaUrl),
+                            model = reelPreviewReq,
                             contentDescription = "रील प्रीव्यू",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

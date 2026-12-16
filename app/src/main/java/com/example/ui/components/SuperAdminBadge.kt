@@ -137,3 +137,70 @@ fun SuperAdminVerifiedBadge(
         }
     }
 }
+
+/**
+ * Compact Blue Tick Verification Badge displayed beside active Blue Tick subscribers
+ * across Profile, Posts, Reels, Stories, Comments, Directory, and Chat.
+ */
+@Composable
+fun BlueTickVerifiedBadge(
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 15.dp,
+    onDarkBackground: Boolean = false,
+    testTag: String = "blue_tick_verified_badge"
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (onDarkBackground) DarkBadgePillBg else LightBadgePillBg,
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = if (onDarkBackground) DarkBadgePillBorder else LightBadgePillBorder
+        ),
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Verified Blue Tick Member"
+            }
+            .testTag(testTag)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Verified,
+            contentDescription = null,
+            tint = VerifiedTickBlue,
+            modifier = Modifier
+                .padding(horizontal = 3.dp, vertical = 1.5.dp)
+                .size(iconSize)
+        )
+    }
+}
+
+/**
+ * Unified identity badge helper:
+ * - Super Admin retains the official Blue Tick + Blue Heart badge.
+ * - Active Blue Tick subscribers receive the Verified Blue Tick badge.
+ */
+@Composable
+fun MemberVerificationBadge(
+    isSuperAdmin: Boolean,
+    hasBlueTick: Boolean,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 15.dp,
+    onDarkBackground: Boolean = false,
+    superAdminTestTag: String = "super_admin_verified_badge",
+    blueTickTestTag: String = "blue_tick_verified_badge"
+) {
+    when {
+        isSuperAdmin -> SuperAdminVerifiedBadge(
+            modifier = modifier,
+            iconSize = iconSize,
+            onDarkBackground = onDarkBackground,
+            testTag = superAdminTestTag
+        )
+        hasBlueTick -> BlueTickVerifiedBadge(
+            modifier = modifier,
+            iconSize = iconSize,
+            onDarkBackground = onDarkBackground,
+            testTag = blueTickTestTag
+        )
+    }
+}
+

@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -26,15 +27,22 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -176,7 +184,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(
@@ -184,9 +191,7 @@ class MainActivity : ComponentActivity() {
                 android.graphics.Color.TRANSPARENT
             )
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isNavigationBarContrastEnforced = false
-        }
+        super.onCreate(savedInstanceState)
 
         // Initialize default FirebaseApp FIRST inside try-catch (with FirebaseOptions fallback)
         try {
@@ -278,10 +283,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Release unused bitmap and media caches when MainActivity is stopped / in background
+        SamajApplication.releaseMemoryCaches(this, clearAds = true)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            SamajApplication.releaseMemoryCaches(
+                this,
+                clearAds = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            )
+        }
+    }
+
     override fun onDestroy() {
         runCatching {
             playInAppUpdateController?.release()
         }
+        SamajApplication.releaseMemoryCaches(this, clearAds = true)
         super.onDestroy()
     }
 }
@@ -583,6 +610,9 @@ fun OadRajputSamajAppRoot(
                 samajViewModel.setShowSettingsScreen(false)
                 samajViewModel.signOutUser()
             },
+            onOpenBlueTickSubscription = {
+                samajViewModel.setShowBlueTickSubscriptionDialog(true)
+            },
             onCheckForPlayUpdate = onCheckForPlayUpdate
         )
         if (showSettingsPrivacyPolicyDialog) {
@@ -592,19 +622,36 @@ fun OadRajputSamajAppRoot(
         }
     } else {
         val isImmersiveReelsView = (uiState.currentTab == MainTab.REELS && !showDedicatedStoriesInReelsTab) ||
-            (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 1 && uiState.activeServiceModule == null)
+            (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 1 && uiState.activeServiceModule == null) ||
+            uiState.focusedReelId != null
         val isDedicatedStoriesView = showDedicatedStoriesInReelsTab ||
-            (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 3 && uiState.activeServiceModule == null)
+            (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 3 && uiState.activeServiceModule == null) ||
+            activeReelsTabStoryViewerIndex != null ||
+            showReelsTabUploadStoryModal
         val isEmergencyOrSensitiveScreen =
             uiState.activeServiceModule == SamajServiceModule.BLOOD_SOS ||
+                uiState.activeServiceModule == SamajServiceModule.EMERGENCY_RADAR ||
                 uiState.activeEmergencyTrackingSession != null ||
+                uiState.incomingEmergencyAlert != null ||
+                uiState.isShowingLiveTrackingFullScreen ||
                 uiState.activeCallSession != null ||
+                uiState.incomingCallSession != null ||
                 uiState.currentTab == MainTab.SECURE_CHAT ||
                 isLiveStreamRoomOpen ||
-                showCreateContentSheet
+                showCreateContentSheet ||
+                uiState.showBlueTickSubscriptionDialog ||
+                uiState.showReferralSheet ||
+                uiState.showPostLoginBioDataModal ||
+                uiState.selectedMemberBioModal != null
         val shouldShowBottomBannerAd = !isImmersiveReelsView && !isDedicatedStoriesView && !isEmergencyOrSensitiveScreen
+        val activeBottomBannerAdUnitId = when (uiState.currentTab) {
+            MainTab.DIRECTORY,
+            MainTab.PROFILE_BIODATA -> AdMobConfig.resolveSecondaryBannerAdUnitId(context)
+            else -> AdMobConfig.resolveBannerAdUnitId(context)
+        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (!isImmersiveReelsView) {
                     _RoyalTopAppBar(
@@ -622,12 +669,19 @@ fun OadRajputSamajAppRoot(
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (shouldShowBottomBannerAd) {
-                        BannerAdView(modifier = Modifier.fillMaxWidth())
+                        BannerAdView(
+                            modifier = Modifier.fillMaxWidth(),
+                            adUnitId = activeBottomBannerAdUnitId
+                        )
                     }
                     _RoyalBottomNavigationBar(
                         currentTab = uiState.currentTab,
                         localizedStrings = uiState.localizedStrings,
                         onSelectTab = { tab ->
+                            if (tab != uiState.currentTab) {
+                                // Evict off-screen bitmap & media caches when switching tabs to keep RSS within 90th percentile limits
+                                SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                            }
                             if (tab == MainTab.HOME_HISTORY && uiState.activeServiceModule != null) {
                                 samajViewModel.openServiceModule(null)
                             }
@@ -722,7 +776,12 @@ fun OadRajputSamajAppRoot(
                                 onNavigateToProfileDashboard = { samajViewModel.selectTab(MainTab.PROFILE_BIODATA) },
                                 onOpenCreateContentSheet = { showCreateContentSheet = true },
                                 onOpenServiceModule = { module ->
-                                    if (module == SamajServiceModule.BLOOD_SOS) {
+                                    val isEmergencyModule =
+                                        module == SamajServiceModule.BLOOD_SOS ||
+                                            module == SamajServiceModule.EMERGENCY_RADAR ||
+                                            uiState.activeEmergencyTrackingSession != null ||
+                                            uiState.incomingEmergencyAlert != null
+                                    if (isEmergencyModule) {
                                         samajViewModel.openServiceModule(module)
                                     } else {
                                         val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
@@ -782,7 +841,12 @@ fun OadRajputSamajAppRoot(
                                 onOpenUploadStoryModal = { showReelsTabUploadStoryModal = true },
                                 onToggleFollow = samajViewModel::toggleFollowAuthor,
                                 onNavigateToProfileDashboard = { samajViewModel.selectTab(MainTab.PROFILE_BIODATA) },
-                                onBackToReelsPlayer = { showDedicatedStoriesInReelsTab = false },
+                                onBackToReelsPlayer = {
+                                    showDedicatedStoriesInReelsTab = false
+                                    SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                                },
+                                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                                blueTickMemberIds = uiState.activeBlueTickMemberUids,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -813,7 +877,9 @@ fun OadRajputSamajAppRoot(
                                     samajViewModel.deleteReel(reel.id)
                                 },
                                 focusedReelId = uiState.focusedReelId,
-                                onConsumeFocusedReel = { samajViewModel.focusReelById(null) }
+                                onConsumeFocusedReel = { samajViewModel.focusReelById(null) },
+                                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                                blueTickMemberIds = uiState.activeBlueTickMemberUids
                             )
                         }
                         if (activeReelsTabStoryViewerIndex != null) {
@@ -827,7 +893,18 @@ fun OadRajputSamajAppRoot(
                                     activeReelsTabStoryViewerIndex = null
                                     showReelsTabUploadStoryModal = true
                                 },
-                                onDismiss = { activeReelsTabStoryViewerIndex = null }
+                                onDismiss = {
+                                    activeReelsTabStoryViewerIndex = null
+                                    SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                                },
+                                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                                blueTickMemberIds = uiState.activeBlueTickMemberUids,
+                                onReportStory = { story, reason ->
+                                    samajViewModel.reportUgcContent("STORY", story.id, story.authorName, reason)
+                                },
+                                onBlockStoryAuthor = { story ->
+                                    samajViewModel.blockUserAndHideContent(story.authorId, story.authorName)
+                                }
                             )
                         }
                         if (showReelsTabUploadStoryModal) {
@@ -837,7 +914,10 @@ fun OadRajputSamajAppRoot(
                                     showReelsTabUploadStoryModal = false
                                     activeReelsTabStoryViewerIndex = 0
                                 },
-                                onDismiss = { showReelsTabUploadStoryModal = false }
+                                onDismiss = {
+                                    showReelsTabUploadStoryModal = false
+                                    SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                                }
                             )
                         }
                         val reelForComments = uiState.reels.find { it.id == activeReelIdForCommentsTab }
@@ -846,13 +926,18 @@ fun OadRajputSamajAppRoot(
                                 contentTitle = reelForComments.reelTitleHindi,
                                 comments = reelForComments.comments,
                                 onSendComment = { text -> samajViewModel.addReelComment(reelForComments.id, text) },
-                                onDismiss = { activeReelIdForCommentsTab = null },
+                                onDismiss = {
+                                    activeReelIdForCommentsTab = null
+                                    SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                                },
                                 onReportComment = { comment, reason ->
                                     samajViewModel.reportUgcContent("COMMENT", comment.id, comment.authorName, reason)
                                 },
                                 onBlockCommentAuthor = { comment ->
                                     samajViewModel.blockUserAndHideContent("", comment.authorName)
-                                }
+                                },
+                                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                                blueTickMemberIds = uiState.activeBlueTickMemberUids
                             )
                         }
                     }
@@ -904,7 +989,9 @@ fun OadRajputSamajAppRoot(
                             onStartDirectCall = samajViewModel::startDirectCallFromChatRoom,
                             onStartOrJoinGroupCall = samajViewModel::startOrJoinGroupCall,
                             onCreateRegionalGroup = samajViewModel::createRegionalCommunityGroup,
-                            onDeleteRegionalGroup = samajViewModel::deleteRegionalCommunityGroup
+                            onDeleteRegionalGroup = samajViewModel::deleteRegionalCommunityGroup,
+                            onReportChat = samajViewModel::reportUgcContent,
+                            onBlockChatUser = samajViewModel::blockUserAndHideContent
                         )
                     }
 
@@ -936,6 +1023,9 @@ fun OadRajputSamajAppRoot(
                             onSetShowDigitalIdModal = samajViewModel::setShowDigitalIdModalInProfile,
                             onUpdateBloodDonorStatus = samajViewModel::updateCurrentUserBloodDonorProfile,
                             onSubmitGenderChangeRequest = samajViewModel::submitGenderChangeRequest,
+                            onOpenBlueTickSubscription = {
+                                samajViewModel.setShowBlueTickSubscriptionDialog(true)
+                            },
                             onDeleteAccountAndData = samajViewModel::deleteCurrentUserAccountAndData
                         )
                     }
@@ -1064,7 +1154,10 @@ fun OadRajputSamajAppRoot(
                 liveViewerCount = 1
                 isLiveStreamRoomOpen = true
             },
-            onDismiss = { showCreateContentSheet = false }
+            onDismiss = {
+                showCreateContentSheet = false
+                SamajApplication.releaseMemoryCaches(context, clearAds = false)
+            }
         )
     }
 
@@ -1082,6 +1175,7 @@ fun OadRajputSamajAppRoot(
             onEndLive = {
                 isLiveStreamRoomOpen = false
                 liveViewerCount = 0
+                SamajApplication.releaseMemoryCaches(context, clearAds = false)
             }
         )
     }
@@ -1129,6 +1223,24 @@ fun OadRajputSamajAppRoot(
             }
         )
     }
+
+    // BLUE TICK SUBSCRIPTION DIALOG (1 Month / 6 Months / 1 Year Plans & Play Billing)
+    if (uiState.showBlueTickSubscriptionDialog) {
+        val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
+        com.example.ui.components.BlueTickSubscriptionDialog(
+            currentUser = uiState.currentUser,
+            plans = uiState.blueTickPlans,
+            billingSnapshot = uiState.billingSnapshot,
+            isProcessingPurchase = uiState.isProcessingBlueTickPurchase,
+            statusMessage = uiState.blueTickStatusMessage,
+            onDismissStatus = samajViewModel::dismissBlueTickStatusMessage,
+            onPurchasePlan = { plan ->
+                samajViewModel.purchaseBlueTickPlan(hostActivity, plan)
+            },
+            onRefreshStore = samajViewModel::refreshBlueTickStoreCatalog,
+            onDismiss = { samajViewModel.setShowBlueTickSubscriptionDialog(false) }
+        )
+    }
 }
 
 @Composable
@@ -1157,7 +1269,11 @@ private fun _RoyalTopAppBar(
                     colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
                 )
             )
-            .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
     ) {
         Row(
             modifier = Modifier
@@ -1521,6 +1637,7 @@ fun RoyalMaintenanceModeScreen(
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .padding(20.dp)
         ) {
             Column(
@@ -1857,6 +1974,12 @@ fun AppOpenAnnouncementPopupDialog(
     val context = LocalContext.current
     val targetLink = config.effectiveDestinationUrl
 
+    DisposableEffect(Unit) {
+        onDispose {
+            SamajApplication.releaseMemoryCaches(context, clearAds = false)
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(22.dp),
@@ -1879,18 +2002,26 @@ fun AppOpenAnnouncementPopupDialog(
                         }
                         .testTag("popup_banner_clickable_image")
                 ) {
-                    val popupBannerModel: Any = if (config.imageUrl.isNotBlank()) {
-                        com.example.ui.components.toCoilImageModel(config.imageUrl)
-                    } else {
-                        R.drawable.img_maa_jasma_shrine
-                    }
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
+                    val popupBannerRequest = remember(config.imageUrl) {
+                        val popupBannerModel: Any = if (config.imageUrl.isNotBlank()) {
+                            com.example.ui.components.toCoilImageModel(config.imageUrl)
+                        } else {
+                            R.drawable.img_maa_jasma_shrine
+                        }
+                        ImageRequest.Builder(context.applicationContext)
                             .data(popupBannerModel)
+                            .size(720, 480)
+                            .precision(coil.size.Precision.INEXACT)
+                            .scale(coil.size.Scale.FIT)
+                            .allowRgb565(true)
+                            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
                             .crossfade(true)
                             .placeholder(R.drawable.img_maa_jasma_shrine)
                             .error(R.drawable.img_maa_jasma_shrine)
-                            .build(),
+                            .build()
+                    }
+                    AsyncImage(
+                        model = popupBannerRequest,
                         contentDescription = config.titleHindi,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -1913,7 +2044,7 @@ fun AppOpenAnnouncementPopupDialog(
                             )
                     )
 
-                    // Top Left Sacred Badge
+                    // Top Left Community Notice Badge
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = DeepMaroon.copy(alpha = 0.88f),
@@ -1923,7 +2054,7 @@ fun AppOpenAnnouncementPopupDialog(
                             .padding(10.dp)
                     ) {
                         Text(
-                            text = "🚩 समाज आधिकारिक सूचना",
+                            text = "🚩 सामुदायिक सूचना (Community Notice)",
                             color = BrightGold,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.ExtraBold,

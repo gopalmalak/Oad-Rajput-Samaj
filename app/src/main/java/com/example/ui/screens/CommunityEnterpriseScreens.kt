@@ -93,6 +93,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.BloodGroup
 import com.example.model.DharmashalaBookingRecord
+import com.example.ui.components.MemberVerificationBadge
+import com.example.ui.components.NonGovtEntityDisclaimerBanner
 import com.example.ui.components.SuperAdminIdentity
 import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.model.DharmashalaStayListing
@@ -214,6 +216,11 @@ fun VerifiedDigitalIdCardSection(
             )
         }
 
+        // Non-Government Disclaimer Banner (Policy Compliance)
+        item {
+            NonGovtEntityDisclaimerBanner()
+        }
+
         // Download / Share Action Buttons
         item {
             Row(
@@ -260,7 +267,8 @@ fun VerifiedDigitalIdCardSection(
                             append("• ब्लड ग्रुप: $bloodGroupLabel\n")
                             append("• स्थान: ${member.villageOrWard}, ${member.district} (${member.state})\n")
                             append("• पद / कार्य: ${member.designation}\n")
-                            append("• सत्यापन: ${meta.issuingAuthorityHindi}\n\n")
+                            append("• सत्यापन: ${meta.issuingAuthorityHindi} (गैर-सरकारी संस्था)\n\n")
+                            append("[नोट: यह केवल ओड राजपूत समाज का आंतरिक सामुदायिक पहचान पत्र है, किसी भी सरकारी पहचान पत्र का विकल्प नहीं है।]\n\n")
                             append("📲 ओड राजपूत समाज ऐप डाउनलोड करें:\n")
                             append("https://play.google.com/store/apps/details?id=com.aistudio.oadrajputsamaj.kxmzpq")
                         }
@@ -379,14 +387,14 @@ fun RoyalSamajDigitalIdBadge(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "ओड राजपूत समाज — राष्ट्रीय पहचान पत्र",
+                            text = "ओड राजपूत समाज — सामुदायिक सदस्यता कार्ड",
                             color = Color.White,
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = meta.issuingAuthorityHindi,
+                            text = "${meta.issuingAuthorityHindi} • गैर-सरकारी संस्था",
                             color = SoftGoldCream,
                             fontSize = 9.5.sp,
                             textAlign = TextAlign.Center,
@@ -517,12 +525,13 @@ fun RoyalSamajDigitalIdBadge(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (SuperAdminIdentity.isSuperAdminMember(member)) {
-                                SuperAdminVerifiedBadge(
-                                    iconSize = 14.dp,
-                                    testTag = "digital_id_horizontal_super_admin_badge"
-                                )
-                            }
+                            MemberVerificationBadge(
+                                isSuperAdmin = SuperAdminIdentity.isSuperAdminMember(member),
+                                hasBlueTick = member.isBlueTickActive(),
+                                iconSize = 14.dp,
+                                superAdminTestTag = "digital_id_horizontal_super_admin_badge",
+                                blueTickTestTag = "digital_id_horizontal_blue_tick_badge"
+                            )
                         }
                         Text(
                             text = member.designation,
@@ -587,12 +596,13 @@ fun RoyalSamajDigitalIdBadge(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (SuperAdminIdentity.isSuperAdminMember(member)) {
-                                    SuperAdminVerifiedBadge(
-                                        iconSize = 15.dp,
-                                        testTag = "digital_id_vertical_super_admin_badge"
-                                    )
-                                }
+                                MemberVerificationBadge(
+                                    isSuperAdmin = SuperAdminIdentity.isSuperAdminMember(member),
+                                    hasBlueTick = member.isBlueTickActive(),
+                                    iconSize = 15.dp,
+                                    superAdminTestTag = "digital_id_vertical_super_admin_badge",
+                                    blueTickTestTag = "digital_id_vertical_blue_tick_badge"
+                                )
                             }
                             Text(
                                 text = member.designation,
@@ -672,29 +682,42 @@ fun RoyalSamajDigitalIdBadge(
                 }
             }
 
-            // Bottom Official Seal Footer
+            // Bottom Community Seal Footer (Explicit Non-Government Entity Compliance)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(RoyalMaroon)
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "जारी तिथि: ${meta.issueDateHindi}",
+                            color = SoftGoldCream,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "सामुदायिक मुहर: ${meta.authorizedSignatoryHindi} ✓ (गैर-सरकारी)",
+                            color = BrightGold,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                     Text(
-                        text = "जारी तिथि: ${meta.issueDateHindi}",
-                        color = SoftGoldCream,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "हस्ताक्षर: ${meta.authorizedSignatoryHindi} ✓",
-                        color = BrightGold,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        text = "यह केवल समाज की आंतरिक पहचान के लिए है • सरकारी दस्तावेज नहीं",
+                        color = SoftGoldCream.copy(alpha = 0.85f),
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -858,6 +881,10 @@ fun VerifiedDigitalIdCardModalDialog(
                     isHorizontal = isHorizontal
                 )
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                NonGovtEntityDisclaimerBanner()
+
                 if (downloadedToast) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(
@@ -897,7 +924,7 @@ fun VerifiedDigitalIdCardModalDialog(
 
                     Button(
                         onClick = {
-                            val shareText = "॥ जय माता जसमा ओडन ॥\nओड राजपूत समाज सत्यापित पहचान पत्र: ${member.fullName} (ID: ${meta.membershipIdNumber}, गोत्र: ${member.gotraOrLineage}, जिला: ${member.district})"
+                            val shareText = "॥ जय माता जसमा ओडन ॥\nओड राजपूत समाज सत्यापित पहचान पत्र: ${member.fullName} (ID: ${meta.membershipIdNumber}, गोत्र: ${member.gotraOrLineage}, जिला: ${member.district})\n[नोट: यह एक निजी सामुदायिक पहचान पत्र है, किसी भी सरकारी पहचान पत्र का विकल्प नहीं है।]\n📲 ऐप: https://play.google.com/store/apps/details?id=com.aistudio.oadrajputsamaj.kxmzpq"
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, shareText)
@@ -1616,13 +1643,13 @@ private fun _OfficialDigitalReceiptDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "आधिकारिक डिजिटल दान ई-रसीद",
+                            text = "सामुदायिक डिजिटल दान ई-रसीद",
                             color = Color.White,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = receipt.trustNameHindi,
+                            text = "${receipt.trustNameHindi} (निजी सामुदायिक न्यास)",
                             color = SoftGoldCream,
                             fontSize = 11.sp,
                             textAlign = TextAlign.Center
@@ -1698,7 +1725,7 @@ private fun _OfficialDigitalReceiptDialog(
                             )
                         }
 
-                        // Official Temple Digital Seal
+                        // Community Trust Digital Acknowledgement Badge (Non-Government)
                         Box(
                             modifier = Modifier
                                 .size(56.dp)
@@ -1708,7 +1735,7 @@ private fun _OfficialDigitalReceiptDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "पाटन धाम\nआधिकारिक\nमुहर ✓",
+                                text = "पाटन धाम\nसामुदायिक\nरसीद ✓",
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = RoyalMaroon,
@@ -2303,6 +2330,11 @@ fun LegalAndAdminAidCellSection(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. NON-GOVERNMENT PEER GUIDANCE DISCLAIMER
+        item {
+            com.example.ui.components.NonGovtEntityDisclaimerBanner()
+        }
+
         // 1. LEGAL & ADMINISTRATIVE HELPLINE HERO CARD
         item {
             Card(

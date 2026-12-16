@@ -20,15 +20,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -232,6 +238,7 @@ fun AdminDashboardScreen(
             ) {
                 val sections = listOf(
                     "MEMBERS" to "🔍 सदस्य (${uiState.allMembers.size})",
+                    "BLUE_TICK" to "✓ ब्लू टिक (${uiState.activeBlueTickMemberUids.size})",
                     "GENDER_REQUESTS" to "🔒 जेंडर अनुरोध (${uiState.pendingGenderChangeRequestsCount})",
                     "STATE_ADMIN" to "🏛️ प्रदेश एडमिन",
                     "DISTRICT_ADMIN" to "📍 जिला एडमिन",
@@ -272,6 +279,12 @@ fun AdminDashboardScreen(
                     AdminGeographicalDirectoryConsoleCard(
                         uiState = uiState,
                         samajViewModel = samajViewModel
+                    )
+                }
+                "BLUE_TICK" -> {
+                    AdminBlueTickManagerCard(
+                        samajViewModel = samajViewModel,
+                        state = uiState
                     )
                 }
                 "GENDER_REQUESTS" -> {
@@ -343,7 +356,11 @@ private fun _AdminTopStickyBar(
                     colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
                 )
             )
-            .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
     ) {
         Row(
             modifier = Modifier
@@ -676,7 +693,7 @@ fun AdminGeographicalDirectoryConsoleCard(
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "भारत सरकार LGD संरचना आधारित 5-स्तरीय भौगोलिक फ़िल्टर व अनमास्क्ड मोबाइल डेटा",
+                        text = "5-स्तरीय भौगोलिक फ़िल्टर (राज्य/जिला/तहसील/गाँव) व एडमिन सदस्य डेटा",
                         color = TextMutedBrown,
                         fontSize = 11.sp
                     )
@@ -2333,8 +2350,15 @@ fun AdminAppOpenActionableBannerCard(
             }
 
             if (com.example.ui.components.isRenderableMediaUrl(bannerImageUrl)) {
+                val previewContext = androidx.compose.ui.platform.LocalContext.current
                 AsyncImage(
-                    model = com.example.ui.components.toCoilImageModel(bannerImageUrl),
+                    model = com.example.ui.components.buildBoundedImageRequest(
+                        context = previewContext,
+                        url = bannerImageUrl,
+                        maxWidthPx = 720,
+                        maxHeightPx = 480,
+                        preferRgb565 = true
+                    ),
                     contentDescription = "पॉपअप बैनर फोटो पूर्वावलोकन",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

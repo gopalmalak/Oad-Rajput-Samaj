@@ -9,13 +9,18 @@ import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -24,7 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -32,6 +39,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.CardPureWhite
+import com.example.ui.theme.HeritageGold
+import com.example.ui.theme.TextMutedBrown
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
@@ -52,14 +61,16 @@ import kotlinx.coroutines.flow.asStateFlow
  * Production Google AdMob Configuration & Crash-Safe Initialization Controller
  * for Oad Rajput Samaj.
  *
- * Public AdMob App ID & Ad Unit IDs can be updated directly in `res/values/strings.xml`
- * (`admob_app_id`, `admob_banner_ad_unit_id`, `admob_interstitial_ad_unit_id`).
+ * Public AdMob App ID & Ad Unit IDs are managed in `res/values/strings.xml`
+ * (`admob_app_id`, `admob_banner_ad_unit_id`, `admob_secondary_banner_ad_unit_id`,
+ * `admob_interstitial_ad_unit_id`).
  * No private or secret API keys are stored in client code.
  */
 object AdMobConfig {
     const val IS_TEST_MODE: Boolean = false
     const val APP_ID: String = "ca-app-pub-4698236314295289~8792021865"
-    const val BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/3477657995"
+    const val BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/6418780987"
+    const val SECONDARY_BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/2550679006"
     const val PRODUCTION_BANNER_AD_UNIT_ID: String = BANNER_AD_UNIT_ID
     const val INTERSTITIAL_AD_UNIT_ID: String = ""
 
@@ -74,7 +85,7 @@ object AdMobConfig {
 
     /**
      * Validates that an AdMob Ad Unit ID matches Google's public `ca-app-pub-<16 digits>/<10 digits>`
-     * format and is not blank or a placeholder (`XXXX`/`ZZZZ`).
+     * format and is not blank or a placeholder (`XXXX`/`ZZZZ`/[...]).
      */
     fun isValidAdUnitId(adUnitId: String?): Boolean {
         val candidate = adUnitId?.trim().orEmpty()
@@ -82,8 +93,8 @@ object AdMobConfig {
     }
 
     /**
-     * Resolves the active Banner Ad Unit ID from `res/values/strings.xml` (`admob_banner_ad_unit_id`),
-     * safely falling back to [BANNER_AD_UNIT_ID] if the string resource is unavailable.
+     * Resolves Unit 1 (Primary Banner Ad Unit ID) from `res/values/strings.xml`
+     * (`admob_banner_ad_unit_id`), falling back to [BANNER_AD_UNIT_ID].
      */
     fun resolveBannerAdUnitId(context: Context): String {
         val fromResources = runCatching {
@@ -97,9 +108,25 @@ object AdMobConfig {
     }
 
     /**
-     * Resolves the optional Interstitial Ad Unit ID from `res/values/strings.xml`
+     * Resolves Unit 2 (Secondary Banner Ad Unit ID for Directory / Profile) from
+     * `res/values/strings.xml` (`admob_secondary_banner_ad_unit_id`), falling back
+     * to [SECONDARY_BANNER_AD_UNIT_ID] or [resolveBannerAdUnitId].
+     */
+    fun resolveSecondaryBannerAdUnitId(context: Context): String {
+        val fromResources = runCatching {
+            context.getString(R.string.admob_secondary_banner_ad_unit_id).trim()
+        }.getOrDefault("")
+        return when {
+            isValidAdUnitId(fromResources) -> fromResources
+            isValidAdUnitId(SECONDARY_BANNER_AD_UNIT_ID) -> SECONDARY_BANNER_AD_UNIT_ID
+            else -> resolveBannerAdUnitId(context)
+        }
+    }
+
+    /**
+     * Resolves Unit 3 (optional Interstitial Ad Unit ID) from `res/values/strings.xml`
      * (`admob_interstitial_ad_unit_id`). Returns empty string when not configured so no
-     * invalid requests are ever attempted.
+     * invalid or placeholder ad requests are ever attempted.
      */
     fun resolveInterstitialAdUnitId(context: Context): String {
         val fromResources = runCatching {
@@ -119,19 +146,35 @@ object AdMobConfig {
      */
     fun prepareWebViewCacheDirectories(context: Context) {
         try {
-            val cacheRoot = context.applicationContext.cacheDir ?: return
-            val requiredRelativePaths = listOf(
-                "WebView",
-                "WebView/Default",
-                "WebView/Default/HTTP Cache",
-                "WebView/Default/HTTP Cache/Cache_Data",
-                "WebView/Default/HTTP Cache/Code Cache",
-                "WebView/Default/HTTP Cache/Code Cache/js",
-                "WebView/Default/HTTP Cache/Code Cache/wasm"
-            )
-            ensureDirectoryAccessible(cacheRoot)
-            for (relPath in requiredRelativePaths) {
-                ensureDirectoryAccessible(File(cacheRoot, relPath))
+            val appContext = context.applicationContext
+            val cacheRoot = appContext.cacheDir
+            if (cacheRoot != null) {
+                val requiredRelativePaths = listOf(
+                    "WebView",
+                    "WebView/Default",
+                    "WebView/Default/HTTP Cache",
+                    "WebView/Default/HTTP Cache/Cache_Data",
+                    "WebView/Default/HTTP Cache/Code Cache",
+                    "WebView/Default/HTTP Cache/Code Cache/js",
+                    "WebView/Default/HTTP Cache/Code Cache/wasm"
+                )
+                ensureDirectoryAccessible(cacheRoot)
+                for (relPath in requiredRelativePaths) {
+                    ensureDirectoryAccessible(File(cacheRoot, relPath))
+                }
+            }
+            // Clear any empty/truncated Chromium variations seed files that cause Seed missing signature errors
+            val dataDirPath = appContext.applicationInfo?.dataDir
+            if (!dataDirPath.isNullOrBlank()) {
+                val webViewDataDir = File(dataDirPath, "app_webview")
+                if (webViewDataDir.exists() && webViewDataDir.isDirectory) {
+                    listOf("variations_seed", "variations_seed_new", "variations_stamp").forEach { seedName ->
+                        val seedFile = File(webViewDataDir, seedName)
+                        if (seedFile.exists() && seedFile.isFile && seedFile.length() == 0L) {
+                            runCatching { seedFile.delete() }
+                        }
+                    }
+                }
             }
         } catch (t: Throwable) {
             Log.w("AdMobConfig", "WebView cache directory prep warning: ${t.message}")
@@ -192,6 +235,13 @@ object AdMobInterstitialManager {
     @Volatile
     private var lastShownAtMs: Long = 0L
 
+    fun clearCachedAd() {
+        mainHandler.removeCallbacksAndMessages(null)
+        loadedInterstitial?.fullScreenContentCallback = null
+        loadedInterstitial = null
+        isLoading.set(false)
+    }
+
     fun preloadIfConfigured(context: Context) {
         val appContext = context.applicationContext
         val adUnitId = AdMobConfig.resolveInterstitialAdUnitId(appContext)
@@ -242,7 +292,7 @@ object AdMobInterstitialManager {
             ad == null || (now - lastShownAtMs) < MIN_INTERSTITIAL_INTERVAL_MS
         ) {
             onContinue()
-            if (activity != null) {
+            if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
                 preloadIfConfigured(activity.applicationContext)
             }
             return
@@ -279,13 +329,24 @@ object AdMobInterstitialManager {
     }
 }
 
+private fun cleanupAdViewSafely(adView: AdView?) {
+    if (adView == null) return
+    runCatching {
+        adView.adListener = object : AdListener() {}
+        adView.pause()
+        adView.removeAllViews()
+        adView.destroy()
+    }
+}
+
 /**
  * Clean, crash-safe Google AdMob Adaptive Anchored Banner composable using [AndroidView] and [AdView].
  *
  * - Reads the public Ad Unit ID from `strings.xml` (`admob_banner_ad_unit_id`) unless explicitly overridden.
- * - Waits for [AdMobConfig.isSdkInitialized] to prevent concurrent WebView cache race conditions.
- * - Handles lifecycle pause/resume/destroy cleanly and collapses gracefully to zero height without
- *   crashing when offline, no-fill, invalid ID, or running in preview/inspection mode.
+ * - Uses `key(resolvedAdUnitId)` so switching between Unit 1 and Unit 2 cleanly destroys the old `AdView`
+ *   and creates a fresh instance with zero memory leaks.
+ * - Separates the ad cleanly from scrollable content and bottom navigation to prevent accidental clicks.
+ * - Handles lifecycle pause/resume/destroy cleanly and collapses gracefully on no-fill, offline, or errors.
  */
 @Composable
 fun BannerAdView(
@@ -320,102 +381,145 @@ fun BannerAdView(
         return
     }
 
-    var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
-    var isAdLoaded by remember(resolvedAdUnitId) { mutableStateOf(false) }
-    var adViewRef by remember(resolvedAdUnitId) { mutableStateOf<AdView?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner, resolvedAdUnitId) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> runCatching { adViewRef?.resume() }
-                Lifecycle.Event.ON_PAUSE -> runCatching { adViewRef?.pause() }
-                Lifecycle.Event.ON_DESTROY -> runCatching {
-                    adViewRef?.adListener = object : AdListener() {}
-                    adViewRef?.destroy()
-                    adViewRef = null
+    key(resolvedAdUnitId) {
+        var hasFailedToLoad by remember { mutableStateOf(false) }
+        var isAdLoaded by remember { mutableStateOf(false) }
+        var adViewRef by remember { mutableStateOf<AdView?>(null) }
+
+        DisposableEffect(lifecycleOwner, resolvedAdUnitId) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> runCatching { adViewRef?.resume() }
+                    Lifecycle.Event.ON_PAUSE -> runCatching { adViewRef?.pause() }
+                    Lifecycle.Event.ON_DESTROY -> {
+                        cleanupAdViewSafely(adViewRef)
+                        adViewRef = null
+                    }
+                    else -> Unit
                 }
-                else -> Unit
             }
-        }
-        runCatching { lifecycleOwner.lifecycle.addObserver(observer) }
-        onDispose {
-            runCatching { lifecycleOwner.lifecycle.removeObserver(observer) }
-            runCatching {
-                adViewRef?.adListener = object : AdListener() {}
-                adViewRef?.destroy()
+            runCatching { lifecycleOwner.lifecycle.addObserver(observer) }
+            onDispose {
+                runCatching { lifecycleOwner.lifecycle.removeObserver(observer) }
+                cleanupAdViewSafely(adViewRef)
                 adViewRef = null
             }
         }
-    }
 
-    if (hasFailedToLoad && !isAdLoaded) {
-        return
-    }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(
-                if (isAdLoaded) Modifier.wrapContentHeight() else Modifier.height(1.dp)
-            )
-            .background(CardPureWhite)
-            .testTag("admob_banner_container"),
-        contentAlignment = Alignment.Center
-    ) {
-        val bannerWidthDp = maxWidth.value.toInt().coerceAtLeast(320)
-        val resolvedAdSize = remember(adSize, bannerWidthDp, context) {
-            adSize ?: runCatching {
-                AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, bannerWidthDp)
-            }.getOrElse { AdSize.BANNER }
-        }
-
-        AndroidView(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admob_ad_view"),
-            factory = { ctx ->
-                try {
-                    AdMobConfig.prepareWebViewCacheDirectories(ctx)
-                    AdView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
+        if (!hasFailedToLoad || isAdLoaded) {
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .background(CardPureWhite)
+                    .testTag("admob_banner_container")
+            ) {
+                if (isAdLoaded) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = HeritageGold.copy(alpha = 0.45f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 3.dp, bottom = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "विज्ञापन • Ad",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextMutedBrown.copy(alpha = 0.78f)
                         )
-                        setAdSize(resolvedAdSize)
-                        this.adUnitId = resolvedAdUnitId
-                        this.adListener = object : AdListener() {
-                            override fun onAdLoaded() {
-                                super.onAdLoaded()
-                                isAdLoaded = true
-                                hasFailedToLoad = false
-                            }
-
-                            override fun onAdFailedToLoad(loadAdError: LoadAdError) {
-                                super.onAdFailedToLoad(loadAdError)
-                                isAdLoaded = false
-                                hasFailedToLoad = true
-                                Log.w(
-                                    "BannerAdView",
-                                    "AdMob banner failed to load (code=${loadAdError.code}): ${loadAdError.message}"
-                                )
-                            }
-                        }
-                        try {
-                            loadAd(AdRequest.Builder().build())
-                        } catch (t: Throwable) {
-                            hasFailedToLoad = true
-                            Log.w("BannerAdView", "AdMob loadAd exception: ${t.message}")
-                        }
-                        adViewRef = this
                     }
-                } catch (t: Throwable) {
-                    hasFailedToLoad = true
-                    Log.w("BannerAdView", "AdView creation failed: ${t.message}")
-                    android.view.View(ctx)
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isAdLoaded) {
+                                Modifier
+                                    .wrapContentHeight()
+                                    .padding(bottom = 4.dp)
+                            } else {
+                                Modifier.height(1.dp)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bannerWidthDp = maxWidth.value.toInt().coerceAtLeast(320)
+                    val resolvedAdSize = remember(adSize, bannerWidthDp, context) {
+                        adSize ?: runCatching {
+                            AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, bannerWidthDp)
+                        }.getOrElse { AdSize.BANNER }
+                    }
+
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admob_ad_view"),
+                        factory = { ctx ->
+                            try {
+                                AdMobConfig.prepareWebViewCacheDirectories(ctx)
+                                AdView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.WRAP_CONTENT
+                                    )
+                                    setAdSize(resolvedAdSize)
+                                    this.adUnitId = resolvedAdUnitId
+                                    this.adListener = object : AdListener() {
+                                        override fun onAdLoaded() {
+                                            super.onAdLoaded()
+                                            isAdLoaded = true
+                                            hasFailedToLoad = false
+                                        }
+
+                                        override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                                            super.onAdFailedToLoad(loadAdError)
+                                            isAdLoaded = false
+                                            hasFailedToLoad = true
+                                            Log.w(
+                                                "BannerAdView",
+                                                "AdMob banner failed to load (code=${loadAdError.code}): ${loadAdError.message}"
+                                            )
+                                        }
+                                    }
+                                    try {
+                                        loadAd(AdRequest.Builder().build())
+                                    } catch (t: Throwable) {
+                                        hasFailedToLoad = true
+                                        Log.w("BannerAdView", "AdMob loadAd exception: ${t.message}")
+                                    }
+                                    adViewRef = this
+                                }
+                            } catch (t: Throwable) {
+                                hasFailedToLoad = true
+                                Log.w("BannerAdView", "AdView creation failed: ${t.message}")
+                                android.view.View(ctx)
+                            }
+                        },
+                        onRelease = { view ->
+                            if (view is AdView) {
+                                cleanupAdViewSafely(view)
+                                if (adViewRef === view) {
+                                    adViewRef = null
+                                }
+                            }
+                        }
+                    )
+                }
+
+                if (isAdLoaded) {
+                    HorizontalDivider(
+                        thickness = 0.8.dp,
+                        color = HeritageGold.copy(alpha = 0.35f)
+                    )
                 }
             }
-        )
+        }
     }
 }
 
