@@ -109,18 +109,15 @@ sealed class AdminPrivilegeCheckResult {
 class FirebaseSamajRepository(context: Context) {
 
     companion object {
-        const val NAMED_FIRESTORE_DATABASE_ID = "ai-studio-android-oadrajpu-aeb87885-7ae6-46cc-92ad-c4ca018efa83"
+        const val NAMED_FIRESTORE_DATABASE_ID = "(default)"
         const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
         const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
 
         fun getFirestoreInstance(context: Context): FirebaseFirestore {
             val appCtx = context.applicationContext
             com.example.SamajApplication.ensureFirebaseInitialized(appCtx)
-            val dbId = runCatching {
-                appCtx.getString(R.string.firestore_database_id).trim()
-            }.getOrDefault(NAMED_FIRESTORE_DATABASE_ID).ifBlank { NAMED_FIRESTORE_DATABASE_ID }
             return try {
-                FirebaseFirestore.getInstance(dbId)
+                FirebaseFirestore.getInstance()
             } catch (_: Throwable) {
                 FirebaseFirestore.getInstance()
             }
@@ -128,9 +125,6 @@ class FirebaseSamajRepository(context: Context) {
     }
 
     private val appContext: Context = context.applicationContext
-    private val databaseId: String = runCatching {
-        appContext.getString(R.string.firestore_database_id).trim()
-    }.getOrDefault(NAMED_FIRESTORE_DATABASE_ID).ifBlank { NAMED_FIRESTORE_DATABASE_ID }
 
     private fun ensureFirebaseInitialized(): Boolean =
         com.example.SamajApplication.ensureFirebaseInitialized(appContext)
@@ -140,9 +134,9 @@ class FirebaseSamajRepository(context: Context) {
     private val db: FirebaseFirestore by lazy {
         ensureFirebaseInitialized()
         try {
-            FirebaseFirestore.getInstance(databaseId)
+            FirebaseFirestore.getInstance()
         } catch (t: Throwable) {
-            Log.w("FirebaseSamajRepo", "Named Firestore ($databaseId) init failed, falling back to default: ${t.message}")
+            Log.w("FirebaseSamajRepo", "Firestore init failed, falling back: ${t.message}")
             FirebaseFirestore.getInstance()
         }
     }
@@ -522,7 +516,7 @@ class FirebaseSamajRepository(context: Context) {
             throw e
         } catch (t: Throwable) {
             namedDbError = t
-            Log.w("FirebaseSamajRepo", "Named database ($databaseId) admin_config/super_admin query failed: ${t.message}")
+            Log.w("FirebaseSamajRepo", "Firestore admin_config/super_admin query failed: ${t.message}")
         }
 
         // Fallback to default Firestore if named DB failed OR document didn't exist there
@@ -589,7 +583,7 @@ class FirebaseSamajRepository(context: Context) {
             val errDetail = primaryErr?.localizedMessage ?: primaryErr?.message ?: "Firestore read error"
             val isPermissionIssue = errDetail.contains("PERMISSION_DENIED", ignoreCase = true)
             val clearMsg = if (isPermissionIssue) {
-                "⚠️ Firestore अनुमति त्रुटि (PERMISSION_DENIED): आपका खाता ($cleanEmail) साइन-इन है, परंतु Firestore डेटाबेस '$databaseId' में 'admin_config/super_admin' पढ़ने की अनुमति अस्वीकृत हुई। कृपया Firestore Security Rules अपडेट/डिप्लॉय करें। ($errDetail)"
+                "⚠️ Firestore अनुमति त्रुटि (PERMISSION_DENIED): आपका खाता ($cleanEmail) साइन-इन है, परंतु Firestore डेटाबेस में 'admin_config/super_admin' पढ़ने की अनुमति अस्वीकृत हुई। कृपया Firestore Security Rules अपडेट/डिप्लॉय करें। ($errDetail)"
             } else {
                 "⚠️ Firestore डेटाबेस त्रुटि: 'admin_config/super_admin' को पढ़ा नहीं जा सका। कृपया इंटरनेट कनेक्शन व डेटाबेस स्थिति जाँचें। ($errDetail)"
             }
@@ -627,7 +621,7 @@ class FirebaseSamajRepository(context: Context) {
 
         if (isExactSuperAdminAuth) {
             return AdminPrivilegeCheckResult.Unauthorized(
-                "⚠️ Firestore डेटाबेस ('$databaseId' तथा default) में 'admin_config/super_admin' दस्तावेज़ नहीं मिला। कृपया Firestore में यह दस्तावेज़ uid='$AUTHORIZED_SUPER_ADMIN_UID', email='$AUTHORIZED_SUPER_ADMIN_EMAIL', role='Super Admin', isActive=true के साथ बनाएं।"
+                "⚠️ Firestore डेटाबेस में 'admin_config/super_admin' दस्तावेज़ नहीं मिला। कृपया Firestore में यह दस्तावेज़ uid='$AUTHORIZED_SUPER_ADMIN_UID', email='$AUTHORIZED_SUPER_ADMIN_EMAIL', role='Super Admin', isActive=true के साथ बनाएं।"
             )
         }
 
