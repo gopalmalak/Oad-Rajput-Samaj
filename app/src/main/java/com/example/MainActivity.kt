@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -1427,11 +1428,17 @@ private fun _RoyalBottomNavigationBar(
     NavigationBar(
         containerColor = CardPureWhite,
         tonalElevation = 8.dp,
-        modifier = Modifier.border(
-            width = 1.2.dp,
-            color = HeritageGold,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-        )
+        modifier = Modifier
+            .border(
+                width = 1.2.dp,
+                color = HeritageGold,
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+            )
+            .windowInsetsPadding(
+                WindowInsets.navigationBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+            )
     ) {
         val items = listOf(
             Triple(
