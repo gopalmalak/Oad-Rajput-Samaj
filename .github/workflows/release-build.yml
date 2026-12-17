@@ -27,13 +27,13 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Verify Version Code (18 / 1.0.18) & Setup Env (R8 Enabled)
+      - name: Verify Version Code (19 / 1.0.19) & Setup Env (R8 Enabled)
         run: |
-          # 1. Enforce versionCode = 18 and versionName = "1.0.18"
-          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 18/g' app/build.gradle.kts
-          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.18"/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 18/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.18"/g' app/build.gradle.kts
+          # 1. Enforce versionCode = 19 and versionName = "1.0.19"
+          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 19/g' app/build.gradle.kts
+          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.19"/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 19/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.19"/g' app/build.gradle.kts
 
           # 2. Keep R8/ProGuard minification and resource shrinking enabled for Play Console DEX optimization
           # (isMinifyEnabled = true and isShrinkResources = true are configured in app/build.gradle.kts)
@@ -60,8 +60,8 @@ jobs:
 
       - name: Build and Sign AAB
         env:
-          VERSION_CODE: 18
-          VERSION_NAME: "1.0.18"
+          VERSION_CODE: 19
+          VERSION_NAME: "1.0.19"
         run: |
           ./gradlew :app:bundleRelease --stacktrace
 
@@ -69,8 +69,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-aab
-          name: "Latest Signed Production AAB (v1.0.18)"
-          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.18, Code 18)."
+          name: "Latest Signed Production AAB (v1.0.19)"
+          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.19, Code 19)."
           files: app/build/outputs/bundle/release/*.aab
           draft: false
           prerelease: true

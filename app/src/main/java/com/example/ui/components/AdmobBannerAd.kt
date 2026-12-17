@@ -113,14 +113,7 @@ object AdMobConfig {
      * to [SECONDARY_BANNER_AD_UNIT_ID] or [resolveBannerAdUnitId].
      */
     fun resolveSecondaryBannerAdUnitId(context: Context): String {
-        val fromResources = runCatching {
-            context.getString(R.string.admob_secondary_banner_ad_unit_id).trim()
-        }.getOrDefault("")
-        return when {
-            isValidAdUnitId(fromResources) -> fromResources
-            isValidAdUnitId(SECONDARY_BANNER_AD_UNIT_ID) -> SECONDARY_BANNER_AD_UNIT_ID
-            else -> resolveBannerAdUnitId(context)
-        }
+        return ""
     }
 
     /**

@@ -28,7 +28,7 @@ class AdMobConfigTest {
             AdMobConfig.resolveBannerAdUnitId(context)
         )
         assertEquals(
-            "ca-app-pub-4698236314295289/2550679006",
+            "",
             AdMobConfig.resolveSecondaryBannerAdUnitId(context)
         )
         assertEquals("", AdMobConfig.resolveInterstitialAdUnitId(context))
