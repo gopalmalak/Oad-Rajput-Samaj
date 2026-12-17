@@ -80,13 +80,20 @@ object SamajLocalization {
     private const val KEY_APP_LANGUAGE = "selected_app_language_code"
 
     fun loadSavedLanguage(context: Context): AppLanguage {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return AppLanguage.fromCode(prefs.getString(KEY_APP_LANGUAGE, AppLanguage.HINDI.code))
+        return runCatching {
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.all[KEY_APP_LANGUAGE]?.toString() ?: prefs.getString(KEY_APP_LANGUAGE, AppLanguage.HINDI.code)
+            AppLanguage.fromCode(raw)
+        }.getOrDefault(AppLanguage.HINDI)
     }
 
     fun saveLanguage(context: Context, language: AppLanguage) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_APP_LANGUAGE, language.code).apply()
+        runCatching {
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_APP_LANGUAGE, language.code).apply()
+        }
     }
 
     fun strings(language: AppLanguage): LocalizedUiStrings = when (language) {

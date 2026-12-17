@@ -1,6 +1,7 @@
 package com.example.call
 
 import android.util.Log
+import com.example.SamajApplication
 import com.example.data.FirebaseSamajRepository
 import com.example.notifications.SamajNotificationHelper
 import com.google.firebase.auth.FirebaseAuth
@@ -27,13 +28,14 @@ class SamajFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     override fun onDestroy() {
-        serviceScope.cancel()
+        runCatching { serviceScope.cancel() }
         super.onDestroy()
     }
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         if (token.isBlank()) return
+        runCatching { SamajApplication.ensureFirebaseInitialized(applicationContext) }
         val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
         if (uid.isBlank()) return
         serviceScope.launch {
@@ -48,17 +50,19 @@ class SamajFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
-        val data = remoteMessage.data
-        val notif = remoteMessage.notification
-        if (data.isEmpty() && notif == null) return
+        try {
+            val data = remoteMessage.data
+            val notif = remoteMessage.notification
+            if (data.isEmpty() && notif == null) return
 
-        val currentUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
-        val senderUid = data["senderUid"].orEmpty().ifBlank { data["senderId"].orEmpty() }
-        if (currentUid.isNotBlank() && senderUid.isNotBlank() && senderUid == currentUid) {
-            return
-        }
+            runCatching { SamajApplication.ensureFirebaseInitialized(applicationContext) }
+            val currentUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
+            val senderUid = data["senderUid"].orEmpty().ifBlank { data["senderId"].orEmpty() }
+            if (currentUid.isNotBlank() && senderUid.isNotBlank() && senderUid == currentUid) {
+                return
+            }
 
-        val messageType = data["type"].orEmpty().uppercase()
+            val messageType = data["type"].orEmpty().uppercase()
         when (messageType) {
             "INCOMING_CALL" -> {
                 val callId = data["callId"].orEmpty()
@@ -146,6 +150,9 @@ class SamajFirebaseMessagingService : FirebaseMessagingService() {
                     }
                 }
             }
+            }
+        } catch (err: Throwable) {
+            Log.w(TAG, "onMessageReceived handled safely: ${err.message}")
         }
     }
 }

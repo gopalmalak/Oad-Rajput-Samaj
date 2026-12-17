@@ -170,25 +170,63 @@ class FirebaseSamajRepository(context: Context) {
         }
     }
 
-    private fun DocumentSnapshot.str(key: String, default: String = ""): String =
-        (get(key) as? String) ?: default
+    private fun DocumentSnapshot.str(key: String, default: String = ""): String {
+        val raw = runCatching { get(key) }.getOrNull() ?: return default
+        return when (raw) {
+            is String -> raw
+            is Number, is Boolean -> raw.toString()
+            else -> default
+        }
+    }
 
-    private fun DocumentSnapshot.intVal(key: String, default: Int = 0): Int =
-        (get(key) as? Number)?.toInt() ?: default
+    private fun DocumentSnapshot.intVal(key: String, default: Int = 0): Int {
+        val raw = runCatching { get(key) }.getOrNull() ?: return default
+        return when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toDoubleOrNull()?.toInt() ?: default
+            is Boolean -> if (raw) 1 else 0
+            else -> default
+        }
+    }
 
-    private fun DocumentSnapshot.longVal(key: String, default: Long = 0L): Long =
-        (get(key) as? Number)?.toLong() ?: default
+    private fun DocumentSnapshot.longVal(key: String, default: Long = 0L): Long {
+        val raw = runCatching { get(key) }.getOrNull() ?: return default
+        return when (raw) {
+            is Number -> raw.toLong()
+            is Timestamp -> raw.toDate().time
+            is Date -> raw.time
+            is String -> raw.trim().toLongOrNull() ?: raw.trim().toDoubleOrNull()?.toLong() ?: default
+            else -> default
+        }
+    }
 
-    private fun DocumentSnapshot.boolVal(key: String, default: Boolean = false): Boolean =
-        (get(key) as? Boolean) ?: default
+    private fun DocumentSnapshot.boolVal(key: String, default: Boolean = false): Boolean {
+        val raw = runCatching { get(key) }.getOrNull() ?: return default
+        return when (raw) {
+            is Boolean -> raw
+            is Number -> raw.toLong() != 0L
+            is String -> when (raw.trim().lowercase()) {
+                "true", "1", "yes" -> true
+                "false", "0", "no" -> false
+                else -> default
+            }
+            else -> default
+        }
+    }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun DocumentSnapshot.strList(key: String): List<String> =
-        (get(key) as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+    private fun DocumentSnapshot.strList(key: String): List<String> {
+        val raw = runCatching { get(key) }.getOrNull() as? List<*> ?: return emptyList()
+        return raw.mapNotNull { item ->
+            when (item) {
+                is String -> item
+                is Number, is Boolean -> item.toString()
+                else -> null
+            }
+        }
+    }
 
-    @Suppress("UNCHECKED_CAST")
     private fun DocumentSnapshot.parseComments(): List<SocialComment> {
-        val raw = get("comments") as? List<*> ?: return emptyList()
+        val raw = runCatching { get("comments") }.getOrNull() as? List<*> ?: return emptyList()
         return raw.mapNotNull { entry ->
             val m = entry as? Map<*, *> ?: return@mapNotNull null
             SocialComment(
@@ -196,7 +234,11 @@ class FirebaseSamajRepository(context: Context) {
                 authorId = (m["authorId"] as? String) ?: "",
                 authorName = (m["authorName"] as? String) ?: "सदस्य",
                 authorLocation = (m["authorLocation"] as? String) ?: "",
-                avatarStyleId = (m["avatarStyleId"] as? Number)?.toInt() ?: 0,
+                avatarStyleId = when (val av = m["avatarStyleId"]) {
+                    is Number -> av.toInt()
+                    is String -> av.trim().toIntOrNull() ?: 0
+                    else -> 0
+                },
                 text = (m["text"] as? String) ?: "",
                 timeAgo = (m["timeAgo"] as? String) ?: "अभी"
             )
@@ -2892,11 +2934,16 @@ class FirebaseSamajRepository(context: Context) {
     fun observeVersionControlConfig(): Flow<AppVersionControlConfig> =
         db.collection("admin_config").document("version_control").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppVersionControlConfig(currentClientVersionCode = 15, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.14", isForceUpdateActive = false)
+                if (!doc.exists()) AppVersionControlConfig(
+                    currentClientVersionCode = com.example.BuildConfig.VERSION_CODE,
+                    minimumSupportedVersionCode = 1,
+                    latestPlayStoreVersionName = com.example.BuildConfig.VERSION_NAME,
+                    isForceUpdateActive = false
+                )
                 else AppVersionControlConfig(
-                    currentClientVersionCode = 15,
+                    currentClientVersionCode = com.example.BuildConfig.VERSION_CODE,
                     minimumSupportedVersionCode = doc.intVal("minimumSupportedVersionCode", 1),
-                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", "1.0.14"),
+                    latestPlayStoreVersionName = doc.str("latestPlayStoreVersionName", com.example.BuildConfig.VERSION_NAME),
                     releaseNotesHindi = doc.str("releaseNotesHindi"),
                     isForceUpdateActive = doc.boolVal("isForceUpdateActive", false),
                     playStoreUrl = doc.str("playStoreUrl", AppVersionControlConfig().playStoreUrl)
@@ -2905,7 +2952,14 @@ class FirebaseSamajRepository(context: Context) {
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/version_control")
-                emit(AppVersionControlConfig(currentClientVersionCode = 15, minimumSupportedVersionCode = 1, latestPlayStoreVersionName = "1.0.14", isForceUpdateActive = false))
+                emit(
+                    AppVersionControlConfig(
+                        currentClientVersionCode = com.example.BuildConfig.VERSION_CODE,
+                        minimumSupportedVersionCode = 1,
+                        latestPlayStoreVersionName = com.example.BuildConfig.VERSION_NAME,
+                        isForceUpdateActive = false
+                    )
+                )
             }
 
     suspend fun saveVersionControlConfig(config: AppVersionControlConfig): Result<Unit> = try {
@@ -3663,18 +3717,24 @@ class FirebaseSamajRepository(context: Context) {
     // =========================================================================
     // BLUE TICK SUBSCRIPTION PLANS, TRUSTED VERIFICATION & SUPER ADMIN CONTROLS
     // =========================================================================
-    private fun DocumentSnapshot.toBlueTickPlan(): BlueTickPlan = BlueTickPlan(
-        id = str("id").ifBlank { id },
-        name = str("name", "Blue Tick Plan"),
-        durationDays = intVal("durationDays", 30).coerceIn(1, 3660),
-        priceInr = intVal("priceInr", 0).coerceAtLeast(0),
-        googlePlayProductId = str("googlePlayProductId"),
-        isActive = boolVal("isActive", true),
-        descriptionHindi = str("descriptionHindi"),
-        badgeTag = str("badgeTag"),
-        createdAtMillis = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L,
-        updatedAtMillis = getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
-    )
+    private fun DocumentSnapshot.toBlueTickPlan(): BlueTickPlan {
+        val rawId = str("id").ifBlank { id }
+        val duration = intVal("durationDays", 30).coerceIn(1, 3660)
+        val rawPlan = BlueTickPlan(
+            id = rawId,
+            name = str("name", "Blue Tick Plan"),
+            durationDays = duration,
+            priceInr = intVal("priceInr", 0).coerceAtLeast(0),
+            googlePlayProductId = str("googlePlayProductId"),
+            googlePlayBasePlanId = str("googlePlayBasePlanId"),
+            isActive = boolVal("isActive", true),
+            descriptionHindi = str("descriptionHindi"),
+            badgeTag = str("badgeTag"),
+            createdAtMillis = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L,
+            updatedAtMillis = getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
+        )
+        return BlueTickPlansCatalog.normalizeLegacyDefaultPlan(rawPlan)
+    }
 
     fun observeBlueTickPlans(): Flow<List<BlueTickPlan>> =
         db.collection("blue_tick_plans")
@@ -3696,22 +3756,48 @@ class FirebaseSamajRepository(context: Context) {
 
     suspend fun ensureDefaultBlueTickPlansSeededForSuperAdmin(): Result<Unit> = try {
         val colRef = db.collection("blue_tick_plans")
-        val existing = runCatching { colRef.limit(1).get().await() }.getOrNull()
-        if (existing != null && existing.isEmpty) {
-            BlueTickPlansCatalog.defaultPlans.forEach { plan ->
-                val payload = mapOf(
-                    "id" to plan.id,
-                    "name" to plan.name,
-                    "durationDays" to plan.durationDays,
-                    "priceInr" to plan.priceInr,
-                    "googlePlayProductId" to plan.googlePlayProductId,
-                    "isActive" to plan.isActive,
-                    "descriptionHindi" to plan.descriptionHindi,
-                    "badgeTag" to plan.badgeTag,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                colRef.document(plan.id).set(payload, SetOptions.merge()).await()
+        val existingSnap = runCatching { colRef.get().await() }.getOrNull()
+        if (existingSnap != null) {
+            val existingById = existingSnap.documents.associateBy { it.id }
+            BlueTickPlansCatalog.defaultPlans.forEach { defaultPlan ->
+                val existingDoc = existingById[defaultPlan.id]
+                if (existingDoc == null) {
+                    val payload = mapOf(
+                        "id" to defaultPlan.id,
+                        "name" to defaultPlan.name,
+                        "durationDays" to defaultPlan.durationDays,
+                        "priceInr" to defaultPlan.priceInr,
+                        "googlePlayProductId" to defaultPlan.googlePlayProductId,
+                        "googlePlayBasePlanId" to defaultPlan.googlePlayBasePlanId,
+                        "isActive" to defaultPlan.isActive,
+                        "descriptionHindi" to defaultPlan.descriptionHindi,
+                        "badgeTag" to defaultPlan.badgeTag,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    colRef.document(defaultPlan.id).set(payload, SetOptions.merge()).await()
+                } else {
+                    val currentProduct = existingDoc.str("googlePlayProductId")
+                    val currentBasePlan = existingDoc.str("googlePlayBasePlanId")
+                    if (currentProduct.startsWith("oad_blue_tick_") || currentBasePlan.isBlank()) {
+                        val normalized = existingDoc.toBlueTickPlan()
+                        val createdAtVal: Any = existingDoc.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+                        colRef.document(defaultPlan.id).set(
+                            mapOf(
+                                "id" to normalized.id,
+                                "name" to normalized.name,
+                                "durationDays" to normalized.durationDays,
+                                "priceInr" to normalized.priceInr,
+                                "googlePlayProductId" to normalized.googlePlayProductId,
+                                "googlePlayBasePlanId" to normalized.resolvedGooglePlayBasePlanId,
+                                "isActive" to normalized.isActive,
+                                "createdAt" to createdAtVal,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    }
+                }
             }
         }
         Result.success(Unit)
@@ -3729,6 +3815,13 @@ class FirebaseSamajRepository(context: Context) {
             .take(64)
         val cleanName = plan.name.trim().take(120)
         val cleanProductId = plan.googlePlayProductId.trim().take(128)
+        val cleanBasePlanId = plan.googlePlayBasePlanId.trim()
+            .ifBlank {
+                if (cleanProductId == BlueTickPlansCatalog.MEMBERSHIP_PRODUCT_ID) {
+                    BlueTickPlansCatalog.inferBasePlanId(cleanId, plan.durationDays)
+                } else ""
+            }
+            .take(128)
         if (cleanName.isBlank() || cleanProductId.isBlank() || plan.durationDays !in 1..3660 || plan.priceInr !in 0..1000000) {
             Result.failure(IllegalArgumentException("कृपया सही प्लान नाम, अवधि (1-3660 दिन), मूल्य और Google Play Product ID दर्ज करें।"))
         } else {
@@ -3741,6 +3834,7 @@ class FirebaseSamajRepository(context: Context) {
                 "durationDays" to plan.durationDays,
                 "priceInr" to plan.priceInr,
                 "googlePlayProductId" to cleanProductId,
+                "googlePlayBasePlanId" to cleanBasePlanId,
                 "isActive" to plan.isActive,
                 "descriptionHindi" to plan.descriptionHindi.trim().take(300),
                 "badgeTag" to plan.badgeTag.trim().take(64),
@@ -3802,6 +3896,7 @@ class FirebaseSamajRepository(context: Context) {
         val cleanOrderId = orderId.trim().ifBlank { "GPA_${System.currentTimeMillis()}" }.take(160)
         val cleanToken = purchaseToken.trim().take(512)
         val cleanProductId = productId.trim().take(128)
+        val cleanBasePlanId = plan.resolvedGooglePlayBasePlanId.trim().take(128)
         when {
             cleanUid.isBlank() -> Result.failure(IllegalArgumentException("उपयोगकर्ता लॉगिन आवश्यक है।"))
             cleanToken.length < 8 -> Result.failure(IllegalArgumentException("अमान्य Google Play Purchase Token।"))
@@ -3829,6 +3924,7 @@ class FirebaseSamajRepository(context: Context) {
                     "planName" to plan.name.take(120),
                     "durationDays" to plan.durationDays,
                     "productId" to cleanProductId,
+                    "basePlanId" to cleanBasePlanId,
                     "orderId" to cleanOrderId,
                     "purchaseToken" to cleanToken,
                     "verifiedSource" to "PLAY_BILLING",
@@ -3876,6 +3972,7 @@ class FirebaseSamajRepository(context: Context) {
                         planName = plan.name,
                         durationDays = plan.durationDays,
                         productId = cleanProductId,
+                        basePlanId = cleanBasePlanId,
                         orderId = cleanOrderId,
                         purchaseToken = cleanToken,
                         verifiedSource = "PLAY_BILLING",

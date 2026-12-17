@@ -337,9 +337,11 @@ private fun _CreateFeedPostForm(
             config = creativeOverlay,
             onConfigChange = { creativeOverlay = it },
             onPickMediaClick = {
-                photoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                )
+                runCatching {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                }
             },
             onRemoveMediaClick = { selectedMediaUri = null },
             testTagPrefix = "post_editor"
@@ -509,9 +511,11 @@ private fun _CreateReelForm(
             config = creativeOverlay,
             onConfigChange = { creativeOverlay = it },
             onPickMediaClick = {
-                reelMediaPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                )
+                runCatching {
+                    reelMediaPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                }
             },
             onRemoveMediaClick = { selectedReelMediaUri = null },
             enableMusicPicker = true,
@@ -640,9 +644,11 @@ private fun _CreateStoryForm(
             config = creativeOverlay,
             onConfigChange = { creativeOverlay = it },
             onPickMediaClick = {
-                storyMediaPicker.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                )
+                runCatching {
+                    storyMediaPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                }
             },
             onRemoveMediaClick = { selectedStoryMediaUri = null },
             enableMusicPicker = true,

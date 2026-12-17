@@ -34,15 +34,49 @@ class BlueTickSubscriptionTest {
     )
 
     @Test
-    fun `default plans contain 1 month 6 months and 1 year active plans`() {
+    fun `default plans contain 1 month 6 months and 1 year active plans under blue_tick_membership`() {
         val plans: List<BlueTickPlan> = BlueTickPlansCatalog.defaultPlans
         assertEquals(3, plans.size)
         assertEquals(listOf(30, 180, 365), plans.map { it.durationDays })
+        assertEquals(listOf(49, 499, 999), plans.map { it.priceInr })
         assertEquals(
-            listOf("oad_blue_tick_1m", "oad_blue_tick_6m", "oad_blue_tick_1y"),
+            listOf(
+                BlueTickPlansCatalog.MEMBERSHIP_PRODUCT_ID,
+                BlueTickPlansCatalog.MEMBERSHIP_PRODUCT_ID,
+                BlueTickPlansCatalog.MEMBERSHIP_PRODUCT_ID
+            ),
             plans.map { it.googlePlayProductId }
         )
+        assertEquals(
+            listOf("plan-1-month", "plan-6-months", "plan-1-year"),
+            plans.map { it.resolvedGooglePlayBasePlanId }
+        )
+        assertEquals(
+            listOf(
+                "blue_tick_membership:plan-1-month",
+                "blue_tick_membership:plan-6-months",
+                "blue_tick_membership:plan-1-year"
+            ),
+            plans.map { it.storeCatalogKey }
+        )
         assertTrue(plans.all { it.isActive })
+    }
+
+    @Test
+    fun `legacy firestore plan docs normalize cleanly to blue_tick_membership base plans`() {
+        val legacy1m = BlueTickPlan(
+            id = "plan_1_month",
+            name = "1 Month Blue Tick",
+            durationDays = 30,
+            priceInr = 99,
+            googlePlayProductId = "oad_blue_tick_1m",
+            isActive = false
+        )
+        val normalized = BlueTickPlansCatalog.normalizeLegacyDefaultPlan(legacy1m)
+        assertEquals("blue_tick_membership", normalized.googlePlayProductId)
+        assertEquals("plan-1-month", normalized.googlePlayBasePlanId)
+        assertEquals(49, normalized.priceInr)
+        assertFalse(normalized.isActive)
     }
 
     @Test

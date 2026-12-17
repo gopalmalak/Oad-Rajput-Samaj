@@ -74,52 +74,72 @@ object SamajRepository {
     private val _currentUserAllowBloodCallFlow = MutableStateFlow(false)
     val currentUserAllowBloodCallFlow: StateFlow<Boolean> = _currentUserAllowBloodCallFlow.asStateFlow()
 
+    private fun android.content.SharedPreferences.safeString(key: String): String? =
+        runCatching {
+            val allVal = all[key]
+            when (allVal) {
+                is String -> allVal
+                else -> getString(key, null)
+            }
+        }.getOrNull()
+
+    private fun android.content.SharedPreferences.safeBool(key: String, default: Boolean): Boolean =
+        runCatching {
+            when (val raw = all[key]) {
+                is Boolean -> raw
+                is String -> raw.trim().equals("true", ignoreCase = true) || raw.trim() == "1"
+                is Number -> raw.toLong() != 0L
+                else -> getBoolean(key, default)
+            }
+        }.getOrDefault(default)
+
     /**
      * Initializes local SharedPreferences persistence and restores any previously saved records.
      */
     fun initPersistence(context: Context) {
         if (prefs != null) return
-        val sharedPrefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sharedPrefs = runCatching {
+            (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
         prefs = sharedPrefs
 
-        val savedBg = sharedPrefs.getString(KEY_USER_BLOOD_GROUP, null)
-        if (savedBg != null) {
-            _currentUserBloodGroupFlow.value = BloodGroup.fromLabel(savedBg)
+        sharedPrefs.safeString(KEY_USER_BLOOD_GROUP)?.let { savedBg ->
+            runCatching { _currentUserBloodGroupFlow.value = BloodGroup.fromLabel(savedBg) }
         }
-        if (sharedPrefs.contains(KEY_USER_ACTIVE_DONOR)) {
-            _isCurrentUserActiveDonorFlow.value = sharedPrefs.getBoolean(KEY_USER_ACTIVE_DONOR, true)
+        if (runCatching { sharedPrefs.contains(KEY_USER_ACTIVE_DONOR) }.getOrDefault(false)) {
+            _isCurrentUserActiveDonorFlow.value = sharedPrefs.safeBool(KEY_USER_ACTIVE_DONOR, true)
         }
-        if (sharedPrefs.contains(KEY_USER_DONOR_ALLOW_CALL)) {
-            _currentUserAllowBloodCallFlow.value = sharedPrefs.getBoolean(KEY_USER_DONOR_ALLOW_CALL, true)
+        if (runCatching { sharedPrefs.contains(KEY_USER_DONOR_ALLOW_CALL) }.getOrDefault(false)) {
+            _currentUserAllowBloodCallFlow.value = sharedPrefs.safeBool(KEY_USER_DONOR_ALLOW_CALL, true)
         }
 
         // Restore persisted lists if present
-        sharedPrefs.getString(KEY_BLOOD_DONORS, null)?.let { json ->
+        sharedPrefs.safeString(KEY_BLOOD_DONORS)?.let { json ->
             runCatching { decodeBloodDonors(json) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 _bloodDonorsFlow.value = it
             }
         }
-        sharedPrefs.getString(KEY_MATRIMONY, null)?.let { json ->
+        sharedPrefs.safeString(KEY_MATRIMONY)?.let { json ->
             runCatching { decodeMatrimonyProfiles(json) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 _matrimonyProfilesFlow.value = it
             }
         }
-        sharedPrefs.getString(KEY_JOBS, null)?.let { json ->
+        sharedPrefs.safeString(KEY_JOBS)?.let { json ->
             runCatching { decodeJobPostings(json) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 _jobPostingsFlow.value = it
             }
         }
-        sharedPrefs.getString(KEY_BUSINESSES, null)?.let { json ->
+        sharedPrefs.safeString(KEY_BUSINESSES)?.let { json ->
             runCatching { decodeBusinessListings(json) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 _businessListingsFlow.value = it
             }
         }
-        sharedPrefs.getString(KEY_DHARMASHALA_BOOKINGS, null)?.let { json ->
+        sharedPrefs.safeString(KEY_DHARMASHALA_BOOKINGS)?.let { json ->
             runCatching { decodeDharmashalaBookings(json) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 _dharmashalaBookingsFlow.value = it
             }
         }
-        sharedPrefs.getString(KEY_POLLS, null)?.let { json ->
+        sharedPrefs.safeString(KEY_POLLS)?.let { json ->
             runCatching { decodePollRecords(json) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 _pollRecordsFlow.value = it
             }

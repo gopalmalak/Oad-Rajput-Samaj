@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.BlueTickPlan
+import com.example.model.BlueTickPlansCatalog
 import com.example.model.SamajMember
 import com.example.ui.components.BlueTickVerifiedBadge
 import com.example.ui.components.RoyalMemberAvatar
@@ -184,8 +187,9 @@ fun AdminBlueTickManagerCard(
                                 id = "plan_custom_${System.currentTimeMillis()}",
                                 name = "",
                                 durationDays = 30,
-                                priceInr = 99,
-                                googlePlayProductId = "oad_blue_tick_custom",
+                                priceInr = 49,
+                                googlePlayProductId = BlueTickPlansCatalog.MEMBERSHIP_PRODUCT_ID,
+                                googlePlayBasePlanId = "plan-custom",
                                 isActive = true
                             )
                         },
@@ -258,8 +262,11 @@ fun AdminBlueTickManagerCard(
                                         )
                                     }
                                 }
+                                val playLabel = listOf(plan.googlePlayProductId, plan.resolvedGooglePlayBasePlanId)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" / ")
                                 Text(
-                                    text = "${plan.formattedDurationHindi} • ${plan.formattedPrice} • Play ID: ${plan.googlePlayProductId}",
+                                    text = "${plan.formattedDurationHindi} • ${plan.formattedPrice} • Play: $playLabel",
                                     fontSize = 11.sp,
                                     color = TextMutedBrown
                                 )
@@ -558,6 +565,7 @@ private fun _AdminEditBlueTickPlanDialog(
     var durationStr by remember { mutableStateOf(initialPlan.durationDays.toString()) }
     var priceStr by remember { mutableStateOf(initialPlan.priceInr.toString()) }
     var productId by remember { mutableStateOf(initialPlan.googlePlayProductId) }
+    var basePlanId by remember { mutableStateOf(initialPlan.resolvedGooglePlayBasePlanId) }
     var badgeTag by remember { mutableStateOf(initialPlan.badgeTag) }
     var desc by remember { mutableStateOf(initialPlan.descriptionHindi) }
     var isActive by remember { mutableStateOf(initialPlan.isActive) }
@@ -572,6 +580,7 @@ private fun _AdminEditBlueTickPlanDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -609,7 +618,14 @@ private fun _AdminEditBlueTickPlanDialog(
                 OutlinedTextField(
                     value = productId,
                     onValueChange = { productId = it },
-                    label = { Text("Google Play Product ID") },
+                    label = { Text("Google Play Product ID (blue_tick_membership)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = basePlanId,
+                    onValueChange = { basePlanId = it },
+                    label = { Text("Base Plan ID (जैसे plan-1-month / plan-6-months)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -658,13 +674,18 @@ private fun _AdminEditBlueTickPlanDialog(
                     Button(
                         onClick = {
                             val days = durationStr.toIntOrNull()?.coerceIn(1, 3660) ?: 30
-                            val price = priceStr.toIntOrNull()?.coerceIn(0, 1000000) ?: 99
+                            val price = priceStr.toIntOrNull()?.coerceIn(0, 1000000) ?: 49
+                            val cleanProduct = productId.trim().ifBlank { BlueTickPlansCatalog.MEMBERSHIP_PRODUCT_ID }
+                            val cleanBasePlan = basePlanId.trim().ifBlank {
+                                BlueTickPlansCatalog.inferBasePlanId(initialPlan.id, days)
+                            }
                             onSave(
                                 initialPlan.copy(
                                     name = name.trim().ifBlank { "$days Days Blue Tick" },
                                     durationDays = days,
                                     priceInr = price,
-                                    googlePlayProductId = productId.trim().ifBlank { "oad_blue_tick_${days}d" },
+                                    googlePlayProductId = cleanProduct,
+                                    googlePlayBasePlanId = cleanBasePlan,
                                     badgeTag = badgeTag.trim(),
                                     descriptionHindi = desc.trim(),
                                     isActive = isActive

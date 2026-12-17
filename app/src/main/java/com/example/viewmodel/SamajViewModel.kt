@@ -3,6 +3,8 @@ package com.example.viewmodel
 import android.app.Activity
 import android.util.Log
 import androidx.lifecycle.ViewModel
+import com.example.BuildConfig
+import java.util.concurrent.ConcurrentHashMap
 import com.example.model.AdminAuditLogEntry
 import com.example.model.AdminDataExportReport
 import com.example.model.AdminEnterpriseSampleRepository
@@ -212,12 +214,12 @@ data class SamajUiState(
     // 6 Core Administrative Systems State
     val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
     val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
-        currentClientVersionCode = 15,
+        currentClientVersionCode = BuildConfig.VERSION_CODE,
         minimumSupportedVersionCode = 1,
-        latestPlayStoreVersionName = "1.0.14",
+        latestPlayStoreVersionName = BuildConfig.VERSION_NAME,
         isForceUpdateActive = false
     ),
-    val simulatedClientVersionCode: Int = 15,
+    val simulatedClientVersionCode: Int = BuildConfig.VERSION_CODE,
     val isRefreshing: Boolean = false,
     val adminUsersByUid: Map<String, SamajMember> = emptyMap(),
     val liveUserLocationLatLng: EmergencyLatLng? = null,
@@ -708,10 +710,10 @@ class SamajViewModel : ViewModel() {
     private var billingManager: BlueTickBillingManager? = null
 
     @Transient
-    private val autoExpiredBlueTickClearedUids = mutableSetOf<String>()
+    private val autoExpiredBlueTickClearedUids: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Transient
-    private val processedPurchaseTokens = mutableSetOf<String>()
+    private val processedPurchaseTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Transient
     private var lastPendingPurchasedPlanId: String? = null
@@ -1027,8 +1029,7 @@ class SamajViewModel : ViewModel() {
         activeListenerJobs += launchSafeSync {
             repo.observeUserProfile(uid).collect { profile ->
                 val isProfileBlueTickExpired = profile?.isBlueTickExpired() == true
-                if (profile != null && isProfileBlueTickExpired && uid !in autoExpiredBlueTickClearedUids) {
-                    autoExpiredBlueTickClearedUids.add(uid)
+                if (profile != null && isProfileBlueTickExpired && autoExpiredBlueTickClearedUids.add(uid)) {
                     launchSafeSync { repo.clearExpiredBlueTick(uid) }
                 }
                 _uiState.update { state ->
@@ -1117,14 +1118,17 @@ class SamajViewModel : ViewModel() {
                             percentageOfTotal = if (members.isEmpty()) 0f else (list.size * 100f / members.size)
                         )
                     }
+                if (_uiState.value.isCurrentUserVerifiedSuperAdmin) {
+                    members.forEach { dirMember ->
+                        if (dirMember.isBlueTickExpired() && autoExpiredBlueTickClearedUids.add(dirMember.uid)) {
+                            launchSafeSync { repo.clearExpiredBlueTick(dirMember.uid) }
+                        }
+                    }
+                }
                 _uiState.update { state ->
                     val mergedMembers = members.map { dirMember ->
                         val adminUser = state.adminUsersByUid[dirMember.uid]
                         val cleanExpired = if (dirMember.isBlueTickExpired()) {
-                            if (state.isCurrentUserVerifiedSuperAdmin && dirMember.uid !in autoExpiredBlueTickClearedUids) {
-                                autoExpiredBlueTickClearedUids.add(dirMember.uid)
-                                launchSafeSync { repo.clearExpiredBlueTick(dirMember.uid) }
-                            }
                             dirMember.copy(hasBlueTick = false)
                         } else {
                             dirMember
@@ -1557,16 +1561,17 @@ class SamajViewModel : ViewModel() {
         activeListenerJobs += launchSafeSync {
             repo.observeAllUsersForAdmin().collect { users ->
                 val byUid = users.associateBy { it.uid }
+                users.forEach { u ->
+                    if (u.isBlueTickExpired() && autoExpiredBlueTickClearedUids.add(u.uid)) {
+                        launchSafeSync { repo.clearExpiredBlueTick(u.uid) }
+                    }
+                }
                 _uiState.update { state ->
                     val existingUids = state.allMembers.map { it.uid }.toSet()
                     val enrichedDirectory = state.allMembers.map { m ->
                         val u = byUid[m.uid]
                         if (u != null) {
                             val isExpired = u.isBlueTickExpired()
-                            if (isExpired && u.uid !in autoExpiredBlueTickClearedUids) {
-                                autoExpiredBlueTickClearedUids.add(u.uid)
-                                launchSafeSync { repo.clearExpiredBlueTick(u.uid) }
-                            }
                             m.copy(
                                 publicPhoneIfAllowed = u.publicPhoneIfAllowed.ifBlank { m.publicPhoneIfAllowed },
                                 maskedPhoneHint = u.maskedPhoneHint.ifBlank { m.maskedPhoneHint },
@@ -7135,7 +7140,7 @@ class SamajViewModel : ViewModel() {
         }
         val nextConfig = _uiState.value.versionControlConfig.copy(
             minimumSupportedVersionCode = minVersionCode.coerceAtLeast(1),
-            latestPlayStoreVersionName = latestVersionName.ifBlank { "1.0.14" },
+            latestPlayStoreVersionName = latestVersionName.ifBlank { BuildConfig.VERSION_NAME },
             releaseNotesHindi = releaseNotesHindi.ifBlank { "नवीनतम सुरक्षा व वंशावली अपडेट" }
         )
         _uiState.update { state ->
@@ -7872,19 +7877,39 @@ class SamajViewModel : ViewModel() {
         val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
             ?: _uiState.value.firebaseAuthUid
             ?: _uiState.value.currentUser.uid
-        if (uid.isBlank()) return
+        if (uid.isNullOrBlank()) return
 
         val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
         val purchasedProductIds = purchase.products
         val catalog = (_uiState.value.blueTickPlans + BlueTickPlansCatalog.defaultPlans).distinctBy { it.id }
+        val profileHint = runCatching { purchase.accountIdentifiers?.obfuscatedProfileId.orEmpty() }.getOrDefault("")
+        val hintedPlanId = profileHint.substringBefore('|').trim()
+        val hintedBasePlanId = profileHint.substringAfter('|', "").trim()
+        val pendingPlanId = lastPendingPurchasedPlanId?.trim().orEmpty()
+
         val matchedPlan = catalog.firstOrNull { plan ->
-            plan.googlePlayProductId in purchasedProductIds || plan.id == lastPendingPurchasedPlanId
+            hintedPlanId.isNotBlank() &&
+                plan.id == hintedPlanId &&
+                (purchasedProductIds.isEmpty() || plan.googlePlayProductId in purchasedProductIds)
+        } ?: catalog.firstOrNull { plan ->
+            hintedBasePlanId.isNotBlank() &&
+                plan.resolvedGooglePlayBasePlanId.equals(hintedBasePlanId, ignoreCase = true) &&
+                (purchasedProductIds.isEmpty() || plan.googlePlayProductId in purchasedProductIds)
+        } ?: catalog.firstOrNull { plan ->
+            pendingPlanId.isNotBlank() &&
+                plan.id == pendingPlanId &&
+                (purchasedProductIds.isEmpty() || plan.googlePlayProductId in purchasedProductIds)
+        } ?: catalog.firstOrNull { plan ->
+            pendingPlanId.isNotBlank() && plan.id == pendingPlanId
+        } ?: catalog.firstOrNull { plan ->
+            plan.googlePlayProductId in purchasedProductIds
         } ?: return
 
+        lastPendingPurchasedPlanId = null
         val matchedProductId = purchasedProductIds.firstOrNull { it == matchedPlan.googlePlayProductId }
             ?: matchedPlan.googlePlayProductId
 
-        processedPurchaseTokens.add(token)
+        if (!processedPurchaseTokens.add(token)) return
         _uiState.update {
             it.copy(
                 isProcessingBlueTickPurchase = true,
@@ -7893,43 +7918,57 @@ class SamajViewModel : ViewModel() {
         }
 
         viewModelScope.launch {
-            val verifyResult = repo.verifyAndActivatePlayBillingBlueTick(
-                uid = uid,
-                plan = matchedPlan,
-                orderId = purchase.orderId ?: "",
-                purchaseToken = token,
-                productId = matchedProductId,
-                packageName = purchase.packageName
-            )
-            verifyResult.onSuccess { record ->
-                runCatching { billingManager?.acknowledgePurchase(token) }
-                _uiState.update { state ->
-                    val updatedUser = state.currentUser.copy(
-                        hasBlueTick = true,
-                        blueTickPlanId = record.planId,
-                        blueTickPlanName = record.planName,
-                        blueTickDurationDays = record.durationDays,
-                        blueTickStartAtMillis = record.startAtMillis,
-                        blueTickExpiryAtMillis = record.expiryAtMillis,
-                        blueTickGrantedBy = "PLAY_BILLING",
-                        blueTickVerificationId = record.id
-                    )
-                    state.copy(
-                        isProcessingBlueTickPurchase = false,
-                        currentUser = updatedUser,
-                        allMembers = state.allMembers.map { m ->
-                            if (m.uid == uid) updatedUser.copy(publicPhoneIfAllowed = m.publicPhoneIfAllowed) else m
-                        },
-                        blueTickStatusMessage = "✅ सत्यापन सफल! आपके अकाउंट पर '${record.planName}' ब्लू टिक बैज सक्रिय हो गया है।",
-                        statusBannerMessage = "✅ ब्लू टिक बैज सक्रिय हो गया (${record.planName})!"
-                    )
+            try {
+                val verifyResult = repo.verifyAndActivatePlayBillingBlueTick(
+                    uid = uid,
+                    plan = matchedPlan,
+                    orderId = purchase.orderId ?: "",
+                    purchaseToken = token,
+                    productId = matchedProductId,
+                    packageName = purchase.packageName
+                )
+                verifyResult.onSuccess { record ->
+                    runCatching { billingManager?.acknowledgePurchase(token) }
+                    _uiState.update { state ->
+                        val updatedUser = state.currentUser.copy(
+                            hasBlueTick = true,
+                            blueTickPlanId = record.planId,
+                            blueTickPlanName = record.planName,
+                            blueTickDurationDays = record.durationDays,
+                            blueTickStartAtMillis = record.startAtMillis,
+                            blueTickExpiryAtMillis = record.expiryAtMillis,
+                            blueTickGrantedBy = "PLAY_BILLING",
+                            blueTickVerificationId = record.id
+                        )
+                        state.copy(
+                            isProcessingBlueTickPurchase = false,
+                            currentUser = updatedUser,
+                            allMembers = state.allMembers.map { m ->
+                                if (m.uid == uid) updatedUser.copy(publicPhoneIfAllowed = m.publicPhoneIfAllowed) else m
+                            },
+                            blueTickStatusMessage = "✅ सत्यापन सफल! आपके अकाउंट पर '${record.planName}' ब्लू टिक बैज सक्रिय हो गया है।",
+                            statusBannerMessage = "✅ ब्लू टिक बैज सक्रिय हो गया (${record.planName})!"
+                        )
+                    }
+                }.onFailure { err ->
+                    processedPurchaseTokens.remove(token)
+                    _uiState.update {
+                        it.copy(
+                            isProcessingBlueTickPurchase = false,
+                            blueTickStatusMessage = "❌ रसीद सत्यापन असफल: ${err.message ?: "कृपया पुनः प्रयास करें।"}"
+                        )
+                    }
                 }
-            }.onFailure { err ->
+            } catch (e: kotlinx.coroutines.CancellationException) {
                 processedPurchaseTokens.remove(token)
+                throw e
+            } catch (t: Throwable) {
+                processedPurchaseTokens.remove(token)
+                Log.w("SamajViewModel", "onPlayBillingPurchaseReceived error: ${t.message}")
                 _uiState.update {
                     it.copy(
                         isProcessingBlueTickPurchase = false,
-                        blueTickStatusMessage = "❌ रसीद सत्यापन असफल: ${err.message ?: "कृपया पुनः प्रयास करें।"}"
+                        blueTickStatusMessage = "❌ रसीद सत्यापन में अस्थायी त्रुटि: ${t.message ?: "कृपया पुनः प्रयास करें।"}"
                     )
                 }
             }

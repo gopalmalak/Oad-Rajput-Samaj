@@ -197,21 +197,35 @@ object AdMobConfig {
 
     /**
      * Serialized, one-time MobileAds initialization that prepares WebView cache dirs first,
-     * notifies [isSdkInitialized] once ready, and preloads an Interstitial Ad if configured.
+     * invokes `MobileAds.initialize` on the Android Main Looper (preventing Chromium WebView
+     * background-thread initialization races on OEM ROMs), notifies [isSdkInitialized] once
+     * ready, and preloads an Interstitial Ad if configured.
      */
     fun initializeSdkSafely(context: Context) {
         if (!initStarted.compareAndSet(false, true)) return
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: context
         prepareWebViewCacheDirectories(appContext)
-        try {
-            MobileAds.initialize(appContext) { status ->
-                Log.d("AdMobConfig", "MobileAds initialized: $status")
-                _isSdkInitialized.value = true
-                AdMobInterstitialManager.preloadIfConfigured(appContext)
+        val runInit = Runnable {
+            try {
+                MobileAds.initialize(appContext) { status ->
+                    Log.d("AdMobConfig", "MobileAds initialized: $status")
+                    _isSdkInitialized.value = true
+                    AdMobInterstitialManager.preloadIfConfigured(appContext)
+                }
+            } catch (t: Throwable) {
+                Log.w("AdMobConfig", "MobileAds init warning: ${t.message}")
+                initStarted.set(false)
             }
-        } catch (t: Throwable) {
-            Log.w("AdMobConfig", "MobileAds init warning: ${t.message}")
-            initStarted.set(false)
+        }
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        val myLooper = runCatching { Looper.myLooper() }.getOrNull()
+        if (mainLooper != null && myLooper != mainLooper) {
+            val posted = runCatching { Handler(mainLooper).post(runInit) }.getOrDefault(false)
+            if (!posted) {
+                initStarted.set(false)
+            }
+        } else {
+            runInit.run()
         }
     }
 }
@@ -226,7 +240,9 @@ object AdMobConfig {
 object AdMobInterstitialManager {
     private const val MIN_INTERSTITIAL_INTERVAL_MS: Long = 180_000L
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper() }.getOrNull()?.let { Handler(it) }
+    }
     private val isLoading = AtomicBoolean(false)
 
     @Volatile
@@ -236,14 +252,14 @@ object AdMobInterstitialManager {
     private var lastShownAtMs: Long = 0L
 
     fun clearCachedAd() {
-        mainHandler.removeCallbacksAndMessages(null)
-        loadedInterstitial?.fullScreenContentCallback = null
+        runCatching { mainHandler?.removeCallbacksAndMessages(null) }
+        runCatching { loadedInterstitial?.fullScreenContentCallback = null }
         loadedInterstitial = null
         isLoading.set(false)
     }
 
     fun preloadIfConfigured(context: Context) {
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: return
         val adUnitId = AdMobConfig.resolveInterstitialAdUnitId(appContext)
         if (!AdMobConfig.isSdkInitialized.value || !AdMobConfig.isValidAdUnitId(adUnitId)) {
             return
@@ -251,7 +267,12 @@ object AdMobInterstitialManager {
         if (loadedInterstitial != null || !isLoading.compareAndSet(false, true)) {
             return
         }
-        mainHandler.post {
+        val handler = mainHandler
+        if (handler == null) {
+            isLoading.set(false)
+            return
+        }
+        handler.post {
             try {
                 InterstitialAd.load(
                     appContext,
@@ -449,7 +470,8 @@ fun BannerAdView(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    val bannerWidthDp = maxWidth.value.toInt().coerceAtLeast(320)
+                    val rawWidthDp = maxWidth.value.toInt()
+                    val bannerWidthDp = if (rawWidthDp > 0) rawWidthDp.coerceAtLeast(280) else 320
                     val resolvedAdSize = remember(adSize, bannerWidthDp, context) {
                         adSize ?: runCatching {
                             AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, bannerWidthDp)

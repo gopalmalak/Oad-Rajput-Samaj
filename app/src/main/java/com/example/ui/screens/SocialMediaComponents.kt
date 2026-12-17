@@ -980,9 +980,11 @@ fun UploadStoryModalDialog(
                     config = creativeOverlay,
                     onConfigChange = { creativeOverlay = it },
                     onPickMediaClick = {
-                        storyMediaPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                        )
+                        runCatching {
+                            storyMediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        }
                     },
                     onRemoveMediaClick = { selectedStoryMediaUri = null },
                     enableMusicPicker = true,
@@ -2061,9 +2063,11 @@ private fun _SingleReelFullScreenPage(
                         }
                         OutlinedButton(
                             onClick = {
-                                reelImagePicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
+                                runCatching {
+                                    reelImagePicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp),

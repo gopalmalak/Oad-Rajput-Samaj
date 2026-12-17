@@ -748,51 +748,66 @@ fun InAppVideoPlayerBox(
     }
 
     // Build memory-bounded ExoPlayer with applicationContext to avoid Activity leaks & excessive buffer RSS
-    val exoPlayer = remember(cleanUrl, retryAttempt) {
-        val appContext = context.applicationContext
-        val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
-            .setUserAgent("OadRajputSamaj-Android/1.0")
-        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(appContext, httpFactory)
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
-        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 4_000,
-                /* maxBufferMs = */ 12_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
-            )
-            .setTargetBufferBytes(4 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
-        val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
-            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
+    val exoPlayer: ExoPlayer? = remember(cleanUrl, retryAttempt) {
+        runCatching {
+            val appContext = context.applicationContext ?: context
+            val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(15_000)
+                .setUserAgent("OadRajputSamaj-Android/1.0")
+            val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(appContext, httpFactory)
+            val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
+            val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 4_000,
+                    /* maxBufferMs = */ 12_000,
+                    /* bufferForPlaybackMs = */ 1_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                )
+                .setTargetBufferBytes(4 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
 
-        ExoPlayer.Builder(appContext)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttrs, false)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-            .apply {
-                repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                videoScalingMode = targetScalingMode
-                volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
-                if (cleanUrl.isNotBlank()) {
-                    val parsedUri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
-                    if (parsedUri != null) {
-                        setMediaItem(MediaItem.fromUri(parsedUri))
-                        prepare()
+            ExoPlayer.Builder(appContext)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(loadControl)
+                .setAudioAttributes(audioAttrs, false)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+                .apply {
+                    repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    videoScalingMode = targetScalingMode
+                    volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
+                    if (cleanUrl.isNotBlank()) {
+                        val parsedUri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
+                        if (parsedUri != null) {
+                            setMediaItem(MediaItem.fromUri(parsedUri))
+                            prepare()
+                        }
                     }
                 }
-            }
+        }.onFailure { t ->
+            Log.w("InAppVideoPlayerBox", "ExoPlayer init failed safely: ${t.message}")
+        }.getOrNull()
+    }
+
+    LaunchedEffect(exoPlayer) {
+        if (exoPlayer == null && cleanUrl.isNotBlank()) {
+            hasError = true
+            isBuffering = false
+        }
     }
 
     DisposableEffect(exoPlayer) {
+        val player = exoPlayer
+        if (player == null) {
+            return@DisposableEffect onDispose {}
+        }
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val bufferingNow = playbackState == Player.STATE_BUFFERING
@@ -825,21 +840,25 @@ fun InAppVideoPlayerBox(
                 onPlayStateChanged?.invoke(false)
             }
         }
-        exoPlayer.addListener(listener)
+        runCatching { player.addListener(listener) }
 
         onDispose {
-            exoPlayer.removeListener(listener)
+            runCatching { player.removeListener(listener) }
             runCatching {
                 playerViewRef?.player = null
                 playerViewRef = null
-                exoPlayer.stop()
-                exoPlayer.clearVideoSurface()
-                exoPlayer.release()
+                player.stop()
+                player.clearVideoSurface()
+                player.release()
             }
         }
     }
 
     DisposableEffect(lifecycleOwner, exoPlayer) {
+        val player = exoPlayer
+        if (player == null) {
+            return@DisposableEffect onDispose {}
+        }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_START,
@@ -847,20 +866,20 @@ fun InAppVideoPlayerBox(
                     isLifecycleResumed = true
                     runCatching {
                         playerViewRef?.let { pv ->
-                            if (pv.player !== exoPlayer) {
-                                pv.player = exoPlayer
+                            if (pv.player !== player) {
+                                pv.player = player
                             }
                             pv.onResume()
                         }
-                        if (exoPlayer.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank() && !hasError) {
-                            exoPlayer.prepare()
+                        if (player.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank() && !hasError) {
+                            player.prepare()
                         }
                     }
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
                     isLifecycleResumed = false
                     runCatching {
-                        exoPlayer.pause()
+                        player.pause()
                         playerViewRef?.onPause()
                     }
                 }
@@ -868,43 +887,46 @@ fun InAppVideoPlayerBox(
                     isLifecycleResumed = false
                     hasRenderedFirstFrame = false
                     runCatching {
-                        exoPlayer.pause()
-                        exoPlayer.stop()
-                        exoPlayer.clearVideoSurface()
+                        player.pause()
+                        player.stop()
+                        player.clearVideoSurface()
                         playerViewRef?.onPause()
                     }
                 }
                 else -> Unit
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
+        runCatching { lifecycleOwner.lifecycle.addObserver(observer) }
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
     }
 
     LaunchedEffect(exoPlayer, shouldPlay) {
-        exoPlayer.playWhenReady = shouldPlay
-        if (shouldPlay) {
-            if (exoPlayer.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
-                exoPlayer.prepare()
+        val player = exoPlayer ?: return@LaunchedEffect
+        runCatching {
+            player.playWhenReady = shouldPlay
+            if (shouldPlay) {
+                if (player.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
+                    player.prepare()
+                }
+                player.play()
+            } else {
+                player.pause()
             }
-            exoPlayer.play()
-        } else {
-            exoPlayer.pause()
         }
     }
 
     LaunchedEffect(exoPlayer, loop) {
-        exoPlayer.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        runCatching { exoPlayer?.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF }
     }
 
     LaunchedEffect(exoPlayer, targetScalingMode) {
-        exoPlayer.videoScalingMode = targetScalingMode
+        runCatching { exoPlayer?.videoScalingMode = targetScalingMode }
     }
 
     LaunchedEffect(exoPlayer, isMuted, forceMuteOriginalAudio) {
-        exoPlayer.volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
+        runCatching { exoPlayer?.volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f }
     }
 
     Box(
@@ -924,7 +946,7 @@ fun InAppVideoPlayerBox(
             )
         }
 
-        if (!hasError && cleanUrl.isNotBlank()) {
+        if (!hasError && cleanUrl.isNotBlank() && exoPlayer != null) {
             AndroidView(
                 factory = { ctx ->
                     val inflated = android.view.LayoutInflater.from(ctx)
@@ -1044,18 +1066,21 @@ fun InAppVideoPlayerBox(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null
                     ) {
+                        val player = exoPlayer ?: return@clickable
                         val nextPaused = !isUserPaused
                         isUserPaused = nextPaused
-                        if (nextPaused) {
-                            exoPlayer.pause()
-                            onPlayStateChanged?.invoke(false)
-                        } else {
-                            if (exoPlayer.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
-                                exoPlayer.prepare()
+                        runCatching {
+                            if (nextPaused) {
+                                player.pause()
+                                onPlayStateChanged?.invoke(false)
+                            } else {
+                                if (player.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
+                                    player.prepare()
+                                }
+                                player.playWhenReady = true
+                                player.play()
+                                onPlayStateChanged?.invoke(true)
                             }
-                            exoPlayer.playWhenReady = true
-                            exoPlayer.play()
-                            onPlayStateChanged?.invoke(true)
                         }
                     }
             )

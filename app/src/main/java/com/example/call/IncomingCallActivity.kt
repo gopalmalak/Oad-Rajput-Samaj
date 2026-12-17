@@ -79,12 +79,14 @@ class IncomingCallActivity : ComponentActivity() {
     private var callStatusListener: ListenerRegistration? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
         super.onCreate(savedInstanceState)
-        configureLockScreenWindowFlags()
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            )
+        }
+        runCatching { configureLockScreenWindowFlags() }
 
         val callId = intent.getStringExtra(SamajCallForegroundService.EXTRA_CALL_ID).orEmpty()
         val callerName = intent.getStringExtra(SamajCallForegroundService.EXTRA_CALLER_NAME).orEmpty().ifBlank { "समाज सदस्य" }

@@ -45,8 +45,12 @@
     <methods>;
 }
 -keep class com.example.data.** { *; }
--keep class com.example.call.WebRtcCallState { *; }
+-keep class com.example.call.** { *; }
+-keep class com.example.notifications.** { *; }
 -keep class com.example.viewmodel.SamajViewModel { *; }
+-keep class com.example.ui.components.AdMobConfig { *; }
+-keep class com.example.ui.components.AdMobInterstitialManager { *; }
+-keep class com.example.ui.components.MediaCreativeOverlayConfig { *; }
 
 -keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers class * {
@@ -137,6 +141,10 @@
 }
 -keep @com.google.firebase.firestore.IgnoreExtraProperties class * { *; }
 -keep class * extends com.google.firebase.messaging.FirebaseMessagingService { *; }
+-keep class com.google.firebase.firestore.** { *; }
+-keep class com.google.firebase.auth.** { *; }
+-keep class com.google.firebase.storage.** { *; }
+-keep class com.google.firebase.crashlytics.** { *; }
 -keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.protobuf.**
@@ -187,6 +195,12 @@
     @com.google.android.gms.common.annotation.KeepName *;
 }
 -keep class com.google.android.gms.dynamite.DynamiteModule { *; }
+-keep class com.google.android.gms.ads.MobileAds { *; }
+-keep class com.google.android.gms.ads.MobileAdsInitProvider { *; }
+-keep class com.google.android.gms.ads.AdActivity { *; }
+-keep class com.google.android.gms.ads.AdView { *; }
+-keep class com.google.android.gms.ads.interstitial.InterstitialAd { *; }
+-keep class com.google.android.gms.ads.initialization.** { *; }
 -dontwarn com.google.android.gms.ads.**
 -dontwarn com.google.ads.**
 -dontwarn com.google.android.gms.common.**
@@ -218,6 +232,9 @@
     public <init>(android.content.Context, android.util.AttributeSet);
     public <init>(android.content.Context, android.util.AttributeSet, int);
 }
+-keep class androidx.media3.exoplayer.** { *; }
+-keep class androidx.media3.common.** { *; }
+-keep class androidx.media3.datasource.** { *; }
 -dontwarn androidx.media3.**
 
 # ------------------------------------------------------------------------------

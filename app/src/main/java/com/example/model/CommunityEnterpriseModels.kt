@@ -966,10 +966,10 @@ data class AppMaintenanceConfig(
 
 // 2) Force Update Version Controller
 data class AppVersionControlConfig(
-    val currentClientVersionCode: Int = 15,
+    val currentClientVersionCode: Int = 17,
     val minimumSupportedVersionCode: Int = 1,
-    val latestPlayStoreVersionName: String = "1.0.14",
-    val releaseNotesHindi: String = "नवीनतम वंशावली, 6 एंटरप्राइज कंट्रोल सिस्टम्स, एवं वित्तीय पारदर्शिता अपडेट",
+    val latestPlayStoreVersionName: String = "1.0.17",
+    val releaseNotesHindi: String = "नवीनतम ब्लू टिक सब्सक्रिप्शन प्लान, वंशावली एवं सुरक्षा अपडेट",
     val isForceUpdateActive: Boolean = false,
     val playStoreUrl: String = "https://play.google.com/store/apps/details?id=com.aistudio.oadrajputsamaj.kxmzpq"
 )

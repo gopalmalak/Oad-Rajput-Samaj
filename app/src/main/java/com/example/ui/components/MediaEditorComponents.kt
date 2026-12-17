@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -565,6 +566,7 @@ fun InstagramStyleMediaEditorSection(
                         color = Color.Black.copy(alpha = 0.62f),
                         shape = CircleShape,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(30.dp)
                             .clickable { onRemoveMediaClick() }
                             .testTag("${testTagPrefix}_remove_media_btn")

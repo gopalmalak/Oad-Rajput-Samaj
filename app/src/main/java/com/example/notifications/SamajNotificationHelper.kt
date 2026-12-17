@@ -39,38 +39,42 @@ object SamajNotificationHelper {
 
     fun ensureNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-        val directChannel = NotificationChannel(
-            CHANNEL_DIRECT_CHAT,
-            "व्यक्तिगत चैट संदेश (Personal Chat)",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "व्यक्तिगत चैट में नए संदेशों की सूचना"
-            enableVibration(true)
+            val directChannel = NotificationChannel(
+                CHANNEL_DIRECT_CHAT,
+                "व्यक्तिगत चैट संदेश (Personal Chat)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "व्यक्तिगत चैट में नए संदेशों की सूचना"
+                enableVibration(true)
+            }
+
+            val groupChannel = NotificationChannel(
+                CHANNEL_GROUP_CHAT,
+                "राज्य व ज़िला ग्रुप चैट (Group Chat)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "राज्य व ज़िला समाज ग्रुप के नए संदेशों की सूचना"
+                enableVibration(true)
+            }
+
+            val socialChannel = NotificationChannel(
+                CHANNEL_SOCIAL_UPDATES,
+                "समाज पोस्ट व रील्स (Posts & Reels)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "समाज की नई पोस्ट और रील्स की सूचना"
+                enableVibration(true)
+            }
+
+            nm.createNotificationChannel(directChannel)
+            nm.createNotificationChannel(groupChannel)
+            nm.createNotificationChannel(socialChannel)
+        }.onFailure { t ->
+            Log.w(TAG, "ensureNotificationChannels warning: ${t.message}")
         }
-
-        val groupChannel = NotificationChannel(
-            CHANNEL_GROUP_CHAT,
-            "राज्य व ज़िला ग्रुप चैट (Group Chat)",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "राज्य व ज़िला समाज ग्रुप के नए संदेशों की सूचना"
-            enableVibration(true)
-        }
-
-        val socialChannel = NotificationChannel(
-            CHANNEL_SOCIAL_UPDATES,
-            "समाज पोस्ट व रील्स (Posts & Reels)",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "समाज की नई पोस्ट और रील्स की सूचना"
-            enableVibration(true)
-        }
-
-        nm.createNotificationChannel(directChannel)
-        nm.createNotificationChannel(groupChannel)
-        nm.createNotificationChannel(socialChannel)
     }
 
     private fun canPostNotifications(context: Context): Boolean {

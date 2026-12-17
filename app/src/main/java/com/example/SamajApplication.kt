@@ -48,50 +48,59 @@ class SamajApplication : Application(), ImageLoaderFactory {
         }
 
         // Automatic lifecycle-aware memory cleanup whenever all activities are stopped (backgrounded)
-        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: Activity) {
-                startedActivityCount++
-            }
-
-            override fun onActivityStopped(activity: Activity) {
-                startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
-                if (startedActivityCount == 0) {
-                    // App went to background - release unused bitmap and media caches
-                    trimAppMemoryCaches(clearAds = true)
+        runCatching {
+            registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) {
+                    runCatching { startedActivityCount++ }
                 }
-            }
 
-            override fun onActivityDestroyed(activity: Activity) {
-                trimAppMemoryCaches(clearAds = false)
-            }
+                override fun onActivityStopped(activity: Activity) {
+                    runCatching {
+                        startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+                        if (startedActivityCount == 0) {
+                            trimAppMemoryCaches(clearAds = true)
+                        }
+                    }
+                }
 
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-            override fun onActivityResumed(activity: Activity) {}
-            override fun onActivityPaused(activity: Activity) {}
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-        })
+                override fun onActivityDestroyed(activity: Activity) {
+                    runCatching { trimAppMemoryCaches(clearAds = false) }
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+                override fun onActivityResumed(activity: Activity) {}
+                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            })
+        }.onFailure { t ->
+            Log.w(TAG, "ActivityLifecycleCallbacks registration warning: ${t.message}")
+        }
     }
 
     override fun newImageLoader(): ImageLoader {
-        return ImageLoader.Builder(this)
-            .memoryCache {
-                MemoryCache.Builder(this)
-                    .maxSizePercent(0.10)
-                    .strongReferencesEnabled(true)
-                    .weakReferencesEnabled(false)
-                    .build()
-            }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(File(cacheDir, "coil_image_cache"))
-                    .maxSizeBytes(20L * 1024L * 1024L)
-                    .build()
-            }
-            .allowRgb565(true)
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .respectCacheHeaders(false)
-            .crossfade(100)
-            .build()
+        return runCatching {
+            ImageLoader.Builder(this)
+                .memoryCache {
+                    MemoryCache.Builder(this)
+                        .maxSizePercent(0.10)
+                        .strongReferencesEnabled(true)
+                        .weakReferencesEnabled(false)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(cacheDir, "coil_image_cache"))
+                        .maxSizeBytes(20L * 1024L * 1024L)
+                        .build()
+                }
+                .allowRgb565(true)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .respectCacheHeaders(false)
+                .crossfade(100)
+                .build()
+        }.getOrElse {
+            ImageLoader(this)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -128,8 +137,10 @@ class SamajApplication : Application(), ImageLoaderFactory {
          * across screen transitions, dialog closes, and tab switches.
          */
         fun releaseMemoryCaches(context: Context, clearAds: Boolean = false) {
-            val app = context.applicationContext as? SamajApplication
-            app?.trimAppMemoryCaches(clearAds = clearAds)
+            runCatching {
+                val app = context.applicationContext as? SamajApplication
+                app?.trimAppMemoryCaches(clearAds = clearAds)
+            }
         }
         private val initLock = Any()
 

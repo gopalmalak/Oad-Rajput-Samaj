@@ -15,6 +15,7 @@ import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
 import com.example.model.BlueTickPlan
+import com.example.model.BlueTickPlansCatalog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +30,8 @@ import kotlin.coroutines.resume
 
 data class BlueTickBillingProductInfo(
     val productId: String,
+    val basePlanId: String = "",
+    val offerToken: String = "",
     val formattedPrice: String,
     val productType: String,
     val title: String
@@ -39,12 +42,23 @@ data class BlueTickBillingSnapshot(
     val isQueryingProducts: Boolean = false,
     val storeProductsById: Map<String, BlueTickBillingProductInfo> = emptyMap(),
     val statusMessage: String? = null
-)
+) {
+    fun lookupStoreProduct(productId: String, basePlanId: String = ""): BlueTickBillingProductInfo? {
+        val cleanProduct = productId.trim()
+        val cleanBase = basePlanId.trim()
+        if (cleanProduct.isBlank()) return null
+        if (cleanBase.isNotBlank()) {
+            storeProductsById[BlueTickPlansCatalog.catalogKey(cleanProduct, cleanBase)]?.let { return it }
+        }
+        return storeProductsById[cleanProduct]
+    }
+}
 
 /**
  * Google Play Billing Library (v8.x) integration for Blue Tick subscriptions & plans.
- * Supports SUBS (recurring/prepaid subscriptions) with INAPP fallback, automatic service
- * reconnection, pending purchase restoration, and trusted post-purchase acknowledgement.
+ * Supports single subscription product (`blue_tick_membership`) with multiple Base Plans
+ * (`plan-1-month`, `plan-6-months`, `plan-1-year`) as well as INAPP fallback, automatic
+ * service reconnection, pending purchase restoration, and trusted post-purchase verification.
  */
 class BlueTickBillingManager(
     context: Context,
@@ -62,25 +76,40 @@ class BlueTickBillingManager(
     private val _snapshot = MutableStateFlow(BlueTickBillingSnapshot())
     val snapshot: StateFlow<BlueTickBillingSnapshot> = _snapshot.asStateFlow()
 
-    private val rawProductDetailsById = mutableMapOf<String, ProductDetails>()
+    private val rawProductDetailsById = java.util.concurrent.ConcurrentHashMap<String, ProductDetails>()
+    @Volatile
     private var lastRequestedProductIds: List<String> = emptyList()
 
-    private val billingClient: BillingClient = BillingClient.newBuilder(appContext)
-        .setListener(this)
-        .enablePendingPurchases(
-            PendingPurchasesParams.newBuilder()
-                .enableOneTimeProducts()
-                .enablePrepaidPlans()
-                .build()
-        )
-        .enableAutoServiceReconnection()
-        .build()
+    private val billingClient: BillingClient? = runCatching {
+        BillingClient.newBuilder(appContext)
+            .setListener(this)
+            .enablePendingPurchases(
+                PendingPurchasesParams.newBuilder()
+                    .enableOneTimeProducts()
+                    .enablePrepaidPlans()
+                    .build()
+            )
+            .enableAutoServiceReconnection()
+            .build()
+    }.onFailure { t ->
+        Log.w(TAG, "BillingClient creation warning (non-Play/restricted device): ${t.message}")
+    }.getOrNull()
 
     fun connectAndQuery(productIds: List<String>) {
         val cleanIds = productIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         lastRequestedProductIds = cleanIds
 
-        if (billingClient.isReady) {
+        val client = billingClient
+        if (client == null) {
+            _snapshot.value = _snapshot.value.copy(
+                isConnected = false,
+                statusMessage = "गूगल प्ले बिलिंग इस डिवाइस पर उपलब्ध नहीं है।"
+            )
+            return
+        }
+
+        val ready = runCatching { client.isReady }.getOrDefault(false)
+        if (ready) {
             _snapshot.value = _snapshot.value.copy(isConnected = true)
             if (cleanIds.isNotEmpty()) {
                 refreshProductsAndExistingPurchases(cleanIds)
@@ -89,24 +118,30 @@ class BlueTickBillingManager(
         }
 
         try {
-            billingClient.startConnection(object : BillingClientStateListener {
+            client.startConnection(object : BillingClientStateListener {
                 override fun onBillingSetupFinished(billingResult: BillingResult) {
-                    if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                        _snapshot.value = _snapshot.value.copy(
-                            isConnected = true,
-                            statusMessage = null
-                        )
-                        refreshProductsAndExistingPurchases(lastRequestedProductIds)
-                    } else {
-                        _snapshot.value = _snapshot.value.copy(
-                            isConnected = false,
-                            statusMessage = "गूगल प्ले बिलिंग उपलब्ध नहीं है (${billingResult.debugMessage.ifBlank { "कोड ${billingResult.responseCode}" }})।"
-                        )
+                    runCatching {
+                        if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                            _snapshot.value = _snapshot.value.copy(
+                                isConnected = true,
+                                statusMessage = null
+                            )
+                            refreshProductsAndExistingPurchases(lastRequestedProductIds)
+                        } else {
+                            _snapshot.value = _snapshot.value.copy(
+                                isConnected = false,
+                                statusMessage = "गूगल प्ले बिलिंग उपलब्ध नहीं है (${billingResult.debugMessage.ifBlank { "कोड ${billingResult.responseCode}" }})।"
+                            )
+                        }
+                    }.onFailure { t ->
+                        Log.w(TAG, "onBillingSetupFinished warning: ${t.message}")
                     }
                 }
 
                 override fun onBillingServiceDisconnected() {
-                    _snapshot.value = _snapshot.value.copy(isConnected = false)
+                    runCatching {
+                        _snapshot.value = _snapshot.value.copy(isConnected = false)
+                    }
                 }
             })
         } catch (t: Throwable) {
@@ -120,46 +155,71 @@ class BlueTickBillingManager(
 
     private fun refreshProductsAndExistingPurchases(productIds: List<String>) {
         scope.launch {
-            if (productIds.isNotEmpty()) {
-                queryProductDetailsInternal(productIds)
+            runCatching {
+                if (productIds.isNotEmpty()) {
+                    queryProductDetailsInternal(productIds)
+                }
+                restoreActivePurchasesInternal()
+            }.onFailure { t ->
+                Log.w(TAG, "refreshProductsAndExistingPurchases warning: ${t.message}")
+                _snapshot.value = _snapshot.value.copy(isQueryingProducts = false)
             }
-            restoreActivePurchasesInternal()
         }
     }
 
     private suspend fun queryProductDetailsInternal(productIds: List<String>) {
-        if (!billingClient.isReady || productIds.isEmpty()) return
+        val client = billingClient ?: return
+        val ready = runCatching { client.isReady }.getOrDefault(false)
+        if (!ready || productIds.isEmpty()) return
         _snapshot.value = _snapshot.value.copy(isQueryingProducts = true)
 
         val resolvedMap = mutableMapOf<String, BlueTickBillingProductInfo>()
-        // 1. Query SUBS products first
-        val subsDetails = queryDetailsForType(productIds, BillingClient.ProductType.SUBS)
+        val resolvedSubsProductIds = mutableSetOf<String>()
+
+        // 1. Query SUBS products first and index EVERY Base Plan offer by "productId:basePlanId"
+        val subsDetails = queryDetailsForType(client, productIds, BillingClient.ProductType.SUBS)
         subsDetails.forEach { details ->
             rawProductDetailsById[details.productId] = details
-            val price = details.subscriptionOfferDetails
-                ?.firstOrNull()
-                ?.pricingPhases
-                ?.pricingPhaseList
-                ?.firstOrNull()
-                ?.formattedPrice
+            resolvedSubsProductIds += details.productId
+
+            val offersByBasePlan = details.subscriptionOfferDetails
                 .orEmpty()
-            resolvedMap[details.productId] = BlueTickBillingProductInfo(
-                productId = details.productId,
-                formattedPrice = price,
-                productType = BillingClient.ProductType.SUBS,
-                title = details.name
-            )
+                .groupBy { it.basePlanId.trim() }
+
+            offersByBasePlan.forEach { (basePlanId, offers) ->
+                // Prefer standard base-plan offer (offerId == null/blank) for canonical recurring price & token
+                val selectedOffer = offers.firstOrNull { it.offerId.isNullOrBlank() } ?: offers.firstOrNull()
+                if (selectedOffer != null) {
+                    val phases = selectedOffer.pricingPhases.pricingPhaseList
+                    val price = phases.lastOrNull()?.formattedPrice?.takeIf { it.isNotBlank() }
+                        ?: phases.firstOrNull()?.formattedPrice.orEmpty()
+                    val info = BlueTickBillingProductInfo(
+                        productId = details.productId,
+                        basePlanId = basePlanId,
+                        offerToken = selectedOffer.offerToken,
+                        formattedPrice = price,
+                        productType = BillingClient.ProductType.SUBS,
+                        title = details.name
+                    )
+                    resolvedMap[BlueTickPlansCatalog.catalogKey(details.productId, basePlanId)] = info
+                    if (offersByBasePlan.size == 1) {
+                        resolvedMap[details.productId] = info
+                    }
+                }
+            }
         }
 
         // 2. Fallback to INAPP for any product IDs configured as one-time products in Play Console
-        val remainingIds = productIds.filter { it !in resolvedMap.keys }
+        val remainingIds = productIds.filter { it !in resolvedSubsProductIds }
         if (remainingIds.isNotEmpty()) {
-            val inAppDetails = queryDetailsForType(remainingIds, BillingClient.ProductType.INAPP)
+            val inAppDetails = queryDetailsForType(client, remainingIds, BillingClient.ProductType.INAPP)
             inAppDetails.forEach { details ->
                 rawProductDetailsById[details.productId] = details
                 val price = details.oneTimePurchaseOfferDetails?.formattedPrice.orEmpty()
                 resolvedMap[details.productId] = BlueTickBillingProductInfo(
                     productId = details.productId,
+                    basePlanId = "",
+                    offerToken = "",
                     formattedPrice = price,
                     productType = BillingClient.ProductType.INAPP,
                     title = details.name
@@ -167,33 +227,42 @@ class BlueTickBillingManager(
             }
         }
 
-        _snapshot.value = _snapshot.value.copy(
+        val currentSnapshot = _snapshot.value
+        _snapshot.value = currentSnapshot.copy(
             isQueryingProducts = false,
-            storeProductsById = resolvedMap
+            storeProductsById = currentSnapshot.storeProductsById + resolvedMap
         )
     }
 
     private suspend fun queryDetailsForType(
+        client: BillingClient,
         productIds: List<String>,
         productType: String
     ): List<ProductDetails> = suspendCancellableCoroutine { cont ->
-        val products = productIds.map { id ->
-            QueryProductDetailsParams.Product.newBuilder()
-                .setProductId(id)
-                .setProductType(productType)
+        try {
+            val products = productIds.map { id ->
+                QueryProductDetailsParams.Product.newBuilder()
+                    .setProductId(id)
+                    .setProductType(productType)
+                    .build()
+            }
+            val params = QueryProductDetailsParams.newBuilder()
+                .setProductList(products)
                 .build()
-        }
-        val params = QueryProductDetailsParams.newBuilder()
-            .setProductList(products)
-            .build()
 
-        billingClient.queryProductDetailsAsync(params) { billingResult, result ->
-            if (cont.isActive) {
-                if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                    cont.resume(result.productDetailsList)
-                } else {
-                    cont.resume(emptyList())
+            client.queryProductDetailsAsync(params) { billingResult, result ->
+                if (cont.isActive) {
+                    if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                        cont.resume(result.productDetailsList)
+                    } else {
+                        cont.resume(emptyList())
+                    }
                 }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "queryDetailsForType($productType) warning: ${t.message}")
+            if (cont.isActive) {
+                cont.resume(emptyList())
             }
         }
     }
@@ -203,6 +272,9 @@ class BlueTickBillingManager(
         plan: BlueTickPlan,
         userUid: String
     ): Result<Unit> {
+        if (activity.isFinishing || activity.isDestroyed) {
+            return Result.failure(IllegalStateException("पेमेंट स्क्रीन वर्तमान में उपलब्ध नहीं है।"))
+        }
         if (!plan.isActive) {
             return Result.failure(IllegalStateException("यह प्लान वर्तमान में बंद (Inactive) है।"))
         }
@@ -210,8 +282,11 @@ class BlueTickBillingManager(
         if (productId.isBlank()) {
             return Result.failure(IllegalArgumentException("इस प्लान के लिए Google Play Product ID सेट नहीं है।"))
         }
+        val targetBasePlanId = plan.resolvedGooglePlayBasePlanId
 
-        if (!billingClient.isReady) {
+        val client = billingClient
+        val ready = client != null && runCatching { client.isReady }.getOrDefault(false)
+        if (client == null || !ready) {
             connectAndQuery(listOf(productId))
             return Result.failure(
                 IllegalStateException("गूगल प्ले बिलिंग से कनेक्ट नहीं हो सका। कृपया Play Store लॉगिन व इंटरनेट जाँचें।")
@@ -234,13 +309,25 @@ class BlueTickBillingManager(
             .setProductDetails(details)
 
         if (details.productType == BillingClient.ProductType.SUBS) {
-            val offerToken = details.subscriptionOfferDetails?.firstOrNull()?.offerToken
-            if (offerToken.isNullOrBlank()) {
+            val allOffers = details.subscriptionOfferDetails.orEmpty()
+            val selectedOffer = if (targetBasePlanId.isNotBlank()) {
+                val matchingBaseOffers = allOffers.filter {
+                    it.basePlanId.equals(targetBasePlanId, ignoreCase = true)
+                }
+                matchingBaseOffers.firstOrNull { it.offerId.isNullOrBlank() }
+                    ?: matchingBaseOffers.firstOrNull()
+            } else {
+                allOffers.firstOrNull { it.offerId.isNullOrBlank() }
+                    ?: allOffers.firstOrNull()
+            }
+
+            if (selectedOffer == null || selectedOffer.offerToken.isBlank()) {
+                val missingLabel = targetBasePlanId.ifBlank { productId }
                 return Result.failure(
-                    IllegalStateException("इस सब्सक्रिप्शन प्लान का Play Store ऑफ़र टोकन उपलब्ध नहीं है।")
+                    IllegalStateException("Google Play पर बेस प्लान ($missingLabel) का ऑफ़र टोकन सक्रिय नहीं मिला।")
                 )
             }
-            pdParamsBuilder.setOfferToken(offerToken)
+            pdParamsBuilder.setOfferToken(selectedOffer.offerToken)
         }
 
         val flowParamsBuilder = BillingFlowParams.newBuilder()
@@ -248,11 +335,31 @@ class BlueTickBillingManager(
 
         if (userUid.isNotBlank()) {
             flowParamsBuilder.setObfuscatedAccountId(userUid.take(64))
-            flowParamsBuilder.setObfuscatedProfileId(plan.id.take(64))
+        }
+        val encodedProfile = listOf(plan.id.take(36), targetBasePlanId.take(26))
+            .filter { it.isNotBlank() }
+            .joinToString("|")
+        if (encodedProfile.isNotBlank()) {
+            flowParamsBuilder.setObfuscatedProfileId(encodedProfile.take(64))
         }
 
-        val launchResult = withContext(Dispatchers.Main.immediate) {
-            billingClient.launchBillingFlow(activity, flowParamsBuilder.build())
+        val launchResult = try {
+            withContext(Dispatchers.Main.immediate) {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    null
+                } else {
+                    client.launchBillingFlow(activity, flowParamsBuilder.build())
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "launchBillingFlow exception: ${t.message}")
+            return Result.failure(
+                IllegalStateException("पेमेंट स्क्रीन खोलने में समस्या आई: ${t.message ?: "अज्ञात त्रुटि"}")
+            )
+        }
+
+        if (launchResult == null) {
+            return Result.failure(IllegalStateException("पेमेंट स्क्रीन बंद हो गई। कृपया पुनः प्रयास करें।"))
         }
 
         return if (launchResult.responseCode == BillingClient.BillingResponseCode.OK) {
@@ -270,94 +377,117 @@ class BlueTickBillingManager(
         billingResult: BillingResult,
         purchases: MutableList<Purchase>?
     ) {
-        when (billingResult.responseCode) {
-            BillingClient.BillingResponseCode.OK -> {
-                purchases.orEmpty().forEach { purchase ->
-                    when (purchase.purchaseState) {
-                        Purchase.PurchaseState.PURCHASED -> {
-                            onPurchaseReadyForVerification(purchase)
+        runCatching {
+            when (billingResult.responseCode) {
+                BillingClient.BillingResponseCode.OK -> {
+                    purchases.orEmpty().forEach { purchase ->
+                        when (purchase.purchaseState) {
+                            Purchase.PurchaseState.PURCHASED -> {
+                                onPurchaseReadyForVerification(purchase)
+                            }
+                            Purchase.PurchaseState.PENDING -> {
+                                onBillingStatusEvent(
+                                    "⏳ भुगतान पेंडिंग है। Play Store द्वारा कन्फर्म होते ही ब्लू टिक सक्रिय हो जाएगा।"
+                                )
+                            }
+                            else -> Unit
                         }
-                        Purchase.PurchaseState.PENDING -> {
-                            onBillingStatusEvent(
-                                "⏳ भुगतान पेंडिंग है। Play Store द्वारा कन्फर्म होते ही ब्लू टिक सक्रिय हो जाएगा।"
-                            )
-                        }
-                        else -> Unit
                     }
                 }
-            }
-            BillingClient.BillingResponseCode.USER_CANCELED -> {
-                onBillingStatusEvent("ℹ️ भुगतान रद्द किया गया। आप बिना प्लान के भी ऐप का पूरा उपयोग जारी रख सकते हैं।")
-            }
-            BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
-                scope.launch {
-                    restoreActivePurchasesInternal()
+                BillingClient.BillingResponseCode.USER_CANCELED -> {
+                    onBillingStatusEvent("ℹ️ भुगतान रद्द किया गया। आप बिना प्लान के भी ऐप का पूरा उपयोग जारी रख सकते हैं।")
+                }
+                BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
+                    scope.launch {
+                        runCatching { restoreActivePurchasesInternal() }
+                    }
+                }
+                else -> {
+                    onBillingStatusEvent(
+                        "⚠️ गूगल प्ले भुगतान त्रुटि: ${billingResult.debugMessage.ifBlank { "कोड ${billingResult.responseCode}" }}"
+                    )
                 }
             }
-            else -> {
-                onBillingStatusEvent(
-                    "⚠️ गूगल प्ले भुगतान त्रुटि: ${billingResult.debugMessage.ifBlank { "कोड ${billingResult.responseCode}" }}"
-                )
-            }
+        }.onFailure { t ->
+            Log.w(TAG, "onPurchasesUpdated warning: ${t.message}")
         }
     }
 
     suspend fun acknowledgePurchase(purchaseToken: String): Result<Unit> {
-        if (!billingClient.isReady || purchaseToken.isBlank()) {
+        val client = billingClient
+        val ready = client != null && runCatching { client.isReady }.getOrDefault(false)
+        if (client == null || !ready || purchaseToken.isBlank()) {
             return Result.failure(IllegalStateException("BillingClient तैयार नहीं है।"))
         }
         return suspendCancellableCoroutine { cont ->
-            val params = AcknowledgePurchaseParams.newBuilder()
-                .setPurchaseToken(purchaseToken)
-                .build()
-            billingClient.acknowledgePurchase(params) { result ->
-                if (cont.isActive) {
-                    if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                        cont.resume(Result.success(Unit))
-                    } else {
-                        cont.resume(
-                            Result.failure(
-                                IllegalStateException("Acknowledge failed: ${result.debugMessage}")
+            try {
+                val params = AcknowledgePurchaseParams.newBuilder()
+                    .setPurchaseToken(purchaseToken)
+                    .build()
+                client.acknowledgePurchase(params) { result ->
+                    if (cont.isActive) {
+                        if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                            cont.resume(Result.success(Unit))
+                        } else {
+                            cont.resume(
+                                Result.failure(
+                                    IllegalStateException("Acknowledge failed: ${result.debugMessage}")
+                                )
                             )
-                        )
+                        }
                     }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "acknowledgePurchase exception: ${t.message}")
+                if (cont.isActive) {
+                    cont.resume(Result.failure(t))
                 }
             }
         }
     }
 
     private suspend fun restoreActivePurchasesInternal() {
-        if (!billingClient.isReady) return
-        val subsPurchases = queryPurchasesForType(BillingClient.ProductType.SUBS)
-        val inAppPurchases = queryPurchasesForType(BillingClient.ProductType.INAPP)
+        val client = billingClient ?: return
+        val ready = runCatching { client.isReady }.getOrDefault(false)
+        if (!ready) return
+        val subsPurchases = queryPurchasesForType(client, BillingClient.ProductType.SUBS)
+        val inAppPurchases = queryPurchasesForType(client, BillingClient.ProductType.INAPP)
         (subsPurchases + inAppPurchases)
             .filter { it.purchaseState == Purchase.PurchaseState.PURCHASED && !it.isAcknowledged }
             .forEach { purchase ->
-                onPurchaseReadyForVerification(purchase)
+                runCatching { onPurchaseReadyForVerification(purchase) }
             }
     }
 
-    private suspend fun queryPurchasesForType(productType: String): List<Purchase> =
+    private suspend fun queryPurchasesForType(client: BillingClient, productType: String): List<Purchase> =
         suspendCancellableCoroutine { cont ->
-            val params = QueryPurchasesParams.newBuilder()
-                .setProductType(productType)
-                .build()
-            billingClient.queryPurchasesAsync(params) { billingResult, list ->
-                if (cont.isActive) {
-                    if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                        cont.resume(list)
-                    } else {
-                        cont.resume(emptyList())
+            try {
+                val params = QueryPurchasesParams.newBuilder()
+                    .setProductType(productType)
+                    .build()
+                client.queryPurchasesAsync(params) { billingResult, list ->
+                    if (cont.isActive) {
+                        if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                            cont.resume(list)
+                        } else {
+                            cont.resume(emptyList())
+                        }
                     }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "queryPurchasesForType($productType) warning: ${t.message}")
+                if (cont.isActive) {
+                    cont.resume(emptyList())
                 }
             }
         }
 
     fun release() {
-        scope.cancel()
+        runCatching { scope.cancel() }
         runCatching {
-            if (billingClient.isReady) {
-                billingClient.endConnection()
+            val client = billingClient
+            if (client != null && client.isReady) {
+                client.endConnection()
             }
         }
     }

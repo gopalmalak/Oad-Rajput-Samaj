@@ -144,7 +144,7 @@ fun BlueTickSubscriptionDialog(
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(48.dp)
                                 .testTag("blue_tick_dialog_close_button")
                         ) {
                             Icon(
@@ -260,7 +260,7 @@ fun BlueTickSubscriptionDialog(
                                 if (statusMessage != null) {
                                     IconButton(
                                         onClick = onDismissStatus,
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
@@ -319,7 +319,11 @@ fun BlueTickSubscriptionDialog(
                         }
                     } else {
                         activePlans.forEach { plan ->
-                            val storeInfo = billingSnapshot.storeProductsById[plan.googlePlayProductId]
+                            val resolvedBasePlan = plan.resolvedGooglePlayBasePlanId
+                            val storeInfo = billingSnapshot.lookupStoreProduct(
+                                productId = plan.googlePlayProductId,
+                                basePlanId = resolvedBasePlan
+                            )
                             val displayPrice = storeInfo?.formattedPrice?.takeIf { it.isNotBlank() }
                                 ?: plan.formattedPrice
 
@@ -371,8 +375,11 @@ fun BlueTickSubscriptionDialog(
                                                     }
                                                 }
                                             }
+                                            val playIdMeta = listOf(plan.googlePlayProductId, resolvedBasePlan)
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" • ")
                                             Text(
-                                                text = "अवधि: ${plan.formattedDurationHindi} • ID: ${plan.googlePlayProductId}",
+                                                text = "अवधि: ${plan.formattedDurationHindi} • $playIdMeta",
                                                 fontSize = 11.sp,
                                                 color = TextMutedBrown
                                             )

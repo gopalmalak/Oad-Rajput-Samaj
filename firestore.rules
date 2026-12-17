@@ -113,6 +113,7 @@ service cloud.firestore {
         && data.durationDays is int && data.durationDays > 0 && data.durationDays <= 3660
         && data.priceInr is int && data.priceInr >= 0 && data.priceInr <= 1000000
         && isNonEmptyString(data.googlePlayProductId, 128)
+        && isOptionalString(data, 'googlePlayBasePlanId', 128)
         && data.isActive is bool
         && isOptionalString(data, 'descriptionHindi', 300)
         && isOptionalString(data, 'badgeTag', 64)
@@ -127,6 +128,7 @@ service cloud.firestore {
         && isNonEmptyString(data.planName, 120)
         && data.durationDays is int && data.durationDays > 0 && data.durationDays <= 3660
         && isNonEmptyString(data.productId, 128)
+        && isOptionalString(data, 'basePlanId', 128)
         && isNonEmptyString(data.orderId, 160)
         && isNonEmptyString(data.purchaseToken, 512)
         && data.verifiedSource in ['PLAY_BILLING', 'SUPER_ADMIN']

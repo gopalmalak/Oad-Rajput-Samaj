@@ -184,14 +184,18 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            )
-        )
         super.onCreate(savedInstanceState)
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.light(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT
+                )
+            )
+        }.onFailure { t ->
+            android.util.Log.w("MainActivity", "enableEdgeToEdge warning: ${t.message}")
+        }
 
         // Initialize default FirebaseApp FIRST inside try-catch (with FirebaseOptions fallback)
         try {
@@ -211,8 +215,9 @@ class MainActivity : ComponentActivity() {
         playInAppUpdateController = updateController
         runCatching { updateController?.checkForFlexibleUpdate(isManualCheck = false) }
 
-        // Prepare WebView cache directories and initialize MobileAds safely once on IO thread
+        // Prepare WebView cache directories on IO thread, then initialize MobileAds safely on Main Looper
         lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { AdMobConfig.prepareWebViewCacheDirectories(applicationContext) }
             runCatching { AdMobConfig.initializeSdkSafely(applicationContext) }
         }
 
@@ -252,9 +257,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        handleCallActionIntent(intent)
-        handleNotificationDeepLinkIntent(intent)
+        runCatching { setIntent(intent) }
+        runCatching { handleCallActionIntent(intent) }
+        runCatching { handleNotificationDeepLinkIntent(intent) }
     }
 
     private fun handleCallActionIntent(intent: Intent?) {
@@ -286,7 +291,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         // Release unused bitmap and media caches when MainActivity is stopped / in background
-        SamajApplication.releaseMemoryCaches(this, clearAds = true)
+        runCatching { SamajApplication.releaseMemoryCaches(this, clearAds = true) }
     }
 
     @Suppress("DEPRECATION")
@@ -296,11 +301,13 @@ class MainActivity : ComponentActivity() {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
-            SamajApplication.releaseMemoryCaches(
-                this,
-                clearAds = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-                    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            )
+            runCatching {
+                SamajApplication.releaseMemoryCaches(
+                    this,
+                    clearAds = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                        level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                )
+            }
         }
     }
 
@@ -308,7 +315,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             playInAppUpdateController?.release()
         }
-        SamajApplication.releaseMemoryCaches(this, clearAds = true)
+        runCatching { SamajApplication.releaseMemoryCaches(this, clearAds = true) }
         super.onDestroy()
     }
 }
@@ -1064,7 +1071,11 @@ fun OadRajputSamajAppRoot(
             releaseNotesHindi = uiState.versionControlConfig.releaseNotesHindi,
             playStoreUrl = uiState.versionControlConfig.playStoreUrl,
             onSimulateUpdateToLatest = {
-                samajViewModel.setSimulatedClientVersionCode(12)
+                val targetCode = maxOf(
+                    BuildConfig.VERSION_CODE,
+                    uiState.versionControlConfig.minimumSupportedVersionCode
+                )
+                samajViewModel.setSimulatedClientVersionCode(targetCode)
             }
         )
     }

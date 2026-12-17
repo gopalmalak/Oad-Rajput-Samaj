@@ -157,12 +157,26 @@ data class BlueTickPlan(
     val durationDays: Int,
     val priceInr: Int,
     val googlePlayProductId: String,
+    val googlePlayBasePlanId: String = "",
     val isActive: Boolean = true,
     val descriptionHindi: String = "",
     val badgeTag: String = "",
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
 ) {
+    val resolvedGooglePlayBasePlanId: String
+        get() = BlueTickPlansCatalog.inferBasePlanId(
+            planId = id,
+            durationDays = durationDays,
+            explicitBasePlanId = googlePlayBasePlanId
+        )
+
+    val storeCatalogKey: String
+        get() = BlueTickPlansCatalog.catalogKey(
+            productId = googlePlayProductId,
+            basePlanId = resolvedGooglePlayBasePlanId
+        )
+
     val formattedPrice: String
         get() = if (priceInr <= 0) "निःशुल्क" else "₹$priceInr"
 
@@ -182,6 +196,7 @@ data class BlueTickVerificationRecord(
     val planName: String,
     val durationDays: Int,
     val productId: String,
+    val basePlanId: String = "",
     val orderId: String,
     val purchaseToken: String,
     val verifiedSource: String,
@@ -193,14 +208,19 @@ data class BlueTickVerificationRecord(
 
 object BlueTickPlansCatalog {
     const val DAY_IN_MILLIS = 24L * 60L * 60L * 1000L
+    const val MEMBERSHIP_PRODUCT_ID = "blue_tick_membership"
+    const val BASE_PLAN_1_MONTH = "plan-1-month"
+    const val BASE_PLAN_6_MONTHS = "plan-6-months"
+    const val BASE_PLAN_1_YEAR = "plan-1-year"
 
     val defaultPlans: List<BlueTickPlan> = listOf(
         BlueTickPlan(
             id = "plan_1_month",
             name = "1 Month Blue Tick",
             durationDays = 30,
-            priceInr = 99,
-            googlePlayProductId = "oad_blue_tick_1m",
+            priceInr = 49,
+            googlePlayProductId = MEMBERSHIP_PRODUCT_ID,
+            googlePlayBasePlanId = BASE_PLAN_1_MONTH,
             isActive = true,
             descriptionHindi = "प्रोफ़ाइल, पोस्ट, रील, डायरेक्टरी व चैट में 30 दिनों तक वेरिफाइड ब्लू टिक बैज।",
             badgeTag = "मासिक प्लान"
@@ -210,7 +230,8 @@ object BlueTickPlansCatalog {
             name = "6 Months Blue Tick",
             durationDays = 180,
             priceInr = 499,
-            googlePlayProductId = "oad_blue_tick_6m",
+            googlePlayProductId = MEMBERSHIP_PRODUCT_ID,
+            googlePlayBasePlanId = BASE_PLAN_6_MONTHS,
             isActive = true,
             descriptionHindi = "180 दिनों तक निरंतर वेरिफाइड ब्लू टिक पहचान और समाज में विश्वसनीयता।",
             badgeTag = "लोकप्रिय (बचत)"
@@ -219,13 +240,76 @@ object BlueTickPlansCatalog {
             id = "plan_1_year",
             name = "1 Year Blue Tick",
             durationDays = 365,
-            priceInr = 899,
-            googlePlayProductId = "oad_blue_tick_1y",
+            priceInr = 999,
+            googlePlayProductId = MEMBERSHIP_PRODUCT_ID,
+            googlePlayBasePlanId = BASE_PLAN_1_YEAR,
             isActive = true,
             descriptionHindi = "पूरे 365 दिनों के लिए वार्षिक वेरिफाइड ब्लू टिक सदस्यता प्लान।",
             badgeTag = "सर्वश्रेष्ठ मूल्य"
         )
     )
+
+    fun catalogKey(productId: String, basePlanId: String = ""): String {
+        val cleanProduct = productId.trim()
+        val cleanBase = basePlanId.trim()
+        return if (cleanProduct.isNotBlank() && cleanBase.isNotBlank()) {
+            "$cleanProduct:$cleanBase"
+        } else {
+            cleanProduct
+        }
+    }
+
+    fun inferBasePlanId(planId: String, durationDays: Int, explicitBasePlanId: String = ""): String {
+        val cleanExplicit = explicitBasePlanId.trim()
+        if (cleanExplicit.isNotBlank()) return cleanExplicit
+        return when {
+            planId == "plan_1_month" || durationDays == 30 -> BASE_PLAN_1_MONTH
+            planId == "plan_6_months" || durationDays == 180 -> BASE_PLAN_6_MONTHS
+            planId == "plan_1_year" || durationDays == 365 -> BASE_PLAN_1_YEAR
+            else -> ""
+        }
+    }
+
+    fun normalizeLegacyDefaultPlan(plan: BlueTickPlan): BlueTickPlan {
+        val product = plan.googlePlayProductId.trim()
+        val base = plan.googlePlayBasePlanId.trim()
+        return when {
+            product == "oad_blue_tick_1m" || (plan.id == "plan_1_month" && base.isBlank()) -> {
+                plan.copy(
+                    durationDays = if (plan.durationDays <= 0) 30 else plan.durationDays,
+                    priceInr = if (plan.priceInr == 99 || plan.priceInr <= 0) 49 else plan.priceInr,
+                    googlePlayProductId = MEMBERSHIP_PRODUCT_ID,
+                    googlePlayBasePlanId = BASE_PLAN_1_MONTH
+                )
+            }
+            product == "oad_blue_tick_6m" || (plan.id == "plan_6_months" && base.isBlank()) -> {
+                plan.copy(
+                    durationDays = if (plan.durationDays <= 0) 180 else plan.durationDays,
+                    priceInr = if (plan.priceInr <= 0) 499 else plan.priceInr,
+                    googlePlayProductId = MEMBERSHIP_PRODUCT_ID,
+                    googlePlayBasePlanId = BASE_PLAN_6_MONTHS
+                )
+            }
+            product == "oad_blue_tick_1y" || (plan.id == "plan_1_year" && base.isBlank()) -> {
+                plan.copy(
+                    durationDays = if (plan.durationDays <= 0) 365 else plan.durationDays,
+                    priceInr = if (plan.priceInr == 899 || plan.priceInr <= 0) 999 else plan.priceInr,
+                    googlePlayProductId = MEMBERSHIP_PRODUCT_ID,
+                    googlePlayBasePlanId = BASE_PLAN_1_YEAR
+                )
+            }
+            product == MEMBERSHIP_PRODUCT_ID && base.isBlank() -> {
+                plan.copy(
+                    googlePlayBasePlanId = inferBasePlanId(
+                        planId = plan.id,
+                        durationDays = plan.durationDays,
+                        explicitBasePlanId = base
+                    )
+                )
+            }
+            else -> plan
+        }
+    }
 
     fun computeExpiryMillis(startAtMillis: Long, durationDays: Int): Long {
         val safeDays = durationDays.coerceIn(1, 3660).toLong()
