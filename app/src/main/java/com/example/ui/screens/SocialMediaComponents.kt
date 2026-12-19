@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -119,6 +120,8 @@ import com.example.model.SocialReel
 import com.example.model.SocialStory
 import com.example.ui.components.CommunityGuidelinesAgreementCheckbox
 import com.example.ui.components.InAppVideoPlayerBox
+import com.example.ui.components.SafeNativeAd
+import com.example.ui.components.FullScreenReelNativeAd
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
 import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.RobustRemoteMediaImage
@@ -566,35 +569,52 @@ fun FullScreenStoryViewerDialog(
             }
 
             if (hasRealStoryMedia) {
-                if (isStoryVideo) {
-                    InAppVideoPlayerBox(
-                        videoUrl = currentStory.mediaUrl,
-                        autoPlay = true,
-                        loop = true,
-                        showControls = true,
-                        muteButtonAtTopStart = false,
-                        forceMuteOriginalAudio = hasStoryMusic,
-                        onPlayStateChanged = { isStoryVideoPlaying = it },
-                        onBufferingChanged = { isStoryVideoBuffering = it },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    RobustRemoteMediaImage(
-                        url = currentStory.mediaUrl,
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isStoryVideo) {
+                        androidx.compose.runtime.key(currentStory.id, currentStory.mediaUrl) {
+                            InAppVideoPlayerBox(
+                                videoUrl = currentStory.mediaUrl,
+                                autoPlay = true,
+                                loop = true,
+                                showControls = true,
+                                muteButtonAtTopStart = false,
+                                forceMuteOriginalAudio = hasStoryMusic,
+                                resizeModeFit = true,
+                                onPlayStateChanged = { isStoryVideoPlaying = it },
+                                onBufferingChanged = { isStoryVideoBuffering = it },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        RobustRemoteMediaImage(
+                            url = currentStory.mediaUrl,
+                            contentDescription = cleanStoryTitle.ifBlank { "स्टोरी" },
+                            contentScale = ContentScale.Fit,
+                            colorFilter = storyFilter.toColorFilter(),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            } else if (currentStory.useMaaJasmaPhoto) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                         contentDescription = cleanStoryTitle.ifBlank { "स्टोरी" },
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         colorFilter = storyFilter.toColorFilter(),
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-            } else if (currentStory.useMaaJasmaPhoto) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
-                    contentDescription = cleanStoryTitle.ifBlank { "स्टोरी" },
-                    contentScale = ContentScale.Crop,
-                    colorFilter = storyFilter.toColorFilter(),
-                    modifier = Modifier.fillMaxSize()
-                )
             }
 
             // Saved visual filter tint (for video / gradient stories) + saved Emoji & Text sticker overlay
@@ -1258,10 +1278,14 @@ fun SocialTimelinePostCard(
         val hasCreativeOverlay = post.overlayText.isNotBlank() || post.overlayEmoji.isNotBlank() || postFilter != com.example.ui.components.MediaVisualFilter.ORIGINAL
 
         if (hasRealPostMedia) {
+            var postMediaAspectRatio by remember(post.id, effectivePostMediaUrl) { mutableStateOf(1f) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1f)
+                    .heightIn(min = 180.dp, max = 520.dp)
+                    .aspectRatio(postMediaAspectRatio.coerceIn(0.5625f, 1.91f))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
             ) {
                 if (isPostVideo) {
                     androidx.compose.runtime.key(post.id, effectivePostMediaUrl) {
@@ -1271,6 +1295,11 @@ fun SocialTimelinePostCard(
                             loop = true,
                             showControls = true,
                             resizeModeFit = true,
+                            onVideoAspectRatioChanged = { ratio ->
+                                if (ratio.isFinite() && ratio > 0f) {
+                                    postMediaAspectRatio = ratio.coerceIn(0.5625f, 1.91f)
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1278,8 +1307,13 @@ fun SocialTimelinePostCard(
                     RobustRemoteMediaImage(
                         url = effectivePostMediaUrl,
                         contentDescription = cleanBannerTitle.ifBlank { "समाज पोस्ट फोटो" },
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         colorFilter = postFilter.toColorFilter(),
+                        onAspectRatioResolved = { ratio ->
+                            if (ratio.isFinite() && ratio > 0f) {
+                                postMediaAspectRatio = ratio.coerceIn(0.5625f, 1.91f)
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxSize()
                             .clickable { onToggleLike() }
@@ -1298,13 +1332,16 @@ fun SocialTimelinePostCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 520.dp)
                     .aspectRatio(1f)
-                    .clickable { onToggleLike() }
+                    .background(Color.Black)
+                    .clickable { onToggleLike() },
+                contentAlignment = Alignment.Center
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                     contentDescription = cleanBannerTitle.ifBlank { "माता जसमा दर्शन" },
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     colorFilter = postFilter.toColorFilter(),
                     modifier = Modifier.fillMaxSize()
                 )
@@ -1609,11 +1646,12 @@ fun SocialTimelinePostCard(
                         AsyncImage(
                             model = editPostImgReq,
                             contentDescription = "पोस्ट इमेज प्रीव्यू",
-                            contentScale = ContentScale.Crop,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(140.dp)
+                                .height(160.dp)
                                 .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black)
                                 .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
                         )
                     }
@@ -1752,11 +1790,23 @@ fun VerticalReelsPlayerSection(
         }
         return
     }
-    val pagerState = rememberPagerState(pageCount = { visibleReels.size })
+    val feedItems = remember(visibleReels) {
+        val list = mutableListOf<Any>()
+        var reelCount = 0
+        for (reel in visibleReels) {
+            list.add(reel)
+            reelCount++
+            if (reelCount % 4 == 0) {
+                list.add("AD_SLOT_${reel.id}")
+            }
+        }
+        list
+    }
+    val pagerState = rememberPagerState(pageCount = { feedItems.size })
 
     LaunchedEffect(focusedReelId, visibleReels) {
         val targetId = focusedReelId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        val targetIndex = visibleReels.indexOfFirst { it.id == targetId }
+        val targetIndex = feedItems.indexOfFirst { (it as? SocialReel)?.id == targetId }
         if (targetIndex >= 0) {
             runCatching { pagerState.scrollToPage(targetIndex) }
             onConsumeFocusedReel()
@@ -1771,37 +1821,51 @@ fun VerticalReelsPlayerSection(
     ) {
         VerticalPager(
             state = pagerState,
+            key = { pageIndex ->
+                when (val item = feedItems.getOrNull(pageIndex)) {
+                    is SocialReel -> item.id
+                    is String -> item
+                    else -> pageIndex
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("vertical_reels_pager")
         ) { pageIndex ->
-            val reel = visibleReels.getOrNull(pageIndex) ?: return@VerticalPager
-            val canManageReel = isAdmin || (currentUserUid.isNotBlank() && reel.authorId == currentUserUid)
-            _SingleReelFullScreenPage(
-                reel = reel,
-                pageIndex = pageIndex,
-                totalReels = visibleReels.size,
-                isActivePage = pagerState.currentPage == pageIndex,
-                isFollowing = reel.authorId in followedAuthorIds,
-                onToggleFollow = { onToggleFollow(reel.authorId) },
-                onToggleLike = { onToggleReelLike(reel.id) },
-                onOpenComments = { onOpenReelComments(reel) },
-                onShareReel = onShareReel,
-                onReportReel = { reason -> onReportReel(reel, reason) },
-                onBlockReelAuthor = {
-                    locallyBlockedAuthorIds = locallyBlockedAuthorIds + reel.authorId
-                    onBlockReelAuthor(reel)
-                },
-                onOpenStoriesOption = onOpenStoriesOption,
-                canEditDelete = canManageReel,
-                onEditReel = if (onEditReel != null) { title, caption, audio, mediaUri ->
-                    onEditReel(reel, title, caption, audio, mediaUri)
-                } else null,
-                onDeleteReel = if (onDeleteReel != null) ({ onDeleteReel(reel) }) else null,
-                isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(reel.authorId, verifiedSuperAdminUid),
-                isBlueTickAuthor = reel.authorId in blueTickMemberIds,
-                onBackFromReels = onBackFromReels
-            )
+            when (val item = feedItems.getOrNull(pageIndex)) {
+                is SocialReel -> {
+                    val reel = item
+                    val canManageReel = isAdmin || (currentUserUid.isNotBlank() && reel.authorId == currentUserUid)
+                    _SingleReelFullScreenPage(
+                        reel = reel,
+                        pageIndex = pageIndex,
+                        totalReels = feedItems.size,
+                        isActivePage = pagerState.currentPage == pageIndex,
+                        isFollowing = reel.authorId in followedAuthorIds,
+                        onToggleFollow = { onToggleFollow(reel.authorId) },
+                        onToggleLike = { onToggleReelLike(reel.id) },
+                        onOpenComments = { onOpenReelComments(reel) },
+                        onShareReel = onShareReel,
+                        onReportReel = { reason -> onReportReel(reel, reason) },
+                        onBlockReelAuthor = {
+                            locallyBlockedAuthorIds = locallyBlockedAuthorIds + reel.authorId
+                            onBlockReelAuthor(reel)
+                        },
+                        onOpenStoriesOption = onOpenStoriesOption,
+                        canEditDelete = canManageReel,
+                        onEditReel = if (onEditReel != null) { title, caption, audio, mediaUri ->
+                            onEditReel(reel, title, caption, audio, mediaUri)
+                        } else null,
+                        onDeleteReel = if (onDeleteReel != null) ({ onDeleteReel(reel) }) else null,
+                        isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(reel.authorId, verifiedSuperAdminUid),
+                        isBlueTickAuthor = reel.authorId in blueTickMemberIds,
+                        onBackFromReels = onBackFromReels
+                    )
+                }
+                is String -> {
+                    FullScreenReelNativeAd(modifier = Modifier.fillMaxSize())
+                }
+            }
         }
     }
 }
@@ -1832,20 +1896,26 @@ private fun _SingleReelFullScreenPage(
     var isReelVideoPlaying by remember(reel.id, isActivePage) { mutableStateOf(isActivePage) }
 
     val reelContext = LocalContext.current
-    val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-    val isReelVideo = remember(reel.mediaUrl, reel.mediaType, reelContext) {
+    val hasRealReelMedia = remember(reel.id, reel.mediaUrl) {
+        isRenderableMediaUrl(reel.mediaUrl)
+    }
+    val isReelVideo = remember(reel.id, reel.mediaUrl, reel.mediaType, reelContext) {
         isVideoMediaUrl(reel.mediaUrl, reel.mediaType, reelContext)
     }
-    val hasReelMusic = reel.audioPreviewUrl.isNotBlank()
+    val hasReelMusic = remember(reel.id, reel.audioPreviewUrl) {
+        reel.audioPreviewUrl.isNotBlank()
+    }
 
     // Stream attached Reel music ONLY while this Reel page is active so inactive pager pages hold zero ExoPlayers
     if (hasReelMusic && isActivePage) {
-        com.example.ui.components.BackgroundMusicStreamPlayer(
-            audioUrl = reel.audioPreviewUrl,
-            isPlaying = !isReelVideo || isReelVideoPlaying,
-            isMuted = isReelMusicMuted,
-            loop = true
-        )
+        androidx.compose.runtime.key(reel.id, reel.audioPreviewUrl) {
+            com.example.ui.components.BackgroundMusicStreamPlayer(
+                audioUrl = reel.audioPreviewUrl,
+                isPlaying = !isReelVideo || isReelVideoPlaying,
+                isMuted = isReelMusicMuted,
+                loop = true
+            )
+        }
     }
 
     Box(
@@ -1866,39 +1936,47 @@ private fun _SingleReelFullScreenPage(
             com.example.ui.components.MediaVisualFilter.fromId(reel.mediaFilterId)
         }
         if (hasRealReelMedia) {
-            if (isReelVideo) {
-                if (isActivePage) {
-                    androidx.compose.runtime.key(reel.id, reel.mediaUrl) {
-                        InAppVideoPlayerBox(
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isReelVideo) {
+                    if (isActivePage) {
+                        androidx.compose.runtime.key(reel.id, reel.mediaUrl) {
+                            InAppVideoPlayerBox(
+                                videoUrl = reel.mediaUrl,
+                                autoPlay = true,
+                                loop = true,
+                                showControls = true,
+                                muteButtonAtTopStart = true,
+                                muteButtonStartOffsetDp = if (onBackFromReels != null) 62 else 14,
+                                forceMuteOriginalAudio = hasReelMusic,
+                                resizeModeFit = true,
+                                onPlayStateChanged = { isReelVideoPlaying = it },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        com.example.ui.components.VideoFrameThumbnailImage(
                             videoUrl = reel.mediaUrl,
-                            autoPlay = true,
-                            loop = true,
-                            showControls = true,
-                            muteButtonAtTopStart = true,
-                            muteButtonStartOffsetDp = if (onBackFromReels != null) 62 else 14,
-                            forceMuteOriginalAudio = hasReelMusic,
-                            onPlayStateChanged = { isReelVideoPlaying = it },
+                            contentDescription = reel.reelTitleHindi,
+                            contentScale = ContentScale.Fit,
+                            maxSizePx = 720,
+                            showPlayIconOverlay = true,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
                 } else {
-                    com.example.ui.components.VideoFrameThumbnailImage(
-                        videoUrl = reel.mediaUrl,
+                    RobustRemoteMediaImage(
+                        url = reel.mediaUrl,
                         contentDescription = reel.reelTitleHindi,
-                        contentScale = ContentScale.Crop,
-                        maxSizePx = 720,
-                        showPlayIconOverlay = true,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = reelFilter.toColorFilter(),
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-            } else {
-                RobustRemoteMediaImage(
-                    url = reel.mediaUrl,
-                    contentDescription = reel.reelTitleHindi,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = reelFilter.toColorFilter(),
-                    modifier = Modifier.fillMaxSize()
-                )
             }
         }
 
@@ -2053,11 +2131,12 @@ private fun _SingleReelFullScreenPage(
                             AsyncImage(
                                 model = editReelImgReq,
                                 contentDescription = "रील प्रीव्यू",
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(130.dp)
+                                    .height(150.dp)
                                     .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black)
                                     .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
                             )
                         }

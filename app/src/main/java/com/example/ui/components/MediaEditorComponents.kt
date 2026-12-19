@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,7 +41,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -403,17 +406,78 @@ fun InstagramStyleMediaEditorSection(
         )
     }
 
+    var detectedMediaAspectRatio by remember(mediaUri) { mutableFloatStateOf(previewAspectRatio) }
+    LaunchedEffect(mediaUri, isPickedVideo) {
+        val raw = mediaUri?.trim().orEmpty()
+        if (raw.isBlank()) {
+            detectedMediaAspectRatio = previewAspectRatio
+            return@LaunchedEffect
+        }
+        val ratio = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val uri = android.net.Uri.parse(raw)
+                if (isPickedVideo) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        val w = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull() ?: 0f
+                        val h = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull() ?: 0f
+                        val rot = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                        if (w > 0f && h > 0f) {
+                            if (rot == 90 || rot == 270) h / w else w / h
+                        } else null
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                } else {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        android.graphics.BitmapFactory.decodeStream(stream, null, bounds)
+                    }
+                    var w = bounds.outWidth.toFloat()
+                    var h = bounds.outHeight.toFloat()
+                    if (w > 0f && h > 0f) {
+                        val orientation = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                android.media.ExifInterface(stream).getAttributeInt(
+                                    android.media.ExifInterface.TAG_ORIENTATION,
+                                    android.media.ExifInterface.ORIENTATION_NORMAL
+                                )
+                            }
+                        }.getOrNull()
+                        if (orientation == android.media.ExifInterface.ORIENTATION_ROTATE_90 ||
+                            orientation == android.media.ExifInterface.ORIENTATION_ROTATE_270 ||
+                            orientation == android.media.ExifInterface.ORIENTATION_TRANSPOSE ||
+                            orientation == android.media.ExifInterface.ORIENTATION_TRANSVERSE
+                        ) {
+                            val tmp = w
+                            w = h
+                            h = tmp
+                        }
+                        w / h
+                    } else null
+                }
+            }.getOrNull()
+        }
+        if (ratio != null && ratio.isFinite() && ratio > 0f) {
+            detectedMediaAspectRatio = ratio.coerceIn(0.5625f, 1.91f)
+        }
+    }
+
+    val effectivePreviewAspectRatio = if (hasMedia) detectedMediaAspectRatio else previewAspectRatio
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. LIVE STUDIO PREVIEW STAGE
+        // 1. LIVE STUDIO PREVIEW STAGE (Preserves original media aspect ratio without cropping)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(previewAspectRatio)
+                .heightIn(min = 180.dp, max = 460.dp)
+                .aspectRatio(effectivePreviewAspectRatio)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF14070A))
+                .background(Color.Black)
                 .border(1.2.dp, HeritageGold.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                 .testTag("${testTagPrefix}_preview_stage")
         ) {
@@ -427,20 +491,24 @@ fun InstagramStyleMediaEditorSection(
                             showControls = true,
                             muteButtonAtTopStart = true,
                             forceMuteOriginalAudio = hasAttachedMusic,
-                            resizeModeFit = previewAspectRatio >= 1f,
+                            resizeModeFit = true,
                             onPlayStateChanged = { isVideoPreviewPlaying = it },
+                            onVideoAspectRatioChanged = { ratio ->
+                                if (ratio.isFinite() && ratio > 0f) {
+                                    detectedMediaAspectRatio = ratio.coerceIn(0.5625f, 1.91f)
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
                 } else {
-                    val context = androidx.compose.ui.platform.LocalContext.current
                     val previewRequest = remember(mediaUri) {
                         buildBoundedImageRequest(context, mediaUri, maxWidthPx = 960, maxHeightPx = 960)
                     }
                     AsyncImage(
                         model = previewRequest,
                         contentDescription = "मीडिया प्रीव्यू",
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         colorFilter = activeFilter.toColorFilter(),
                         modifier = Modifier.fillMaxSize()
                     )
@@ -449,7 +517,7 @@ fun InstagramStyleMediaEditorSection(
                 Image(
                     painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                     contentDescription = "माता जसमा दर्शन प्रीव्यू",
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     colorFilter = activeFilter.toColorFilter(),
                     modifier = Modifier.fillMaxSize()
                 )

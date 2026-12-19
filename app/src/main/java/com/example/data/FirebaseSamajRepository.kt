@@ -52,6 +52,7 @@ import com.example.model.SamajBusinessListing
 import com.example.model.SamajCalendarEvent
 import com.example.model.SamajJobListing
 import com.example.model.SamajMember
+import com.example.model.isBioDataComplete
 import com.example.model.SamajMentorProfile
 import com.example.model.SamajPanchayatPoll
 import com.example.model.SamajPollOption
@@ -645,6 +646,20 @@ class FirebaseSamajRepository(context: Context) {
                 emit(null)
             }
 
+    suspend fun fetchUserProfileOnce(uid: String): Result<SamajMember?> = try {
+        val doc = db.collection("users").document(uid).get().await()
+        if (!doc.exists()) {
+            Result.success(null)
+        } else {
+            Result.success(doc.toSamajMember(fallbackUid = uid))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "users/$uid")
+        Result.failure(e)
+    }
+
     private fun normalizePhoneForStorage(rawPhone: String?): String {
         val trimmed = rawPhone?.trim().orEmpty()
         if (trimmed.isBlank()) return ""
@@ -767,19 +782,29 @@ class FirebaseSamajRepository(context: Context) {
         }
         val isGenderNowLocked = resolvedGender == "MALE" || resolvedGender == "FEMALE"
 
+        val isCompleted = isBioDataComplete(member)
+        val cleanTehsil = member.tehsil.ifBlank { member.tehsilOrCity }
+        val cleanAreaName = member.areaName.ifBlank { member.villageOrWard }
+        val cleanPhoto = member.photoUrl.ifBlank { member.photoStatusLabel.orEmpty() }
+        val cleanMobile = member.mobileNumber.ifBlank { resolvedPhone }
+
         val privateData = mutableMapOf<String, Any>(
             "uid" to uid,
             "fullName" to member.fullName.ifBlank { "सदस्य" },
             "gotraOrLineage" to member.gotraOrLineage,
-            "age" to member.age,
+            "age" to (member.age ?: 0),
             "gender" to resolvedGender,
             "genderLocked" to isGenderNowLocked,
             "education" to member.education,
             "areaType" to member.areaType.name,
             "state" to member.state,
             "district" to member.district,
-            "tehsilOrCity" to member.tehsilOrCity,
-            "villageOrWard" to member.villageOrWard,
+            "tehsil" to cleanTehsil,
+            "tehsilOrCity" to cleanTehsil,
+            "areaName" to cleanAreaName,
+            "villageOrWard" to cleanAreaName,
+            "mobileNumber" to cleanMobile,
+            "profileCompleted" to isCompleted,
             "workType" to member.workType.name,
             "designation" to member.designation,
             "workLocation" to member.workLocation,
@@ -789,7 +814,8 @@ class FirebaseSamajRepository(context: Context) {
             "phoneNumber" to resolvedPhone,
             "mobile" to resolvedPhone,
             "userPhone" to resolvedPhone,
-            "photoUrl" to (member.photoStatusLabel ?: ""),
+            "photoUrl" to cleanPhoto,
+            "photoStatusLabel" to cleanPhoto,
             "avatarStyleId" to member.avatarStyleId,
             "bloodGroup" to bloodGroup.label,
             "isActiveBloodDonor" to isActiveDonor,
@@ -810,22 +836,27 @@ class FirebaseSamajRepository(context: Context) {
             "visibility" to "PUBLIC",
             "fullName" to member.fullName.ifBlank { "सदस्य" },
             "gotraOrLineage" to member.gotraOrLineage,
-            "age" to member.age,
+            "age" to (member.age ?: 0),
             "gender" to resolvedGender,
             "genderLocked" to isGenderNowLocked,
             "education" to member.education,
             "areaType" to member.areaType.name,
             "state" to member.state,
             "district" to member.district,
-            "tehsilOrCity" to member.tehsilOrCity,
-            "villageOrWard" to member.villageOrWard,
+            "tehsil" to cleanTehsil,
+            "tehsilOrCity" to cleanTehsil,
+            "areaName" to cleanAreaName,
+            "villageOrWard" to cleanAreaName,
+            "mobileNumber" to cleanMobile,
+            "profileCompleted" to isCompleted,
             "workType" to member.workType.name,
             "designation" to member.designation,
             "workLocation" to member.workLocation,
             "allowDirectCall" to member.allowDirectCall,
             "allowWhatsApp" to member.allowWhatsApp,
             "publicPhoneIfAllowed" to if (member.allowDirectCall || member.allowWhatsApp) resolvedPhone else "",
-            "photoUrl" to (member.photoStatusLabel ?: ""),
+            "photoUrl" to cleanPhoto,
+            "photoStatusLabel" to cleanPhoto,
             "avatarStyleId" to member.avatarStyleId,
             "isVerifiedMember" to member.isVerifiedMember,
             "referralCode" to member.referralCode.ifBlank { "OAD-${uid.take(6).uppercase()}" },
@@ -953,28 +984,37 @@ class FirebaseSamajRepository(context: Context) {
         }
         val parsedGender = MemberGender.fromStoredValue(str("gender"))
         val parsedGenderLocked = boolVal("genderLocked", parsedGender != MemberGender.UNSPECIFIED)
+        val storedPhoto = str("photoUrl").ifBlank { str("photoStatusLabel") }
+        val storedTehsil = str("tehsil").ifBlank { str("tehsilOrCity") }
+        val storedAreaName = str("areaName").ifBlank { str("villageOrWard") }
+        val storedAreaTypeStr = str("areaType", "RURAL")
+        val storedAreaType = if (storedAreaTypeStr.equals("City", ignoreCase = true) || storedAreaTypeStr.equals("URBAN", ignoreCase = true)) AreaType.URBAN else AreaType.RURAL
+        val storedMobile = str("mobileNumber").ifBlank { phoneVal }
+        val storedAge = intVal("age", 0)
+        val profileCompletedVal = boolVal("profileCompleted", false)
+
         return SamajMember(
             uid = resolvedUid,
             fullName = str("fullName", "सदस्य"),
             gotraOrLineage = str("gotraOrLineage"),
-            age = intVal("age", 0),
+            age = storedAge,
             education = str("education"),
-            areaType = runCatching { AreaType.valueOf(str("areaType", "RURAL")) }.getOrDefault(AreaType.RURAL),
+            areaType = storedAreaType,
             state = str("state"),
             district = str("district"),
-            tehsilOrCity = str("tehsilOrCity"),
-            villageOrWard = str("villageOrWard"),
+            tehsilOrCity = storedTehsil,
+            villageOrWard = storedAreaName,
             workType = runCatching { WorkType.valueOf(str("workType", "OTHER")) }.getOrDefault(WorkType.OTHER),
             designation = str("designation"),
             workLocation = str("workLocation"),
             allowDirectCall = boolVal("allowDirectCall", false),
             allowWhatsApp = boolVal("allowWhatsApp", false),
             maskedPhoneHint = masked,
-            publicPhoneIfAllowed = phoneVal,
+            publicPhoneIfAllowed = phoneVal.ifBlank { storedMobile },
             referralCode = str("referralCode", "OAD-${fallbackUid.take(6).uppercase()}"),
             isVerifiedMember = boolVal("isVerifiedMember", false),
             avatarStyleId = intVal("avatarStyleId", 0),
-            photoStatusLabel = str("photoUrl").takeIf { it.isNotBlank() },
+            photoStatusLabel = storedPhoto.takeIf { it.isNotBlank() },
             adminRole = resolvedAdminRole,
             gender = parsedGender,
             genderLocked = parsedGenderLocked,
@@ -988,7 +1028,8 @@ class FirebaseSamajRepository(context: Context) {
             blueTickStartAtMillis = longVal("blueTickStartAtMillis", 0L),
             blueTickExpiryAtMillis = longVal("blueTickExpiryAtMillis", 0L),
             blueTickGrantedBy = str("blueTickGrantedBy"),
-            blueTickVerificationId = str("blueTickVerificationId")
+            blueTickVerificationId = str("blueTickVerificationId"),
+            profileCompleted = profileCompletedVal
         )
     }
 

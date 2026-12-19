@@ -20,7 +20,7 @@ class AdMobConfigTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
         assertEquals(
-            "ca-app-pub-4698236314295289~8792021865",
+            "ca-app-pub-3940256099942544~3347511713",
             context.getString(R.string.admob_app_id)
         )
         assertEquals(

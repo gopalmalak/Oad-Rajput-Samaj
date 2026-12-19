@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -943,10 +944,14 @@ private fun _SinglePostDetailDialog(
                 }
                 val hasCreativeOverlay = post.overlayText.isNotBlank() || post.overlayEmoji.isNotBlank() || postFilter != com.example.ui.components.MediaVisualFilter.ORIGINAL
                 if (hasRealPostMedia || post.useMaaJasmaPhoto || hasCreativeOverlay) {
+                    var detailMediaAspectRatio by remember(post.id, post.mediaUrl) { mutableStateOf(1f) }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(1f)
+                            .heightIn(min = 180.dp, max = 520.dp)
+                            .aspectRatio(detailMediaAspectRatio.coerceIn(0.5625f, 1.91f))
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
                     ) {
                         if (hasRealPostMedia && isPostVideo) {
                             androidx.compose.runtime.key(post.id, post.mediaUrl) {
@@ -956,6 +961,11 @@ private fun _SinglePostDetailDialog(
                                     loop = true,
                                     showControls = true,
                                     resizeModeFit = true,
+                                    onVideoAspectRatioChanged = { ratio ->
+                                        if (ratio.isFinite() && ratio > 0f) {
+                                            detailMediaAspectRatio = ratio.coerceIn(0.5625f, 1.91f)
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -963,15 +973,20 @@ private fun _SinglePostDetailDialog(
                             RobustRemoteMediaImage(
                                 url = post.mediaUrl,
                                 contentDescription = post.bannerTitleHindi,
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.Fit,
                                 colorFilter = postFilter.toColorFilter(),
+                                onAspectRatioResolved = { ratio ->
+                                    if (ratio.isFinite() && ratio > 0f) {
+                                        detailMediaAspectRatio = ratio.coerceIn(0.5625f, 1.91f)
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else if (post.useMaaJasmaPhoto) {
                             Image(
                                 painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
                                 contentDescription = post.bannerTitleHindi,
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.Fit,
                                 colorFilter = postFilter.toColorFilter(),
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -1430,26 +1445,43 @@ private fun _SingleReelDetailDialog(
                         showControls = true,
                         muteButtonAtTopStart = true,
                         forceMuteOriginalAudio = hasReelMusic,
+                        resizeModeFit = true,
                         onPlayStateChanged = { isProfileReelVideoPlaying = it },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
                     )
                 }
             } else if (hasRealReelMedia) {
-                RobustRemoteMediaImage(
-                    url = reel.mediaUrl,
-                    contentDescription = reel.reelTitleHindi,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = reelFilter.toColorFilter(),
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    RobustRemoteMediaImage(
+                        url = reel.mediaUrl,
+                        contentDescription = reel.reelTitleHindi,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = reelFilter.toColorFilter(),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             } else if (reel.useMaaJasmaPhoto) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
-                    contentDescription = reel.reelTitleHindi,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = reelFilter.toColorFilter(),
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
+                        contentDescription = reel.reelTitleHindi,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = reelFilter.toColorFilter(),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             } else {
                 Box(
                     modifier = Modifier

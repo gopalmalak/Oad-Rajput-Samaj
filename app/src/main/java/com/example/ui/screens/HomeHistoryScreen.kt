@@ -81,12 +81,15 @@ import com.example.model.HistoryChapter
 import com.example.model.LineageEraPart
 import com.example.model.RoyalKingRecord
 import com.example.model.SamajServiceModule
+import com.example.model.SocialPost
 import com.example.model.SocialReel
 import com.example.model.SuryavanshKingNode
 import com.example.model.YugaHistoryRecord
 import com.example.ui.components.AllIndiaGenderCountOnlyCard
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
+import com.example.ui.components.PostNativeAdCard
 import com.example.ui.components.QuickLanguageSelectorPill
+import com.example.ui.components.SafeAdManager
 import com.example.ui.components.RealtimeLiveStatusPill
 import com.example.ui.components.SamajEmptyStateCard
 import com.example.ui.components.SamajLoadingIndicator
@@ -156,6 +159,7 @@ fun HomeHistoryScreen(
     onConsumeFocusedPost: () -> Unit = {},
     onConsumeFocusedReel: () -> Unit = {}
 ) {
+    val screenContext = androidx.compose.ui.platform.LocalContext.current
     // Interactive local state for Stories, Upload Modal, Comments Bottom Sheet, and local block fallback
     var activeStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
     var showUploadStoryModal by remember { mutableStateOf(false) }
@@ -240,7 +244,10 @@ fun HomeHistoryScreen(
         // 2. CONTENT AREA: FULL-SCREEN EDGE-TO-EDGE VERTICAL REELS PLAYER (ZERO TOP STRIPS), DEDICATED STORIES HUB, OR SCROLLABLE FEED + KNOWLEDGE HUB
         if (uiState.homeFeedMode == 1) {
             androidx.activity.compose.BackHandler {
-                onSelectHomeFeedMode(0)
+                val hostActivity = com.example.ui.components.KeystoreFingerprintExtractor.findActivity(screenContext)
+                SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "reels_exit") {
+                    onSelectHomeFeedMode(0)
+                }
             }
             val activeUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
             VerticalReelsPlayerSection(
@@ -268,7 +275,12 @@ fun HomeHistoryScreen(
                 onConsumeFocusedReel = onConsumeFocusedReel,
                 verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
                 blueTickMemberIds = uiState.activeBlueTickMemberUids,
-                onBackFromReels = { onSelectHomeFeedMode(0) }
+                onBackFromReels = {
+                    val hostActivity = com.example.ui.components.KeystoreFingerprintExtractor.findActivity(screenContext)
+                    SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "reels_exit") {
+                        onSelectHomeFeedMode(0)
+                    }
+                }
             )
         } else if (uiState.homeFeedMode == 3) {
             DedicatedSamajStoriesScreen(
@@ -302,6 +314,18 @@ fun HomeHistoryScreen(
                         onConsumeFocusedPost()
                     }
                 }
+            }
+            val feedItems = remember(visiblePosts) {
+                val list = mutableListOf<Any>()
+                var count = 0
+                for (post in visiblePosts) {
+                    list.add(post)
+                    count++
+                    if (count % 4 == 0) {
+                        list.add("POST_AD_SLOT_${post.id}")
+                    }
+                }
+                list
             }
             LazyColumn(
                 state = feedListState,
@@ -662,47 +686,62 @@ fun HomeHistoryScreen(
                             )
                         }
                     } else {
-                        items(visiblePosts, key = { it.id }) { post ->
-                            val activeUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
-                            val canModifyPost = uiState.isCurrentUserVerifiedSuperAdmin ||
-                                (post.authorId.isNotBlank() && activeUid.isNotBlank() && post.authorId == activeUid)
-                            val matchedAuthorPhoto = remember(post.authorId, uiState.allMembers, uiState.currentUser.photoStatusLabel) {
-                                if (post.authorId == activeUid || post.authorId == uiState.currentUser.uid) {
-                                    uiState.currentUser.photoStatusLabel
-                                } else {
-                                    uiState.allMembers.firstOrNull { it.uid == post.authorId }?.photoStatusLabel
+
+                        items(feedItems, key = { item ->
+                            when (item) {
+                                is SocialPost -> item.id
+                                is String -> item
+                                else -> item.hashCode()
+                            }
+                        }) { item ->
+                            when (item) {
+                                is SocialPost -> {
+                                    val post = item
+                                    val activeUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid
+                                    val canModifyPost = uiState.isCurrentUserVerifiedSuperAdmin ||
+                                        (post.authorId.isNotBlank() && activeUid.isNotBlank() && post.authorId == activeUid)
+                                    val matchedAuthorPhoto = remember(post.authorId, uiState.allMembers, uiState.currentUser.photoStatusLabel) {
+                                        if (post.authorId == activeUid || post.authorId == uiState.currentUser.uid) {
+                                            uiState.currentUser.photoStatusLabel
+                                        } else {
+                                            uiState.allMembers.firstOrNull { it.uid == post.authorId }?.photoStatusLabel
+                                        }
+                                    }
+                                    SocialTimelinePostCard(
+                                        post = post,
+                                        isFollowingAuthor = post.authorId in uiState.followedAuthorIds,
+                                        onToggleFollow = { onToggleFollowAuthor(post.authorId) },
+                                        onToggleLike = { onTogglePostLike(post.id) },
+                                        onOpenComments = { activePostIdForComments = post.id },
+                                        onSharePost = onOpenReferralSheet,
+                                        onOpenReelsPlayer = { onSelectHomeFeedMode(1) },
+                                        onReportPost = { reason ->
+                                            onReportContent("POST", post.id, post.authorName, reason)
+                                        },
+                                        onBlockPostAuthor = {
+                                            locallyBlockedAuthorIds = locallyBlockedAuthorIds + post.authorId
+                                            locallyBlockedAuthorNames = locallyBlockedAuthorNames + post.authorName
+                                            onBlockUser(post.authorId, post.authorName)
+                                        },
+                                        canEditDelete = canModifyPost,
+                                        onEditPost = { title, subtitle, caption, newMediaUri ->
+                                            onEditPost(post.id, title, subtitle, caption, newMediaUri)
+                                        },
+                                        onDeletePost = {
+                                            onDeletePost(post.id)
+                                        },
+                                        authorPhotoUrl = matchedAuthorPhoto,
+                                        isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(
+                                            post.authorId,
+                                            uiState.verifiedSuperAdminUid
+                                        ),
+                                        isBlueTickAuthor = post.authorId in uiState.activeBlueTickMemberUids
+                                    )
+                                }
+                                is String -> {
+                                    PostNativeAdCard(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
                                 }
                             }
-                            SocialTimelinePostCard(
-                                post = post,
-                                isFollowingAuthor = post.authorId in uiState.followedAuthorIds,
-                                onToggleFollow = { onToggleFollowAuthor(post.authorId) },
-                                onToggleLike = { onTogglePostLike(post.id) },
-                                onOpenComments = { activePostIdForComments = post.id },
-                                onSharePost = onOpenReferralSheet,
-                                onOpenReelsPlayer = { onSelectHomeFeedMode(1) },
-                                onReportPost = { reason ->
-                                    onReportContent("POST", post.id, post.authorName, reason)
-                                },
-                                onBlockPostAuthor = {
-                                    locallyBlockedAuthorIds = locallyBlockedAuthorIds + post.authorId
-                                    locallyBlockedAuthorNames = locallyBlockedAuthorNames + post.authorName
-                                    onBlockUser(post.authorId, post.authorName)
-                                },
-                                canEditDelete = canModifyPost,
-                                onEditPost = { title, subtitle, caption, newMediaUri ->
-                                    onEditPost(post.id, title, subtitle, caption, newMediaUri)
-                                },
-                                onDeletePost = {
-                                    onDeletePost(post.id)
-                                },
-                                authorPhotoUrl = matchedAuthorPhoto,
-                                isSuperAdminAuthor = SuperAdminIdentity.isSuperAdminUid(
-                                    post.authorId,
-                                    uiState.verifiedSuperAdminUid
-                                ),
-                                isBlueTickAuthor = post.authorId in uiState.activeBlueTickMemberUids
-                            )
                         }
                     }
                 }
@@ -983,8 +1022,6 @@ fun HomeHistoryScreen(
         }
     }
 
-    val screenContext = androidx.compose.ui.platform.LocalContext.current
-
     // FULL-SCREEN STORY VIEWER OVERLAY (WITH TOP PROGRESS BAR, UGC SAFETY & PRIVATE VIEW COUNTER)
     if (activeStoryViewerIndex != null) {
         FullScreenStoryViewerDialog(
@@ -998,8 +1035,11 @@ fun HomeHistoryScreen(
                 showUploadStoryModal = true
             },
             onDismiss = {
-                activeStoryViewerIndex = null
-                com.example.SamajApplication.releaseMemoryCaches(screenContext, clearAds = false)
+                val hostActivity = com.example.ui.components.KeystoreFingerprintExtractor.findActivity(screenContext)
+                SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "story_viewer_close") {
+                    activeStoryViewerIndex = null
+                    com.example.SamajApplication.releaseMemoryCaches(screenContext, clearAds = false)
+                }
             },
             verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
             blueTickMemberIds = uiState.activeBlueTickMemberUids,
@@ -1035,8 +1075,11 @@ fun HomeHistoryScreen(
             comments = postForComments.comments,
             onSendComment = { text -> onAddPostComment(postForComments.id, text) },
             onDismiss = {
-                activePostIdForComments = null
-                com.example.SamajApplication.releaseMemoryCaches(screenContext, clearAds = false)
+                val hostActivity = com.example.ui.components.KeystoreFingerprintExtractor.findActivity(screenContext)
+                SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "post_detail_close") {
+                    activePostIdForComments = null
+                    com.example.SamajApplication.releaseMemoryCaches(screenContext, clearAds = false)
+                }
             },
             onReportComment = { comment, reason ->
                 onReportContent("COMMENT", comment.id, comment.authorName, reason)

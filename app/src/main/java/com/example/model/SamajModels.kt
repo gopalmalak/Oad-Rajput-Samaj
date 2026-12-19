@@ -1,5 +1,7 @@
 package com.example.model
 
+import androidx.annotation.Keep
+
 fun canonicalizeStateName(raw: String): String {
     val clean = raw.trim().lowercase()
     return when {
@@ -75,27 +77,28 @@ enum class AdminRole(val hindiTitle: String, val englishTitle: String) {
     val hindiBadge: String get() = hindiTitle
 }
 
+@Keep
 data class SamajMember(
     val uid: String,
     val fullName: String,
-    val gotraOrLineage: String,
-    val age: Int,
-    val education: String,
-    val areaType: AreaType,
-    val state: String,
-    val district: String,
-    val tehsilOrCity: String,   // Block/Tehsil for Rural, City/Town for Urban
-    val villageOrWard: String,  // Village name for Rural, Ward/Colony for Urban
-    val workType: WorkType,
-    val designation: String,
-    val workLocation: String,
+    val gotraOrLineage: String = "",
+    val age: Int = 0,
+    val education: String = "",
+    val areaType: AreaType = AreaType.RURAL,
+    val state: String = "",
+    val district: String = "",
+    val tehsilOrCity: String = "",
+    val villageOrWard: String = "",
+    val workType: WorkType = WorkType.OTHER,
+    val designation: String = "",
+    val workLocation: String = "",
     val allowDirectCall: Boolean = false,
     val allowWhatsApp: Boolean = false,
     val maskedPhoneHint: String = "",
     val publicPhoneIfAllowed: String = "",
     val referralCode: String = "",
     val isVerifiedMember: Boolean = false,
-    val avatarStyleId: Int = 0, // 0 = Default Initials, 1 = Royal Safa Portrait, 2 = Rajputi Heritage Crest, 3 = Formal Officer Portrait, 4 = Custom Gallery Photo
+    val avatarStyleId: Int = 0,
     val photoStatusLabel: String? = null,
     val adminRole: AdminRole = AdminRole.NONE,
     val adminState: String = "",
@@ -112,12 +115,34 @@ data class SamajMember(
     val blueTickStartAtMillis: Long = 0L,
     val blueTickExpiryAtMillis: Long = 0L,
     val blueTickGrantedBy: String = "",
-    val blueTickVerificationId: String = ""
+    val blueTickVerificationId: String = "",
+    val profileCompleted: Boolean = false
 ) {
-    /**
-     * Once a user saves Male or Female for the first time, gender is permanently locked
-     * for self-edits and can only be modified after Super Admin approval.
-     */
+    val photoUrl: String
+        get() = photoStatusLabel.orEmpty()
+
+    val genderStr: String
+        get() = when (gender) {
+            MemberGender.MALE -> "Male"
+            MemberGender.FEMALE -> "Female"
+            else -> ""
+        }
+
+    val tehsil: String
+        get() = tehsilOrCity
+
+    val areaName: String
+        get() = villageOrWard
+
+    val areaTypeStr: String
+        get() = if (areaType == AreaType.URBAN) "City" else "Village"
+
+    val mobileNumber: String
+        get() = publicPhoneIfAllowed
+
+    val ageNullable: Int?
+        get() = age.takeIf { it > 0 }
+
     val isGenderLocked: Boolean
         get() = genderLocked || gender != MemberGender.UNSPECIFIED
 
@@ -135,7 +160,7 @@ data class SamajMember(
     }
 
     val formattedLocation: String
-        get() = listOf(villageOrWard, tehsilOrCity, district, state)
+        get() = listOf(areaName, tehsil, district, state)
             .filter { it.isNotBlank() }
             .joinToString(", ")
 
@@ -149,6 +174,36 @@ data class SamajMember(
                 .trim()
             return cleaned.firstOrNull()?.toString() ?: "ओ"
         }
+}
+
+fun isBioDataComplete(profile: SamajMember): Boolean {
+    val photo = profile.photoUrl.trim()
+    val name = profile.fullName.trim()
+    val memberAge = profile.age
+    val gen = profile.genderStr.trim()
+    val st = profile.state.trim()
+    val dist = profile.district.trim()
+    val teh = profile.tehsil.trim()
+    val aType = profile.areaTypeStr.trim()
+    val aName = profile.areaName.trim()
+    val mobile = profile.mobileNumber.trim()
+
+    val validPhoto = photo.isNotBlank()
+    val validName = name.isNotBlank() && name != "समाज सदस्य"
+    val validAge = memberAge in 13..120
+    val validGender = gen.equals("Male", ignoreCase = true) || gen.equals("Female", ignoreCase = true)
+    val validLocation = st.isNotBlank() && dist.isNotBlank() && teh.isNotBlank() && aName.isNotBlank()
+    val validAreaType = aType.equals("Village", ignoreCase = true) || aType.equals("City", ignoreCase = true)
+    val rawDigits = mobile.filter { it.isDigit() }
+    val normalizedTenDigits = when {
+        rawDigits.length == 10 -> rawDigits
+        rawDigits.length == 12 && rawDigits.startsWith("91") -> rawDigits.substring(2)
+        rawDigits.length == 11 && rawDigits.startsWith("0") -> rawDigits.substring(1)
+        else -> mobile
+    }
+    val validMobile = normalizedTenDigits.matches(Regex("^[6-9][0-9]{9}$"))
+
+    return validPhoto && validName && validAge && validGender && validLocation && validAreaType && validMobile
 }
 
 data class BlueTickPlan(

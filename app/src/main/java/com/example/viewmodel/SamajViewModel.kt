@@ -80,6 +80,7 @@ import com.example.model.SamajBusinessListing
 import com.example.model.SamajCalendarEvent
 import com.example.model.SamajJobListing
 import com.example.model.SamajMember
+import com.example.model.isBioDataComplete
 import com.example.model.SamajMentorProfile
 import com.example.model.SamajPanchayatPoll
 import com.example.model.SamajPollOption
@@ -165,6 +166,12 @@ data class SamajUiState(
     val showPostLoginBioDataModal: Boolean = false,
     val hasJustCompletedOtpLogin: Boolean = false,
     val bioDataValidationError: String? = null,
+    val isFetchingUserProfileAfterAuth: Boolean = false,
+    val userProfileFetchFailed: Boolean = false,
+    val userProfileFetchErrorHindi: String? = null,
+    val isMandatoryBioDataGateActive: Boolean = false,
+    val isSavingBioData: Boolean = false,
+    val isCurrentAuthPhoneVerified: Boolean = false,
 
     // Live Firestore Loading & Error States
     val isLoadingFeed: Boolean = true,
@@ -683,6 +690,12 @@ class SamajViewModel : ViewModel() {
     private var activeSyncedUid: String? = null
 
     @Transient
+    private var bioDataGateCheckedUid: String? = null
+
+    @Transient
+    private var bioDataGateFetchJob: Job? = null
+
+    @Transient
     private val webSocketManager = RealtimeWebSocketManager()
 
     @Transient
@@ -1059,27 +1072,25 @@ class SamajViewModel : ViewModel() {
                             adminDistrict = state.adminDistrict,
                             hasBlueTick = if (isProfileBlueTickExpired) false else profile.hasBlueTick
                         )
-                        val incomplete = isBioDataIncomplete(hydratedMember)
+                        val gateControlled = state.isFetchingUserProfileAfterAuth ||
+                            state.userProfileFetchFailed ||
+                            state.isMandatoryBioDataGateActive ||
+                            state.isSavingBioData
+                        val incomplete = !isBioDataComplete(hydratedMember)
                         val shouldShowModal = when {
+                            gateControlled -> state.showPostLoginBioDataModal
                             state.isShowingLoginScreen || state.isShowingAdminDashboard -> false
-                            state.hasJustCompletedOtpLogin -> incomplete
-                            !com.example.ui.components.MobileNumberValidator.isValid(hydratedMember.publicPhoneIfAllowed) &&
-                                state.showPostLoginBioDataModal -> true
                             else -> false
                         }
                         state.copy(
-                            currentUser = hydratedMember,
+                            currentUser = if (state.isSavingBioData) state.currentUser else hydratedMember,
                             isLoadingProfile = false,
                             showPostLoginBioDataModal = shouldShowModal,
                             hasJustCompletedOtpLogin = if (!incomplete) false else state.hasJustCompletedOtpLogin
                         )
                     } else {
-                        val shouldShowModalForNewUser = state.hasJustCompletedOtpLogin &&
-                            !state.isShowingLoginScreen &&
-                            !state.isShowingAdminDashboard
                         state.copy(
-                            isLoadingProfile = false,
-                            showPostLoginBioDataModal = shouldShowModalForNewUser || state.showPostLoginBioDataModal
+                            isLoadingProfile = false
                         )
                     }
                 }
@@ -1639,6 +1650,10 @@ class SamajViewModel : ViewModel() {
         notifiedRoomMessageIds.clear()
         subscribedGroupTopicIds.clear()
         autoExpiredBlueTickClearedUids.clear()
+        bioDataGateFetchJob?.cancel()
+        bioDataGateFetchJob = null
+        bioDataGateCheckedUid = null
+        com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
     }
 
     fun signOutUser() {
@@ -2094,6 +2109,10 @@ class SamajViewModel : ViewModel() {
         val resolvedDistrict = matchedCoordinator?.districtHindi ?: _uiState.value.adminDistrict
         val hasAdminAccess = matchedCoordinator != null && resolvedRole != AdminRole.NONE
 
+        val shouldGate = !hasAdminAccess
+        if (shouldGate) {
+            com.example.ui.components.SafeAdManager.isBioDataGateBlocked = true
+        }
         _uiState.update {
             val updatedMember = it.currentUser.copy(
                 uid = firebaseUid.ifBlank { it.currentUser.uid },
@@ -2103,7 +2122,6 @@ class SamajViewModel : ViewModel() {
                 adminState = resolvedState,
                 adminDistrict = resolvedDistrict
             )
-            val shouldOpenBioDataPopup = !hasAdminAccess && isBioDataIncomplete(updatedMember)
             it.copy(
                 isShowingLoginScreen = false,
                 isOtpStep = false,
@@ -2119,8 +2137,13 @@ class SamajViewModel : ViewModel() {
                 adminRole = resolvedRole,
                 adminState = resolvedState,
                 adminDistrict = resolvedDistrict,
-                hasJustCompletedOtpLogin = !hasAdminAccess,
-                showPostLoginBioDataModal = shouldOpenBioDataPopup,
+                hasJustCompletedOtpLogin = shouldGate,
+                isFetchingUserProfileAfterAuth = shouldGate,
+                userProfileFetchFailed = false,
+                userProfileFetchErrorHindi = null,
+                isMandatoryBioDataGateActive = false,
+                showPostLoginBioDataModal = false,
+                isCurrentAuthPhoneVerified = true,
                 bioDataValidationError = null,
                 currentUser = updatedMember,
                 statusBannerMessage = when {
@@ -2143,14 +2166,22 @@ class SamajViewModel : ViewModel() {
                 )
             }
         }
+
+        if (shouldGate) {
+            checkAndFetchUserProfileAfterAuth(firebaseUid, forceRefresh = true)
+        }
     }
 
     fun onGoogleSignInAuthenticated(uid: String, displayName: String?, email: String?) {
         cancelOtpResendTimer(clearLastPhone = true)
+        val shouldGate = !_uiState.value.isShowingAdminDashboard &&
+            uid != AUTHORIZED_SUPER_ADMIN_UID
+        if (shouldGate) {
+            com.example.ui.components.SafeAdManager.isBioDataGateBlocked = true
+        }
         _uiState.update { state ->
             val updatedName = if (!displayName.isNullOrBlank()) displayName else state.currentUser.fullName
-            val updatedMember = state.currentUser.copy(fullName = updatedName)
-            val shouldOpenBioDataPopup = !state.isShowingAdminDashboard && isBioDataIncomplete(updatedMember)
+            val updatedMember = state.currentUser.copy(uid = uid, fullName = updatedName)
             state.copy(
                 isShowingLoginScreen = false,
                 isOtpStep = false,
@@ -2160,12 +2191,264 @@ class SamajViewModel : ViewModel() {
                 loginError = null,
                 firebaseAuthUid = uid,
                 firebaseAuthPhoneOrEmail = email ?: uid,
-                hasJustCompletedOtpLogin = true,
-                showPostLoginBioDataModal = shouldOpenBioDataPopup,
+                hasJustCompletedOtpLogin = shouldGate,
+                isFetchingUserProfileAfterAuth = shouldGate,
+                userProfileFetchFailed = false,
+                userProfileFetchErrorHindi = null,
+                isMandatoryBioDataGateActive = false,
+                showPostLoginBioDataModal = false,
+                isCurrentAuthPhoneVerified = false,
                 bioDataValidationError = null,
                 currentUser = updatedMember,
                 statusBannerMessage = "✅ Google अकाउंट (${email ?: updatedName}) से सफलतापूर्वक साइन-इन हो गया!"
             )
+        }
+        if (shouldGate) {
+            checkAndFetchUserProfileAfterAuth(uid, forceRefresh = true)
+        }
+    }
+
+    fun checkAndFetchUserProfileAfterAuthIfNeeded(
+        context: android.content.Context,
+        uid: String
+    ) {
+        if (uid.isBlank()) return
+        appContextRef = context.applicationContext
+        // Do not block Super Admin portal access
+        if (uid == AUTHORIZED_SUPER_ADMIN_UID || _uiState.value.isShowingAdminDashboard) {
+            bioDataGateCheckedUid = uid
+            com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
+            return
+        }
+        if (bioDataGateCheckedUid == uid || _uiState.value.isFetchingUserProfileAfterAuth) return
+        checkAndFetchUserProfileAfterAuth(uid, forceRefresh = false)
+    }
+
+    fun checkAndFetchUserProfileAfterAuth(uid: String, forceRefresh: Boolean = true) {
+        if (uid.isBlank()) return
+        if (!forceRefresh && bioDataGateCheckedUid == uid) return
+        if (uid == AUTHORIZED_SUPER_ADMIN_UID || _uiState.value.isShowingAdminDashboard) {
+            bioDataGateCheckedUid = uid
+            com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
+            _uiState.update {
+                it.copy(
+                    isFetchingUserProfileAfterAuth = false,
+                    userProfileFetchFailed = false,
+                    userProfileFetchErrorHindi = null,
+                    isMandatoryBioDataGateActive = false,
+                    showPostLoginBioDataModal = false
+                )
+            }
+            return
+        }
+
+        bioDataGateFetchJob?.cancel()
+        com.example.ui.components.SafeAdManager.isBioDataGateBlocked = true
+        _uiState.update {
+            it.copy(
+                isFetchingUserProfileAfterAuth = true,
+                userProfileFetchFailed = false,
+                userProfileFetchErrorHindi = null,
+                isMandatoryBioDataGateActive = false,
+                showPostLoginBioDataModal = false,
+                isShowingLoginScreen = false,
+                firebaseAuthUid = uid
+            )
+        }
+        bioDataGateFetchJob = viewModelScope.launch {
+            val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() }
+            if (repo == null || !repo.isFirebaseAvailable()) {
+                com.example.ui.components.SafeAdManager.isBioDataGateBlocked = true
+                _uiState.update {
+                    it.copy(
+                        isFetchingUserProfileAfterAuth = false,
+                        userProfileFetchFailed = true,
+                        userProfileFetchErrorHindi = "इंटरनेट या सर्वर से कनेक्शन स्थापित नहीं हो सका। कृपया पुनः प्रयास करें।",
+                        isMandatoryBioDataGateActive = false,
+                        firebaseAuthUid = uid
+                    )
+                }
+                return@launch
+            }
+
+            val result = repo.fetchUserProfileOnce(uid)
+            if (result.isSuccess) {
+                bioDataGateCheckedUid = uid
+                val profile = result.getOrNull()
+                val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                val authPhoneNumber = firebaseUser?.phoneNumber?.trim().orEmpty()
+                val isPhoneVerified = authPhoneNumber.isNotBlank() ||
+                    firebaseUser?.providerData?.any { it.providerId == "phone" } == true
+
+                val prefilledPhone = authPhoneNumber.ifBlank {
+                    profile?.publicPhoneIfAllowed.orEmpty()
+                }.ifBlank {
+                    _uiState.value.currentUser.publicPhoneIfAllowed
+                }
+                val prefilledName = profile?.fullName?.takeIf { it.isNotBlank() && it != "समाज सदस्य" }
+                    ?: firebaseUser?.displayName?.takeIf { it.isNotBlank() }
+                    ?: _uiState.value.currentUser.fullName
+
+                val resolvedUser = (profile ?: _uiState.value.currentUser.copy(uid = uid)).copy(
+                    uid = uid,
+                    fullName = prefilledName,
+                    publicPhoneIfAllowed = prefilledPhone,
+                    maskedPhoneHint = if (prefilledPhone.length >= 4) "+91 ••••• ••${prefilledPhone.takeLast(3)}" else profile?.maskedPhoneHint.orEmpty()
+                )
+                val isComplete = profile != null && isBioDataComplete(resolvedUser)
+
+                _uiState.update { state ->
+                    val hasAdmin = state.isShowingAdminDashboard || state.adminRole == AdminRole.SUPER_ADMIN
+                    val gateActive = !hasAdmin && !isComplete
+                    com.example.ui.components.SafeAdManager.isBioDataGateBlocked = gateActive
+                    state.copy(
+                        isFetchingUserProfileAfterAuth = false,
+                        userProfileFetchFailed = false,
+                        userProfileFetchErrorHindi = null,
+                        isMandatoryBioDataGateActive = gateActive,
+                        isCurrentAuthPhoneVerified = isPhoneVerified,
+                        currentUser = resolvedUser,
+                        firebaseAuthUid = uid,
+                        showPostLoginBioDataModal = gateActive,
+                        hasJustCompletedOtpLogin = gateActive
+                    )
+                }
+            } else {
+                com.example.ui.components.SafeAdManager.isBioDataGateBlocked = true
+                _uiState.update {
+                    it.copy(
+                        isFetchingUserProfileAfterAuth = false,
+                        userProfileFetchFailed = true,
+                        userProfileFetchErrorHindi = "प्रोफ़ाइल जानकारी लोड करने में त्रुटि आई। कृपया अपना इंटरनेट कनेक्शन जांचकर पुनः प्रयास करें।",
+                        isMandatoryBioDataGateActive = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryUserProfileFetchAfterAuth() {
+        val uid = _uiState.value.firebaseAuthUid.orEmpty()
+            .ifBlank { runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty() }
+        if (uid.isNotBlank()) {
+            checkAndFetchUserProfileAfterAuth(uid, forceRefresh = true)
+        }
+    }
+
+    fun saveMandatoryBioData(
+        fullName: String,
+        photoUrl: String,
+        age: Int,
+        gender: MemberGender,
+        state: String,
+        district: String,
+        tehsil: String,
+        areaType: AreaType,
+        areaName: String,
+        mobileNumber: String
+    ) {
+        if (_uiState.value.isSavingBioData) return
+        val uid = _uiState.value.firebaseAuthUid.orEmpty()
+            .ifBlank { runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty() }
+        if (uid.isBlank()) return
+
+        _uiState.update { it.copy(isSavingBioData = true, bioDataValidationError = null) }
+
+        viewModelScope.launch {
+            val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() }
+            if (repo == null) {
+                _uiState.update {
+                    it.copy(
+                        isSavingBioData = false,
+                        bioDataValidationError = "सर्वर से संपर्क नहीं हो पा रहा है। कृपया पुनः प्रयास करें।"
+                    )
+                }
+                return@launch
+            }
+
+            // Never persist a local content:// or file:// URI to Firestore.
+            // Upload to Firebase Storage first, with compressed JPEG Base64 fallback (< 240KB).
+            val trimmedPhoto = photoUrl.trim()
+            val finalPhotoUrl = if (trimmedPhoto.startsWith("content://") || trimmedPhoto.startsWith("file://")) {
+                val uploadResult = runCatching {
+                    repo.uploadMediaToStorage(
+                        localUri = android.net.Uri.parse(trimmedPhoto),
+                        folder = "profile_photos",
+                        uid = uid
+                    )
+                }.getOrElse { Result.failure(it) }
+                if (uploadResult.isFailure || uploadResult.getOrNull().isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isSavingBioData = false,
+                            bioDataValidationError = "❌ प्रोफ़ाइल फोटो अपलोड नहीं हो सकी। कृपया इंटरनेट जांचें या दूसरी फोटो चुनें।"
+                        )
+                    }
+                    return@launch
+                }
+                uploadResult.getOrThrow()
+            } else {
+                trimmedPhoto
+            }
+
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            val authPhone = firebaseUser?.phoneNumber?.trim().orEmpty()
+            val resolvedMobile = if (authPhone.isNotBlank()) {
+                normalizeIndianPhone(authPhone)
+            } else {
+                normalizeIndianPhone(mobileNumber)
+            }
+
+            val currentMember = _uiState.value.currentUser.copy(
+                uid = uid,
+                fullName = fullName.trim(),
+                photoStatusLabel = finalPhotoUrl,
+                avatarStyleId = 4,
+                age = age,
+                gender = gender,
+                genderLocked = gender != MemberGender.UNSPECIFIED,
+                state = state.trim(),
+                district = district.trim(),
+                tehsilOrCity = tehsil.trim(),
+                villageOrWard = areaName.trim(),
+                areaType = areaType,
+                publicPhoneIfAllowed = resolvedMobile,
+                maskedPhoneHint = if (resolvedMobile.length >= 4) "+91 ••••• ••${resolvedMobile.takeLast(3)}" else "",
+                profileCompleted = true
+            )
+
+            val result = repo.upsertUserProfileAndDirectory(
+                uid = uid,
+                member = currentMember,
+                email = firebaseUser?.email,
+                bloodGroup = _uiState.value.currentUserBloodGroup,
+                isActiveDonor = _uiState.value.isCurrentUserActiveDonor,
+                allowBloodCall = _uiState.value.currentUserAllowBloodCall,
+                authPhoneFallback = resolvedMobile
+            )
+
+            if (result.isSuccess) {
+                bioDataGateCheckedUid = uid
+                com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
+                _uiState.update {
+                    it.copy(
+                        isSavingBioData = false,
+                        isMandatoryBioDataGateActive = false,
+                        showPostLoginBioDataModal = false,
+                        hasJustCompletedOtpLogin = false,
+                        bioDataValidationError = null,
+                        currentUser = currentMember,
+                        statusBannerMessage = "✅ प्रोफ़ाइल पंजीकरण सफल! जय माता जसमा 🙏"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSavingBioData = false,
+                        bioDataValidationError = "❌ सहेजने में विफल: ${result.exceptionOrNull()?.localizedMessage ?: "कृपया पुनः प्रयास करें"}"
+                    )
+                }
+            }
         }
     }
 

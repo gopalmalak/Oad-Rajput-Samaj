@@ -12,7 +12,7 @@
     <string name="default_web_client_id" translatable="false">507532524254-npgbspjbggliashida914qinn5r21vbs.apps.googleusercontent.com</string>
 
     <!-- Public Google AdMob Configuration (Oad Rajput Samaj) -->
-    <string name="admob_app_id" translatable="false">ca-app-pub-4698236314295289~8792021865</string>
+    <string name="admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
     <!-- Unit 1: Primary Adaptive Banner (Home Feed / Community Hub) -->
     <string name="admob_banner_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/6418780987</string>
     <!-- Unit 2: Secondary Adaptive Banner (Directory / Profile Bio-Data) -->

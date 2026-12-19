@@ -1,8 +1,10 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import java.io.File
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -36,6 +39,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +62,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -629,9 +635,11 @@ fun RobustRemoteMediaImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     colorFilter: androidx.compose.ui.graphics.ColorFilter? = null,
-    maxImagePx: Int = 1080
+    maxImagePx: Int = 1080,
+    onAspectRatioResolved: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val currentOnAspectRatioResolved by rememberUpdatedState(onAspectRatioResolved)
     val request = androidx.compose.runtime.remember(url, maxImagePx) {
         buildBoundedImageRequest(
             context = context,
@@ -646,6 +654,14 @@ fun RobustRemoteMediaImage(
         contentDescription = contentDescription,
         contentScale = contentScale,
         colorFilter = colorFilter,
+        onSuccess = { state ->
+            val d = state.result.drawable
+            val w = d.intrinsicWidth
+            val h = d.intrinsicHeight
+            if (w > 0 && h > 0) {
+                currentOnAspectRatioResolved?.invoke(w.toFloat() / h.toFloat())
+            }
+        },
         modifier = modifier,
         loading = {
             Box(
@@ -698,6 +714,36 @@ fun RobustRemoteMediaImage(
     )
 }
 
+private fun resolvePlayableVideoUri(context: Context, rawUrl: String): Uri? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isBlank()) return null
+    return runCatching {
+        if (trimmed.startsWith("data:") || isBase64String(trimmed)) {
+            val hash = Math.abs(trimmed.hashCode()).toString()
+            val cacheFile = File(context.cacheDir, "reel_video_cache_$hash.mp4")
+            if (!cacheFile.exists() || cacheFile.length() <= 0L) {
+                val base64Data = if (trimmed.contains(",")) trimmed.substringAfter(",") else trimmed
+                val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+                if (bytes.isNotEmpty()) {
+                    cacheFile.writeBytes(bytes)
+                }
+            }
+            if (cacheFile.exists() && cacheFile.length() > 0L) {
+                return@runCatching Uri.fromFile(cacheFile)
+            }
+        }
+        Uri.parse(trimmed)
+    }.getOrNull()
+}
+
+private fun isBase64String(s: String): Boolean {
+    if (s.length < 100 || s.contains("://") || s.contains(" ")) return false
+    return runCatching {
+        android.util.Base64.decode(s.take(200), android.util.Base64.DEFAULT)
+        true
+    }.getOrDefault(false)
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun InAppVideoPlayerBox(
@@ -709,16 +755,21 @@ fun InAppVideoPlayerBox(
     muteButtonAtTopStart: Boolean = false,
     muteButtonStartOffsetDp: Int = 14,
     forceMuteOriginalAudio: Boolean = false,
-    resizeModeFit: Boolean = false,
+    resizeModeFit: Boolean = true,
     onPlayStateChanged: ((Boolean) -> Unit)? = null,
-    onBufferingChanged: ((Boolean) -> Unit)? = null
+    onBufferingChanged: ((Boolean) -> Unit)? = null,
+    onVideoAspectRatioChanged: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val cleanUrl = remember(videoUrl) { videoUrl.trim() }
+    val currentOnPlayStateChanged by rememberUpdatedState(onPlayStateChanged)
+    val currentOnBufferingChanged by rememberUpdatedState(onBufferingChanged)
+    val currentOnVideoAspectRatioChanged by rememberUpdatedState(onVideoAspectRatioChanged)
 
     var retryAttempt by remember(cleanUrl) { mutableStateOf(0) }
-    var isBuffering by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
+    var isBuffering by remember(cleanUrl, retryAttempt) { mutableStateOf(cleanUrl.isNotBlank()) }
+    var isStalled by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var hasRenderedFirstFrame by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var isUserPaused by remember(cleanUrl) { mutableStateOf(!autoPlay) }
     var isMuted by remember(cleanUrl) { mutableStateOf(false) }
@@ -760,10 +811,10 @@ fun InAppVideoPlayerBox(
             val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
             val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 4_000,
-                    /* maxBufferMs = */ 12_000,
-                    /* bufferForPlaybackMs = */ 1_000,
-                    /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                    /* minBufferMs = */ 2_500,
+                    /* maxBufferMs = */ 10_000,
+                    /* bufferForPlaybackMs = */ 500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_000
                 )
                 .setTargetBufferBytes(4 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
@@ -783,8 +834,9 @@ fun InAppVideoPlayerBox(
                     repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                     videoScalingMode = targetScalingMode
                     volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
+                    playWhenReady = !isUserPaused && isLifecycleResumed
                     if (cleanUrl.isNotBlank()) {
-                        val parsedUri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
+                        val parsedUri = resolvePlayableVideoUri(appContext, cleanUrl)
                         if (parsedUri != null) {
                             setMediaItem(MediaItem.fromUri(parsedUri))
                             prepare()
@@ -803,7 +855,7 @@ fun InAppVideoPlayerBox(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(exoPlayer, loop) {
         val player = exoPlayer
         if (player == null) {
             return@DisposableEffect onDispose {}
@@ -812,23 +864,63 @@ fun InAppVideoPlayerBox(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val bufferingNow = playbackState == Player.STATE_BUFFERING
                 isBuffering = bufferingNow
-                onBufferingChanged?.invoke(bufferingNow)
+                currentOnBufferingChanged?.invoke(bufferingNow)
                 if (playbackState == Player.STATE_READY) {
                     hasError = false
                     isBuffering = false
-                    onBufferingChanged?.invoke(false)
+                    isStalled = false
+                    currentOnBufferingChanged?.invoke(false)
+                    if (player.videoSize.width > 0 && player.videoSize.height > 0 && player.isPlaying) {
+                        hasRenderedFirstFrame = true
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    if (loop) {
+                        isUserPaused = false
+                        runCatching {
+                            player.seekTo(0)
+                            player.prepare()
+                            player.playWhenReady = isLifecycleResumed
+                            if (isLifecycleResumed) {
+                                player.play()
+                            }
+                        }
+                    } else {
+                        isUserPaused = true
+                        currentOnPlayStateChanged?.invoke(false)
+                    }
                 }
             }
 
             override fun onRenderedFirstFrame() {
                 hasRenderedFirstFrame = true
                 isBuffering = false
+                isStalled = false
                 hasError = false
-                onBufferingChanged?.invoke(false)
+                currentOnBufferingChanged?.invoke(false)
+            }
+
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                    if (ratio.isFinite() && ratio > 0f) {
+                        currentOnVideoAspectRatioChanged?.invoke(ratio)
+                    }
+                    if (player.playbackState == Player.STATE_READY && player.isPlaying) {
+                        hasRenderedFirstFrame = true
+                        isBuffering = false
+                        isStalled = false
+                    }
+                }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
-                onPlayStateChanged?.invoke(playing)
+                currentOnPlayStateChanged?.invoke(playing)
+                if (playing && player.playbackState == Player.STATE_READY) {
+                    isBuffering = false
+                    if (player.videoSize.width > 0 && player.videoSize.height > 0) {
+                        hasRenderedFirstFrame = true
+                    }
+                }
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -836,11 +928,27 @@ fun InAppVideoPlayerBox(
                 hasError = true
                 isBuffering = false
                 hasRenderedFirstFrame = false
-                onBufferingChanged?.invoke(false)
-                onPlayStateChanged?.invoke(false)
+                currentOnBufferingChanged?.invoke(false)
+                currentOnPlayStateChanged?.invoke(false)
             }
         }
-        runCatching { player.addListener(listener) }
+        runCatching {
+            player.addListener(listener)
+            val currentState = player.playbackState
+            if (currentState == Player.STATE_READY) {
+                hasError = false
+                isBuffering = false
+                if (player.videoSize.width > 0 && player.videoSize.height > 0 && player.isPlaying) {
+                    hasRenderedFirstFrame = true
+                }
+            } else if (currentState == Player.STATE_ENDED && loop) {
+                player.seekTo(0)
+                player.playWhenReady = !isUserPaused && isLifecycleResumed
+                if (!isUserPaused && isLifecycleResumed) {
+                    player.play()
+                }
+            }
+        }
 
         onDispose {
             runCatching { player.removeListener(listener) }
@@ -873,23 +981,28 @@ fun InAppVideoPlayerBox(
                         }
                         if (player.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank() && !hasError) {
                             player.prepare()
+                        } else if (player.playbackState == Player.STATE_ENDED && loop && !isUserPaused && !hasError) {
+                            player.seekTo(0)
+                        }
+                        if (!isUserPaused && !hasError && event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            player.playWhenReady = true
+                            player.play()
                         }
                     }
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
                     isLifecycleResumed = false
                     runCatching {
+                        player.playWhenReady = false
                         player.pause()
                         playerViewRef?.onPause()
                     }
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                     isLifecycleResumed = false
-                    hasRenderedFirstFrame = false
                     runCatching {
+                        player.playWhenReady = false
                         player.pause()
-                        player.stop()
-                        player.clearVideoSurface()
                         playerViewRef?.onPause()
                     }
                 }
@@ -907,7 +1020,16 @@ fun InAppVideoPlayerBox(
         runCatching {
             player.playWhenReady = shouldPlay
             if (shouldPlay) {
-                if (player.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
+                if (player.playbackState == Player.STATE_ENDED) {
+                    player.seekTo(0)
+                    player.prepare()
+                } else if (player.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
+                    if (player.mediaItemCount == 0) {
+                        val parsedUri = resolvePlayableVideoUri(context.applicationContext ?: context, cleanUrl)
+                        if (parsedUri != null) {
+                            player.setMediaItem(MediaItem.fromUri(parsedUri))
+                        }
+                    }
                     player.prepare()
                 }
                 player.play()
@@ -927,6 +1049,33 @@ fun InAppVideoPlayerBox(
 
     LaunchedEffect(exoPlayer, isMuted, forceMuteOriginalAudio) {
         runCatching { exoPlayer?.volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f }
+    }
+
+    // Detect prolonged buffering stalls so users always get a visible Reload option
+    LaunchedEffect(cleanUrl, retryAttempt, shouldPlay, isBuffering, hasRenderedFirstFrame, hasError) {
+        if (!hasError && cleanUrl.isNotBlank() && shouldPlay && (isBuffering || !hasRenderedFirstFrame)) {
+            kotlinx.coroutines.delay(6_000L)
+            if (!hasError && shouldPlay && (isBuffering || !hasRenderedFirstFrame)) {
+                isStalled = true
+            }
+        } else {
+            isStalled = false
+        }
+    }
+
+    val triggerManualReload = {
+        hasError = false
+        isBuffering = true
+        isStalled = false
+        hasRenderedFirstFrame = false
+        isUserPaused = false
+        runCatching {
+            exoPlayer?.let { player ->
+                player.stop()
+                player.seekTo(0)
+            }
+        }
+        retryAttempt += 1
     }
 
     Box(
@@ -949,14 +1098,19 @@ fun InAppVideoPlayerBox(
         if (!hasError && cleanUrl.isNotBlank() && exoPlayer != null) {
             AndroidView(
                 factory = { ctx ->
-                    val inflated = android.view.LayoutInflater.from(ctx)
-                        .inflate(com.example.R.layout.view_reel_player_texture, null) as PlayerView
+                    val inflated = runCatching {
+                        android.view.LayoutInflater.from(ctx)
+                            .inflate(com.example.R.layout.view_reel_player_texture, null) as PlayerView
+                    }.getOrElse {
+                        PlayerView(ctx)
+                    }
                     inflated.apply {
                         layoutParams = android.view.ViewGroup.LayoutParams(
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         useController = false
+                        setKeepContentOnPlayerReset(true)
                         setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
                         resizeMode = targetResizeMode
@@ -992,14 +1146,42 @@ fun InAppVideoPlayerBox(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.18f)),
+                    .background(Color.Black.copy(alpha = 0.20f))
+                    .testTag("reel_loading_spinner"),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.6.dp,
-                    modifier = Modifier.size(34.dp)
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.8.dp,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    if (isStalled) {
+                        Button(
+                            onClick = triggerManualReload,
+                            colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary.copy(alpha = 0.92f)),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.testTag("reel_stall_reload_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "रीलोड करें",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1025,16 +1207,24 @@ fun InAppVideoPlayerBox(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
-                        onClick = {
-                            hasError = false
-                            isBuffering = true
-                            hasRenderedFirstFrame = false
-                            retryAttempt += 1
-                        },
+                        onClick = triggerManualReload,
                         colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.testTag("reel_error_retry_btn")
                     ) {
-                        Text("पुनः प्रयास", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Reload / Dobara chalayein",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
                     }
                     if (cleanUrl.isNotBlank()) {
                         androidx.compose.material3.OutlinedButton(
@@ -1067,19 +1257,32 @@ fun InAppVideoPlayerBox(
                         indication = null
                     ) {
                         val player = exoPlayer ?: return@clickable
-                        val nextPaused = !isUserPaused
+                        val wasEnded = player.playbackState == Player.STATE_ENDED
+                        val wasIdle = player.playbackState == Player.STATE_IDLE
+                        val nextPaused = if (wasEnded || wasIdle) false else !isUserPaused
                         isUserPaused = nextPaused
                         runCatching {
                             if (nextPaused) {
+                                player.playWhenReady = false
                                 player.pause()
-                                onPlayStateChanged?.invoke(false)
+                                currentOnPlayStateChanged?.invoke(false)
                             } else {
-                                if (player.playbackState == Player.STATE_IDLE && cleanUrl.isNotBlank()) {
+                                if (wasEnded) {
+                                    player.seekTo(0)
+                                }
+                                if (wasIdle || wasEnded) {
+                                    if (player.mediaItemCount == 0 && cleanUrl.isNotBlank()) {
+                                        val parsedUri = resolvePlayableVideoUri(context.applicationContext ?: context, cleanUrl)
+                                        if (parsedUri != null) {
+                                            player.setMediaItem(MediaItem.fromUri(parsedUri))
+                                        }
+                                    }
                                     player.prepare()
                                 }
+                                isStalled = false
                                 player.playWhenReady = true
                                 player.play()
-                                onPlayStateChanged?.invoke(true)
+                                currentOnPlayStateChanged?.invoke(true)
                             }
                         }
                     }
@@ -1102,32 +1305,60 @@ fun InAppVideoPlayerBox(
                 }
             }
 
-            // Minimal translucent mute toggle icon (hidden when an attached music track controls audio)
-            if (!forceMuteOriginalAudio) {
-                val muteModifier = if (muteButtonAtTopStart) {
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .statusBarsPadding()
-                        .padding(start = muteButtonStartOffsetDp.dp, top = 14.dp)
-                } else {
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(12.dp)
+            // Compact Mute & Reload controls (48.dp touch targets with compact 36.dp translucent circles)
+            val controlsContainerModifier = if (muteButtonAtTopStart) {
+                Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = muteButtonStartOffsetDp.dp, top = 8.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+            }
+            Row(
+                modifier = controlsContainerModifier,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!forceMuteOriginalAudio) {
+                    IconButton(
+                        onClick = { isMuted = !isMuted },
+                        modifier = Modifier.testTag("reel_mute_toggle_btn")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.52f),
-                    modifier = muteModifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable { isMuted = !isMuted }
+
+                IconButton(
+                    onClick = triggerManualReload,
+                    modifier = Modifier.testTag("reel_manual_reload_btn")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.52f)),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Reload Video",
                             tint = Color.White,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }

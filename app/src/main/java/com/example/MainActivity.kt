@@ -118,9 +118,15 @@ import com.example.model.SamajServiceModule
 import com.example.notifications.SamajNotificationHelper
 import com.example.ui.components.AdMobConfig
 import com.example.ui.components.AdMobInterstitialManager
+import com.example.ui.components.SafeAdManager
 import com.example.ui.components.AdminEmailPasswordLoginDialog
 import com.example.ui.components.BannerAdView
+import com.example.ui.components.BioDataGateLoadingScreen
+import com.example.ui.components.BioDataGateLockedBackdrop
+import com.example.ui.components.BioDataGateRetryScreen
+import com.example.ui.components.SafeBannerAd
 import com.example.ui.components.KeystoreFingerprintExtractor
+import com.example.ui.components.MandatoryBioDataDialog
 import com.example.ui.components.PlayFlexibleUpdateOverlayBanner
 import com.example.ui.components.PlayInAppUpdateController
 import com.example.ui.components.PrivacyPolicyAndTermsDialog
@@ -212,10 +218,11 @@ class MainActivity : ComponentActivity() {
         playInAppUpdateController = updateController
         runCatching { updateController?.checkForFlexibleUpdate(isManualCheck = false) }
 
-        // Prepare WebView cache directories on IO thread, then initialize MobileAds safely on Main Looper
+        // Prepare WebView cache directories on IO thread, then initialize MobileAds & SafeAdManager safely on Main Looper
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { AdMobConfig.prepareWebViewCacheDirectories(applicationContext) }
             runCatching { AdMobConfig.initializeSdkSafely(applicationContext) }
+            runCatching { SafeAdManager.initializeSdk(applicationContext) }
         }
 
         setContent {
@@ -480,6 +487,10 @@ fun OadRajputSamajAppRoot(
     key(signedInUser.uid) {
         LaunchedEffect(signedInUser.uid) {
             try {
+                samajViewModel.checkAndFetchUserProfileAfterAuthIfNeeded(
+                    context = context,
+                    uid = signedInUser.uid
+                )
                 samajViewModel.startLiveFirestoreSync(
                     context = context,
                     uid = signedInUser.uid,
@@ -534,6 +545,17 @@ fun OadRajputSamajAppRoot(
             samajViewModel.handleNotificationDeepLink(deepLinkType, targetId)
         }
         onConsumePendingNotificationDeepLink()
+    }
+
+    val isBioDataGateBlocking = !uiState.isShowingAdminDashboard &&
+        !uiState.isShowingLoginScreen &&
+        signedInUser.uid != SamajViewModel.AUTHORIZED_SUPER_ADMIN_UID &&
+        (uiState.isFetchingUserProfileAfterAuth ||
+            uiState.userProfileFetchFailed ||
+            uiState.isMandatoryBioDataGateActive)
+
+    LaunchedEffect(isBioDataGateBlocking) {
+        SafeAdManager.isBioDataGateBlocked = isBioDataGateBlocking
     }
 
     val activeCall = uiState.activeCallSession
@@ -624,6 +646,29 @@ fun OadRajputSamajAppRoot(
                 onDismiss = { showSettingsPrivacyPolicyDialog = false }
             )
         }
+    } else if (isBioDataGateBlocking) {
+        when {
+            uiState.isFetchingUserProfileAfterAuth -> {
+                BioDataGateLoadingScreen()
+            }
+            uiState.userProfileFetchFailed -> {
+                BioDataGateRetryScreen(
+                    errorMessageHindi = uiState.userProfileFetchErrorHindi,
+                    onRetry = samajViewModel::retryUserProfileFetchAfterAuth
+                )
+            }
+            uiState.isMandatoryBioDataGateActive -> {
+                BioDataGateLockedBackdrop()
+                MandatoryBioDataDialog(
+                    currentUser = uiState.currentUser,
+                    isPhoneVerifiedByAuth = uiState.isCurrentAuthPhoneVerified,
+                    isLoading = uiState.isSavingBioData,
+                    errorMessage = uiState.bioDataValidationError,
+                    onSaveBioData = samajViewModel::saveMandatoryBioData
+                )
+            }
+        }
+        return
     } else {
         val isImmersiveReelsView = (uiState.currentTab == MainTab.REELS && !showDedicatedStoriesInReelsTab) ||
             (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 1 && uiState.activeServiceModule == null) ||
@@ -646,8 +691,9 @@ fun OadRajputSamajAppRoot(
                 uiState.showBlueTickSubscriptionDialog ||
                 uiState.showReferralSheet ||
                 uiState.showPostLoginBioDataModal ||
+                isBioDataGateBlocking ||
                 uiState.selectedMemberBioModal != null
-        val shouldShowBottomBannerAd = !isImmersiveReelsView && !isDedicatedStoriesView && !isEmergencyOrSensitiveScreen
+        val shouldShowBottomBannerAd = !isImmersiveReelsView && !isDedicatedStoriesView && !isEmergencyOrSensitiveScreen && !isBioDataGateBlocking
         val activeBottomBannerAdUnitId = when (uiState.currentTab) {
             MainTab.DIRECTORY,
             MainTab.PROFILE_BIODATA -> AdMobConfig.resolveSecondaryBannerAdUnitId(context)
@@ -673,7 +719,7 @@ fun OadRajputSamajAppRoot(
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (shouldShowBottomBannerAd) {
-                        BannerAdView(
+                        SafeBannerAd(
                             modifier = Modifier.fillMaxWidth(),
                             adUnitId = activeBottomBannerAdUnitId
                         )
@@ -682,14 +728,26 @@ fun OadRajputSamajAppRoot(
                         currentTab = uiState.currentTab,
                         localizedStrings = uiState.localizedStrings,
                         onSelectTab = { tab ->
-                            if (tab != uiState.currentTab) {
-                                // Evict off-screen bitmap & media caches when switching tabs to keep RSS within 90th percentile limits
-                                SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                            val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
+                            if (uiState.currentTab == MainTab.REELS && tab != MainTab.REELS) {
+                                SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "reels_tab_exit") {
+                                    if (tab != uiState.currentTab) {
+                                        SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                                    }
+                                    if (tab == MainTab.HOME_HISTORY && uiState.activeServiceModule != null) {
+                                        samajViewModel.openServiceModule(null)
+                                    }
+                                    samajViewModel.selectTab(tab)
+                                }
+                            } else {
+                                if (tab != uiState.currentTab) {
+                                    SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                                }
+                                if (tab == MainTab.HOME_HISTORY && uiState.activeServiceModule != null) {
+                                    samajViewModel.openServiceModule(null)
+                                }
+                                samajViewModel.selectTab(tab)
                             }
-                            if (tab == MainTab.HOME_HISTORY && uiState.activeServiceModule != null) {
-                                samajViewModel.openServiceModule(null)
-                            }
-                            samajViewModel.selectTab(tab)
                         }
                     )
                 }
@@ -785,7 +843,7 @@ fun OadRajputSamajAppRoot(
                                             module == SamajServiceModule.EMERGENCY_RADAR ||
                                             uiState.activeEmergencyTrackingSession != null ||
                                             uiState.incomingEmergencyAlert != null
-                                    if (isEmergencyModule) {
+                                    if (isEmergencyModule || isBioDataGateBlocking) {
                                         samajViewModel.openServiceModule(module)
                                     } else {
                                         val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
@@ -1077,29 +1135,12 @@ fun OadRajputSamajAppRoot(
         )
     }
 
-    // MANDATORY POST-OTP LOGIN BIO-DATA & MOBILE NUMBER UPDATE MODAL PANEL
-    val showPostLoginBioModal = uiState.showPostLoginBioDataModal &&
-        !uiState.isLoadingProfile &&
-        !uiState.firebaseAuthUid.isNullOrBlank() &&
-        !uiState.isShowingAdminDashboard &&
-        !uiState.isShowingLoginScreen &&
-        !uiState.maintenanceConfig.isMaintenanceModeEnabled &&
-        !isClientOutdated
-
-    if (showPostLoginBioModal) {
-        com.example.ui.components.PostLoginBioDataModalDialog(
-            currentUser = uiState.currentUser,
-            serverValidationError = uiState.bioDataValidationError,
-            onSaveBioData = samajViewModel::savePostLoginBioData
-        )
-    }
-
     // APP-OPEN ANNOUNCEMENT POPUP BANNER DIALOG (Admin Controlled)
     val showAppOpenPopup = uiState.popupBannerEnabled &&
         !uiState.hasDismissedPopupBannerInSession &&
         !uiState.isShowingAdminDashboard &&
         !uiState.isShowingLoginScreen &&
-        !showPostLoginBioModal &&
+        !isBioDataGateBlocking &&
         !uiState.maintenanceConfig.isMaintenanceModeEnabled &&
         !isClientOutdated &&
         uiState.incomingEmergencyAlert == null &&
@@ -1153,7 +1194,18 @@ fun OadRajputSamajAppRoot(
         CreateContentBottomSheet(
             currentUser = uiState.currentUser,
             onPublishFeedPost = samajViewModel::addNewFeedPost,
-            onPublishReel = samajViewModel::addNewReel,
+            onPublishReel = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
+                samajViewModel.addNewReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
+                showCreateContentSheet = false
+                SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
+                SafeAdManager.showInterstitialAfterReelUpload(hostActivity) {
+                    runCatching {
+                        samajViewModel.forceRefreshAllData(context)
+                        samajViewModel.selectTab(MainTab.REELS)
+                    }
+                }
+            },
             onPublishStory = samajViewModel::publishOwnStory,
             onStartLiveStream = { title, topic, useMaaJasma ->
                 liveStreamTitle = title
