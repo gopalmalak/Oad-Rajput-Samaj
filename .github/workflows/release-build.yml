@@ -29,11 +29,11 @@ jobs:
 
       - name: Verify Version Code (25 / 1.0.25) & Setup Env
         run: |
-          # 1. Enforce versionCode = 23 and versionName = "1.0.23"
-          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 23/g' app/build.gradle.kts
-          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.23"/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 23/g' app/build.gradle.kts
-          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.23"/g' app/build.gradle.kts
+          # 1. Enforce versionCode = 25 and versionName = "1.0.25"
+          sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 25/g' app/build.gradle.kts
+          sed -i -E 's/versionName[[:space:]]*=[[:space:]]*"[^"]*"/versionName = "1.0.25"/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_CODE"\)\?\.toIntOrNull\(\)[[:space:]]*\?:[[:space:]]*[0-9]+/VERSION_CODE")?.toIntOrNull() ?: 25/g' app/build.gradle.kts
+          sed -i -E 's/VERSION_NAME"\)[[:space:]]*\?:[[:space:]]*"[^"]*"/VERSION_NAME") ?: "1.0.25"/g' app/build.gradle.kts
 
           # 2. Setup .env file
           if [ -f .env.example ]; then cp .env.example .env; fi
