@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.oadrajputsamaj.kxmzpq"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 24
-    versionName = System.getenv("VERSION_NAME") ?: "24.1"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 25
+    versionName = System.getenv("VERSION_NAME") ?: "1.0.25"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
