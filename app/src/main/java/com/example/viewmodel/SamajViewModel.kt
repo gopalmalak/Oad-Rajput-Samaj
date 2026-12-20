@@ -15,11 +15,21 @@ import com.example.data.RealtimeEventType
 import com.example.data.RealtimeSyncEvent
 import com.example.data.RealtimeWebSocketManager
 import com.example.data.WebSocketUiSnapshot
+import com.example.model.AppErrorLogEntry
 import com.example.model.AppLanguage
 import com.example.model.AppMaintenanceConfig
 import com.example.model.AppOpenPopupBannerConfig
+import com.example.model.AppRemoteControlConfig
 import com.example.model.AppVersionControlConfig
+import com.example.model.AdType
 import com.example.model.AreaType
+import com.example.model.RemoteAdControlConfig
+import com.example.model.CustomRemoteSection
+import com.example.model.RemoteUiConfig
+import com.example.model.AnalyticsManualRecord
+import com.example.model.AppHealthRevenueSnapshot
+import com.example.model.DynamicModule
+import com.example.model.DynamicModuleSubmission
 import com.example.model.BloodDonorRecord
 import com.example.model.BloodGroup
 import com.example.model.BloodSosRequest
@@ -232,6 +242,23 @@ data class SamajUiState(
     val liveUserLocationLatLng: EmergencyLatLng? = null,
     val communityExpenses: List<CommunityExpenseRecord> = emptyList(),
     val auditLogs: List<AdminAuditLogEntry> = emptyList(),
+    val appErrorLogs: List<AppErrorLogEntry> = emptyList(),
+    val appControlConfig: AppRemoteControlConfig = AppRemoteControlConfig(),
+    val adControlConfig: RemoteAdControlConfig = RemoteAdControlConfig(),
+    val remoteUiConfig: RemoteUiConfig = RemoteUiConfig(),
+    val dynamicModules: List<DynamicModule> = emptyList(),
+    val adminAllDynamicModules: List<DynamicModule> = emptyList(),
+    val activeDynamicModule: DynamicModule? = null,
+    val isSubmittingDynamicForm: Boolean = false,
+    val dynamicFormStatusMessage: String? = null,
+    val dynamicModuleSubmissions: List<DynamicModuleSubmission> = emptyList(),
+    val isLoadingDynamicSubmissions: Boolean = false,
+    val dynamicSubmissionsError: String? = null,
+    val dynamicSubmissionsModuleTitle: String = "",
+    val showDynamicSubmissionsDialog: Boolean = false,
+    val analyticsSnapshot: AppHealthRevenueSnapshot = AppHealthRevenueSnapshot(),
+    val isLoadingAnalytics: Boolean = false,
+    val analyticsErrorMessage: String? = null,
     val toxicWordFilterConfig: ToxicWordFilterConfig = ToxicWordFilterConfig(totalFilteredAttempts = 0),
     val stateDemographics: List<StateDemographicMetric> = emptyList(),
 
@@ -970,6 +997,9 @@ class SamajViewModel : ViewModel() {
         stopLiveFirestoreSync()
         activeSyncedUid = uid
 
+        // Lightweight session-throttled activity analytics ping (users/{uid} + analytics_daily)
+        com.example.utils.AppAnalyticsTracker.trackSessionActiveIfNeeded(context, uid)
+
         // 0. Connect Real-Time WebSocket Engine (Heartbeat + Auto-Reconnect + Live Event Bus)
         runCatching { webSocketManager.connect(uid) }
         activeListenerJobs += launchSafeSync {
@@ -1489,6 +1519,64 @@ class SamajViewModel : ViewModel() {
             repo.observeVersionControlConfig().collect { cfg -> _uiState.update { it.copy(versionControlConfig = cfg) } }
         }
         activeListenerJobs += launchSafeSync {
+            com.example.utils.CrashLogger.flushPendingLogs()
+            repo.observeAppControlConfig().collect { cfg ->
+                _uiState.update { it.copy(appControlConfig = cfg) }
+                appContextRef?.let { ctx ->
+                    com.example.utils.CrashLogger.handleRemoteCacheClearIfNeeded(ctx, cfg.cacheClearNonce)
+                }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeAdControlConfig().collect { cfg ->
+                _uiState.update { it.copy(adControlConfig = cfg) }
+                appContextRef?.let { ctx ->
+                    com.example.ui.components.SafeAdManager.applyRemoteConfig(ctx, cfg)
+                }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeRemoteUiConfig().collect { cfg ->
+                _uiState.update { state ->
+                    val safeTab = when {
+                        state.currentTab == MainTab.REELS && !cfg.reelsEnabled -> MainTab.HOME_HISTORY
+                        state.currentTab == MainTab.SECURE_CHAT && !cfg.chatEnabled -> MainTab.HOME_HISTORY
+                        else -> state.currentTab
+                    }
+                    val safeMode = when {
+                        state.homeFeedMode == 1 && !cfg.reelsEnabled -> 0
+                        state.homeFeedMode == 3 && !cfg.storiesEnabled -> 0
+                        else -> state.homeFeedMode
+                    }
+                    val safeModule = when {
+                        state.activeServiceModule == SamajServiceModule.MATRIMONY && !cfg.matrimonyEnabled -> null
+                        state.activeServiceModule == SamajServiceModule.JOBS_BUSINESS && !cfg.jobsEnabled -> null
+                        state.activeServiceModule == SamajServiceModule.BLOOD_SOS && !cfg.bloodDonorEnabled -> null
+                        else -> state.activeServiceModule
+                    }
+                    state.copy(
+                        remoteUiConfig = cfg,
+                        currentTab = safeTab,
+                        homeFeedMode = safeMode,
+                        activeServiceModule = safeModule
+                    )
+                }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
+            repo.observeDynamicModules(includeHidden = false).collect { modules ->
+                _uiState.update { state ->
+                    val refreshedActive = state.activeDynamicModule?.let { cur ->
+                        modules.firstOrNull { it.id == cur.id } ?: cur
+                    }
+                    state.copy(
+                        dynamicModules = modules,
+                        activeDynamicModule = refreshedActive
+                    )
+                }
+            }
+        }
+        activeListenerJobs += launchSafeSync {
             repo.observeExpenses().collect { list -> _uiState.update { it.copy(communityExpenses = list) } }
         }
         activeListenerJobs += launchSafeSync {
@@ -1617,6 +1705,9 @@ class SamajViewModel : ViewModel() {
         activeListenerJobs += launchSafeSync {
             repo.observeAuditLogs().collect { list -> _uiState.update { it.copy(auditLogs = list) } }
         }
+        activeListenerJobs += launchSafeSync {
+            repo.observeAppErrorLogs().collect { list -> _uiState.update { it.copy(appErrorLogs = list) } }
+        }
         if (_uiState.value.isCurrentUserVerifiedSuperAdmin || _uiState.value.adminRole == AdminRole.SUPER_ADMIN) {
             activeListenerJobs += launchSafeSync {
                 repo.ensureDefaultBlueTickPlansSeededForSuperAdmin()
@@ -1689,6 +1780,15 @@ class SamajViewModel : ViewModel() {
     // NAVIGATION & LOGIN / ONBOARDING FLOW
     // ========================================================================
     fun selectTab(tab: MainTab) {
+        val remoteCfg = _uiState.value.remoteUiConfig
+        if (tab == MainTab.REELS && !remoteCfg.reelsEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "रील्स सेवा अभी अस्थायी रूप से बंद है।") }
+            return
+        }
+        if (tab == MainTab.SECURE_CHAT && !remoteCfg.chatEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "चैट सेवा अभी अस्थायी रूप से बंद है।") }
+            return
+        }
         if (tab != MainTab.SECURE_CHAT && _uiState.value.activeChatRoomId != null) {
             activeChatMessagesJob?.cancel()
             activeChatMessagesJob = null
@@ -2428,6 +2528,9 @@ class SamajViewModel : ViewModel() {
             )
 
             if (result.isSuccess) {
+                appContextRef?.let { ctx ->
+                    com.example.utils.AppAnalyticsTracker.trackNewSignup(ctx, uid)
+                }
                 bioDataGateCheckedUid = uid
                 com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
                 _uiState.update {
@@ -3755,6 +3858,10 @@ class SamajViewModel : ViewModel() {
     // ========================================================================
     fun startDirectCall(member: SamajMember, callType: CallType) {
         val state = _uiState.value
+        if (!state.remoteUiConfig.callsEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "कॉलिंग सेवा अभी अस्थायी रूप से बंद है।") }
+            return
+        }
         val myUid = state.firebaseAuthUid ?: state.currentUser.uid
         if (myUid.isBlank()) {
             _uiState.update { it.copy(statusBannerMessage = "कॉल शुरू करने के लिए कृपया साइन-इन करें।") }
@@ -3849,6 +3956,10 @@ class SamajViewModel : ViewModel() {
 
     fun startOrJoinGroupCall(room: ChatRoom, callType: CallType) {
         val state = _uiState.value
+        if (!state.remoteUiConfig.callsEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "ग्रुप कॉल सेवा अभी अस्थायी रूप से बंद है।") }
+            return
+        }
         val myUid = state.firebaseAuthUid ?: state.currentUser.uid
         val repo = firebaseRepo
         if (myUid.isBlank() || repo == null) {
@@ -4756,6 +4867,15 @@ class SamajViewModel : ViewModel() {
     // SOCIAL MEDIA SUITE ACTIONS (STORIES, POSTS, REELS, FOLLOW, LIKES, COMMENTS)
     // ========================================================================
     fun selectHomeFeedMode(mode: Int) {
+        val remoteCfg = _uiState.value.remoteUiConfig
+        if (mode == 1 && !remoteCfg.reelsEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "रील्स सेवा अभी अस्थायी रूप से बंद है।") }
+            return
+        }
+        if (mode == 3 && !remoteCfg.storiesEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "स्टोरीज़ सेवा अभी अस्थायी रूप से बंद है।") }
+            return
+        }
         _uiState.update { it.copy(homeFeedMode = mode) }
     }
 
@@ -5466,6 +5586,19 @@ class SamajViewModel : ViewModel() {
     // 5 COMMUNITY UTILITY MODULES ACTIONS (सेवा केंद्र / SAMAJ SERVICES)
     // ========================================================================
     fun openServiceModule(module: SamajServiceModule?) {
+        val remoteCfg = _uiState.value.remoteUiConfig
+        if (module == SamajServiceModule.MATRIMONY && !remoteCfg.matrimonyEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "वैवाहिक केंद्र अभी अस्थायी रूप से बंद है।") }
+            return
+        }
+        if (module == SamajServiceModule.JOBS_BUSINESS && !remoteCfg.jobsEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "व्यापार व रोजगार सेवा अभी अस्थायी रूप से बंद है।") }
+            return
+        }
+        if (module == SamajServiceModule.BLOOD_SOS && !remoteCfg.bloodDonorEnabled) {
+            _uiState.update { it.copy(statusBannerMessage = "रक्तदान नेटवर्क अभी अस्थायी रूप से बंद है।") }
+            return
+        }
         _uiState.update {
             it.copy(
                 activeServiceModule = module,
@@ -8086,6 +8219,15 @@ class SamajViewModel : ViewModel() {
     // BLUE TICK SUBSCRIPTION SYSTEM, PLAY BILLING VERIFICATION & ADMIN CONTROLS
     // =========================================================================
     fun setShowBlueTickSubscriptionDialog(show: Boolean) {
+        if (show && !_uiState.value.remoteUiConfig.blueTickEnabled) {
+            _uiState.update {
+                it.copy(
+                    showBlueTickSubscriptionDialog = false,
+                    statusBannerMessage = "ब्लू टिक सदस्यता सेवा अभी अस्थायी रूप से बंद है।"
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 showBlueTickSubscriptionDialog = show,
@@ -8435,6 +8577,525 @@ class SamajViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    // =========================================================================
+    // CRASH & BUG MONITOR — SUPER ADMIN REMOTE QUICK FIX ACTIONS
+    // =========================================================================
+    fun toggleRemoteFeatureDisabled(featureKey: String, disabled: Boolean) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        viewModelScope.launch {
+            repo.toggleRemoteFeatureDisabled(featureKey, disabled, adminUid).onSuccess {
+                _uiState.update { state ->
+                    val updatedMap = state.appControlConfig.disabledFeatures.toMutableMap().apply {
+                        put(featureKey, disabled)
+                    }
+                    state.copy(
+                        appControlConfig = state.appControlConfig.copy(
+                            disabledFeatures = updatedMap,
+                            lastUpdatedByUid = adminUid,
+                            lastUpdatedAtMillis = System.currentTimeMillis()
+                        ),
+                        statusBannerMessage = if (disabled) {
+                            "🛡️ '$featureKey' मॉड्यूल रिमोटली बंद (Safe Mode) कर दिया गया है।"
+                        } else {
+                            "✅ '$featureKey' मॉड्यूल पुनः चालू कर दिया गया है।"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ रिमोट मॉड्यूल कंट्रोल में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun toggleRemoteSafeMode(enabled: Boolean) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        viewModelScope.launch {
+            repo.toggleRemoteSafeMode(enabled, adminUid).onSuccess {
+                _uiState.update { state ->
+                    state.copy(
+                        appControlConfig = state.appControlConfig.copy(
+                            safeModeEnabled = enabled,
+                            lastUpdatedByUid = adminUid,
+                            lastUpdatedAtMillis = System.currentTimeMillis()
+                        ),
+                        statusBannerMessage = if (enabled) {
+                            "🛡️ ग्लोबल Safe Mode चालू कर दिया गया है।"
+                        } else {
+                            "✅ ग्लोबल Safe Mode बंद कर दिया गया है।"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ Safe Mode अपडेट में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun triggerRemoteCacheClearForAllUsers() {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        viewModelScope.launch {
+            repo.triggerRemoteCacheClear(adminUid).onSuccess { nonce ->
+                appContextRef?.let { ctx ->
+                    com.example.utils.CrashLogger.handleRemoteCacheClearIfNeeded(ctx, nonce)
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        appControlConfig = state.appControlConfig.copy(
+                            cacheClearNonce = nonce,
+                            lastUpdatedByUid = adminUid,
+                            lastUpdatedAtMillis = nonce
+                        ),
+                        statusBannerMessage = "🧹 रिमोट कैश-क्लियर फ्लैग भेज दिया गया! अगला ऐप खोलने पर सभी उपयोगकर्ताओं का कैश साफ होगा।"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ कैश-क्लियर ट्रिगर करने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun markCrashGroupResolved(logIds: List<String>, resolved: Boolean) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        viewModelScope.launch {
+            repo.markErrorLogsResolved(logIds, resolved, adminUid).onSuccess {
+                val idSet = logIds.toSet()
+                _uiState.update { state ->
+                    state.copy(
+                        appErrorLogs = state.appErrorLogs.map { entry ->
+                            if (entry.id in idSet) {
+                                entry.copy(
+                                    resolved = resolved,
+                                    resolvedByUid = if (resolved) adminUid else ""
+                                )
+                            } else entry
+                        },
+                        statusBannerMessage = if (resolved) {
+                            "✅ यह एरर ग्रुप Resolved (हल) चिह्नित कर दिया गया।"
+                        } else {
+                            "🔄 यह एरर ग्रुप पुनः सक्रिय (Reopened) कर दिया गया।"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ स्थिति अपडेट करने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private fun currentAdminOrSuperUid(): String =
+        _uiState.value.verifiedSuperAdminUid
+            .ifBlank { _uiState.value.firebaseAuthUid.orEmpty() }
+            .ifBlank { runCatching { Firebase.auth.currentUser?.uid.orEmpty() }.getOrDefault("") }
+
+    // =========================================================================
+    // ADMOB REMOTE CONTROL & CIRCUIT BREAKER ACTIONS (admin_config/ad_control)
+    // =========================================================================
+    fun saveRemoteAdControlConfig(config: RemoteAdControlConfig) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        viewModelScope.launch {
+            repo.saveAdControlConfig(config, adminUid).onSuccess {
+                val safeCfg = config.copy(
+                    bannerAdUnitId = config.bannerAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                    interstitialAdUnitId = config.interstitialAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                    nativeAdUnitId = config.nativeAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                    autoRecoveryCooldownMinutes = config.safeCooldownMinutes(),
+                    lastUpdatedByUid = adminUid,
+                    lastUpdatedAtMillis = System.currentTimeMillis()
+                )
+                appContextRef?.let { ctx ->
+                    com.example.ui.components.SafeAdManager.applyRemoteConfig(ctx, safeCfg)
+                }
+                _uiState.update {
+                    it.copy(
+                        adControlConfig = safeCfg,
+                        statusBannerMessage = "✅ AdMob रिमोट सेटिंग्स Firestore ('admin_config/ad_control') में सहेजी गईं!"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ AdMob सेटिंग्स सहेजने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun toggleMasterAdsRemote(enabled: Boolean) {
+        saveRemoteAdControlConfig(_uiState.value.adControlConfig.copy(masterAdsEnabled = enabled))
+    }
+
+    fun toggleAdTypeRemote(adType: AdType, enabled: Boolean) {
+        val cur = _uiState.value.adControlConfig
+        val updated = when (adType) {
+            AdType.BANNER -> cur.copy(bannerEnabled = enabled)
+            AdType.INTERSTITIAL -> cur.copy(interstitialEnabled = enabled)
+            AdType.NATIVE -> cur.copy(nativeEnabled = enabled)
+        }
+        saveRemoteAdControlConfig(updated)
+    }
+
+    fun resetAdCircuitBreakerRemote(adType: AdType? = null) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        appContextRef?.let { ctx ->
+            com.example.ui.components.SafeAdManager.resetCircuitBreaker(ctx, adType)
+        }
+        viewModelScope.launch {
+            repo.triggerAdCircuitBreakerReset(adminUid).onSuccess { nonce ->
+                _uiState.update { state ->
+                    state.copy(
+                        adControlConfig = state.adControlConfig.copy(
+                            circuitResetNonce = nonce,
+                            lastUpdatedByUid = adminUid,
+                            lastUpdatedAtMillis = nonce
+                        ),
+                        statusBannerMessage = if (adType == null) {
+                            "🔄 सभी Ad सर्किट ब्रेकर रीसेट हो गए! विज्ञापन सुरक्षित रूप से टेस्ट-लोड हो रहे हैं।"
+                        } else {
+                            "🔄 ${adType.labelHindi} सर्किट ब्रेकर रीसेट कर दिया गया।"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "⚠️ स्थानीय रीसेट हो गया, पर Firestore अपडेट विफल: ${err.message}")
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // REMOTE APP MANAGER / SERVER-DRIVEN UI ACTIONS (admin_config/remote_ui)
+    // =========================================================================
+    fun saveRemoteUiConfig(
+        config: RemoteUiConfig,
+        customSuccessMessage: String? = null
+    ) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        viewModelScope.launch {
+            repo.saveRemoteUiConfig(config, adminUid).onSuccess {
+                val now = System.currentTimeMillis()
+                val normalized = config.copy(
+                    customSections = config.customSections
+                        .sortedBy { it.order }
+                        .mapIndexed { idx, s -> s.copy(order = idx) },
+                    lastUpdatedByUid = adminUid,
+                    lastUpdatedAtMillis = now
+                )
+                _uiState.update {
+                    it.copy(
+                        remoteUiConfig = normalized,
+                        statusBannerMessage = customSuccessMessage
+                            ?: "✅ रिमोट ऐप सेटिंग्स Firestore ('admin_config/remote_ui') में सहेजी गईं!"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ रिमोट ऐप सेटिंग्स सहेजने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun toggleRemoteUiFlag(flagKey: String, enabled: Boolean) {
+        val cur = _uiState.value.remoteUiConfig
+        val updated = when (flagKey) {
+            "reelsEnabled" -> cur.copy(reelsEnabled = enabled)
+            "storiesEnabled" -> cur.copy(storiesEnabled = enabled)
+            "postsEnabled" -> cur.copy(postsEnabled = enabled)
+            "chatEnabled" -> cur.copy(chatEnabled = enabled)
+            "callsEnabled" -> cur.copy(callsEnabled = enabled)
+            "matrimonyEnabled" -> cur.copy(matrimonyEnabled = enabled)
+            "jobsEnabled" -> cur.copy(jobsEnabled = enabled)
+            "bloodDonorEnabled" -> cur.copy(bloodDonorEnabled = enabled)
+            "blueTickEnabled" -> cur.copy(blueTickEnabled = enabled)
+            "maintenanceEnabled" -> cur.copy(maintenanceEnabled = enabled)
+            else -> cur
+        }
+        saveRemoteUiConfig(updated)
+    }
+
+    fun upsertRemoteCustomSection(section: CustomRemoteSection) {
+        val cur = _uiState.value.remoteUiConfig
+        val existingIdx = cur.customSections.indexOfFirst { it.id == section.id }
+        val updatedList = if (existingIdx >= 0) {
+            cur.customSections.toMutableList().apply {
+                this[existingIdx] = section
+            }
+        } else {
+            cur.customSections + section.copy(order = cur.customSections.size)
+        }
+        saveRemoteUiConfig(
+            cur.copy(customSections = updatedList.sortedBy { it.order }.mapIndexed { idx, s -> s.copy(order = idx) }),
+            customSuccessMessage = "✅ कस्टम सेक्शन \"${section.title}\" सहेजा गया!"
+        )
+    }
+
+    fun deleteRemoteCustomSection(sectionId: String) {
+        val cur = _uiState.value.remoteUiConfig
+        val updatedList = cur.customSections
+            .filterNot { it.id == sectionId }
+            .sortedBy { it.order }
+            .mapIndexed { idx, s -> s.copy(order = idx) }
+        saveRemoteUiConfig(
+            cur.copy(customSections = updatedList),
+            customSuccessMessage = "🗑️ कस्टम सेक्शन हटाया गया।"
+        )
+    }
+
+    fun moveRemoteCustomSection(sectionId: String, moveUp: Boolean) {
+        val cur = _uiState.value.remoteUiConfig
+        val sorted = cur.customSections.sortedBy { it.order }.toMutableList()
+        val idx = sorted.indexOfFirst { it.id == sectionId }
+        if (idx < 0) return
+        val targetIdx = if (moveUp) idx - 1 else idx + 1
+        if (targetIdx !in sorted.indices) return
+        val item = sorted.removeAt(idx)
+        sorted.add(targetIdx, item)
+        val reindexed = sorted.mapIndexed { i, s -> s.copy(order = i) }
+        saveRemoteUiConfig(cur.copy(customSections = reindexed))
+    }
+
+    // =========================================================================
+    // APP HEALTH & REVENUE ANALYTICS (Super Admin Dashboard)
+    // =========================================================================
+    fun refreshAppHealthRevenueAnalytics() {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: run {
+            _uiState.update {
+                it.copy(
+                    isLoadingAnalytics = false,
+                    analyticsErrorMessage = "सर्वर से संपर्क नहीं हो सका।"
+                )
+            }
+            return
+        }
+        if (_uiState.value.isLoadingAnalytics) return
+        _uiState.update { it.copy(isLoadingAnalytics = true, analyticsErrorMessage = null) }
+
+        viewModelScope.launch {
+            val stateNow = _uiState.value
+            val result = repo.fetchAppHealthRevenueSnapshot(
+                fallbackUsersCount = stateNow.allMembers.size.toLong(),
+                fallbackActiveSubscribersCount = stateNow.activeBlueTickMemberUids.size.toLong()
+            )
+            result.onSuccess { snapshot ->
+                _uiState.update {
+                    it.copy(
+                        analyticsSnapshot = snapshot,
+                        isLoadingAnalytics = false,
+                        analyticsErrorMessage = snapshot.partialWarning
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingAnalytics = false,
+                        analyticsErrorMessage = "एनालिटिक्स लोड करने में त्रुटि: ${err.message ?: "नेटवर्क समस्या"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveAnalyticsManualRecord(record: AnalyticsManualRecord) {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        val adminUid = currentAdminOrSuperUid()
+        viewModelScope.launch {
+            repo.saveAnalyticsManualRecord(record, adminUid).onSuccess {
+                _uiState.update { state ->
+                    state.copy(
+                        analyticsSnapshot = state.analyticsSnapshot.copy(
+                            manualRecord = record.copy(lastUpdatedAtMillis = System.currentTimeMillis())
+                        ),
+                        statusBannerMessage = "✅ eCPM, Play Store इंस्टॉल व AdMob भुगतान रिकॉर्ड सहेजे गए!"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ रिकॉर्ड सहेजने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // DYNAMIC MODULES / SERVER-DRIVEN OPTION BUILDER ACTIONS
+    // =========================================================================
+    fun openDynamicModule(module: DynamicModule?) {
+        _uiState.update {
+            it.copy(
+                activeDynamicModule = module,
+                dynamicFormStatusMessage = null
+            )
+        }
+    }
+
+    fun clearDynamicFormStatus() {
+        _uiState.update { it.copy(dynamicFormStatusMessage = null) }
+    }
+
+    fun refreshAllDynamicModulesForAdmin() {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        viewModelScope.launch {
+            repo.fetchAllDynamicModulesForAdmin().onSuccess { list ->
+                _uiState.update { it.copy(adminAllDynamicModules = list) }
+            }.onFailure { err ->
+                Log.w("SamajViewModel", "fetchAllDynamicModulesForAdmin warning: ${err.message}")
+            }
+        }
+    }
+
+    fun upsertDynamicModule(module: DynamicModule, isNew: Boolean = false) {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        viewModelScope.launch {
+            repo.upsertDynamicModule(module, isNew = isNew).onSuccess { saved ->
+                _uiState.update { state ->
+                    val allList = (state.adminAllDynamicModules.filterNot { it.id == saved.id } + saved)
+                        .sortedBy { it.order }
+                    val visList = allList.filter { it.isVisible }
+                    state.copy(
+                        adminAllDynamicModules = allList,
+                        dynamicModules = visList,
+                        statusBannerMessage = "✅ ऑप्शन \"${saved.title}\" लाइव प्रकाशित हो गया!"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ ऑप्शन सहेजने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun toggleDynamicModuleVisibility(moduleId: String, isVisible: Boolean) {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        viewModelScope.launch {
+            repo.setDynamicModuleVisibility(moduleId, isVisible).onSuccess {
+                _uiState.update { state ->
+                    val allList = state.adminAllDynamicModules.map {
+                        if (it.id == moduleId) it.copy(isVisible = isVisible) else it
+                    }
+                    state.copy(
+                        adminAllDynamicModules = allList,
+                        dynamicModules = allList.filter { it.isVisible }.sortedBy { it.order },
+                        statusBannerMessage = if (isVisible) "✅ ऑप्शन यूज़र्स के लिए दिखाया गया।" else "🙈 ऑप्शन यूज़र्स से छुपाया गया।"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ स्थिति अपडेट विफल: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun deleteDynamicModule(moduleId: String) {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        viewModelScope.launch {
+            repo.deleteDynamicModule(moduleId).onSuccess {
+                _uiState.update { state ->
+                    val allList = state.adminAllDynamicModules.filterNot { it.id == moduleId }
+                    state.copy(
+                        adminAllDynamicModules = allList,
+                        dynamicModules = allList.filter { it.isVisible }.sortedBy { it.order },
+                        activeDynamicModule = if (state.activeDynamicModule?.id == moduleId) null else state.activeDynamicModule,
+                        statusBannerMessage = "🗑️ ऑप्शन हटाया गया।"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = "❌ हटाने में त्रुटि: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun submitDynamicModuleForm(moduleId: String, values: Map<String, String>) {
+        if (_uiState.value.isSubmittingDynamicForm) return
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: run {
+            _uiState.update { it.copy(dynamicFormStatusMessage = "❌ सर्वर उपलब्ध नहीं है। कृपया इंटरनेट जांचें।") }
+            return
+        }
+        val state = _uiState.value
+        val uid = state.firebaseAuthUid.orEmpty()
+            .ifBlank { runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty() }
+        if (uid.isBlank()) {
+            _uiState.update { it.copy(dynamicFormStatusMessage = "कृपया फ़ॉर्म जमा करने के लिए साइन-इन करें।") }
+            return
+        }
+        _uiState.update { it.copy(isSubmittingDynamicForm = true, dynamicFormStatusMessage = null) }
+        viewModelScope.launch {
+            repo.submitDynamicModuleForm(
+                moduleId = moduleId,
+                userId = uid,
+                userName = state.currentUser.fullName.ifBlank { "समाज सदस्य" },
+                userPhone = state.currentUser.publicPhoneIfAllowed,
+                values = values
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isSubmittingDynamicForm = false,
+                        dynamicFormStatusMessage = "SUCCESS: आपका फ़ॉर्म सफलतापूर्वक जमा हो गया है! धन्यवाद 🙏"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSubmittingDynamicForm = false,
+                        dynamicFormStatusMessage = "❌ जमा करने में त्रुटि: ${err.message ?: "कृपया पुनः प्रयास करें।"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadDynamicModuleSubmissions(module: DynamicModule) {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        _uiState.update {
+            it.copy(
+                showDynamicSubmissionsDialog = true,
+                isLoadingDynamicSubmissions = true,
+                dynamicSubmissionsError = null,
+                dynamicSubmissionsModuleTitle = module.title,
+                dynamicModuleSubmissions = emptyList()
+            )
+        }
+        viewModelScope.launch {
+            repo.fetchDynamicModuleSubmissions(module.id).onSuccess { entries ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingDynamicSubmissions = false,
+                        dynamicModuleSubmissions = entries
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingDynamicSubmissions = false,
+                        dynamicSubmissionsError = "एंट्रीज़ लोड करने में त्रुटि: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissDynamicSubmissionsDialog() {
+        _uiState.update { it.copy(showDynamicSubmissionsDialog = false) }
     }
 }
 

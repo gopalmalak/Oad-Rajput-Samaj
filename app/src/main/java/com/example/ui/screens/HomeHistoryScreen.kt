@@ -24,7 +24,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
@@ -157,7 +159,9 @@ fun HomeHistoryScreen(
     onStartRadarVoiceCall: (com.example.model.SamajMember) -> Unit = {},
     onStartRadarVideoCall: (com.example.model.SamajMember) -> Unit = {},
     onConsumeFocusedPost: () -> Unit = {},
-    onConsumeFocusedReel: () -> Unit = {}
+    onConsumeFocusedReel: () -> Unit = {},
+    onOpenRemoteTarget: (String) -> Unit = {},
+    onOpenDynamicModule: (com.example.model.DynamicModule) -> Unit = {}
 ) {
     val screenContext = androidx.compose.ui.platform.LocalContext.current
     // Interactive local state for Stories, Upload Modal, Comments Bottom Sheet, and local block fallback
@@ -208,13 +212,18 @@ fun HomeHistoryScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val homeModes = listOf(
-                            0 to strings.homeModeFeed,
-                            1 to strings.homeModeReels,
-                            3 to "स्टोरीज़",
-                            4 to strings.homeModeDashboard,
-                            2 to strings.homeModeHistory
-                        )
+                        val remoteUi = uiState.remoteUiConfig
+                        val homeModes = buildList {
+                            add(0 to remoteUi.labelFor("mode_feed", strings.homeModeFeed))
+                            if (remoteUi.reelsEnabled) {
+                                add(1 to remoteUi.labelFor("tab_reels", strings.homeModeReels))
+                            }
+                            if (remoteUi.storiesEnabled) {
+                                add(3 to remoteUi.labelFor("mode_stories", "स्टोरीज़"))
+                            }
+                            add(4 to remoteUi.labelFor("mode_dashboard", strings.homeModeDashboard))
+                            add(2 to remoteUi.labelFor("mode_history", strings.homeModeHistory))
+                        }
                         homeModes.forEach { (modeIdx, label) ->
                             val isSelected = uiState.homeFeedMode == modeIdx
                             Surface(
@@ -384,6 +393,35 @@ fun HomeHistoryScreen(
                             strings = uiState.localizedStrings,
                             modifier = Modifier.padding(horizontal = 12.dp)
                         )
+                    }
+
+                    // REMOTE APP MANAGER: ANNOUNCEMENT BANNER & DYNAMIC CUSTOM SECTIONS
+                    if (uiState.remoteUiConfig.announcementBannerText.isNotBlank()) {
+                        item {
+                            _RemoteAnnouncementBanner(
+                                text = uiState.remoteUiConfig.announcementBannerText,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    val dashboardCustomSections = uiState.remoteUiConfig.visibleSortedSections()
+                    if (dashboardCustomSections.isNotEmpty()) {
+                        item {
+                            _RemoteCustomSectionsList(
+                                sections = dashboardCustomSections,
+                                onSectionClick = onOpenRemoteTarget,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    if (uiState.dynamicModules.isNotEmpty()) {
+                        item {
+                            _DynamicModulesCardsList(
+                                modules = uiState.dynamicModules,
+                                onModuleClick = onOpenDynamicModule,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
                     }
 
                     // SUPER ADMIN DYNAMIC TOP ANNOUNCEMENT & ALERT BANNERS
@@ -593,13 +631,54 @@ fun HomeHistoryScreen(
                             jobsAndBizCount = uiState.jobListings.size + uiState.businessListings.size,
                             eventsCount = uiState.calendarEvents.size + uiState.condolenceNotices.size,
                             mentorsCount = uiState.mentorProfiles.size,
-                            onOpenServiceModule = onOpenServiceModule
+                            onOpenServiceModule = onOpenServiceModule,
+                            showBloodSos = uiState.remoteUiConfig.bloodDonorEnabled,
+                            showMatrimony = uiState.remoteUiConfig.matrimonyEnabled,
+                            showJobs = uiState.remoteUiConfig.jobsEnabled,
+                            hubTitleOverride = uiState.remoteUiConfig.customLabels["services_title"]
                         )
                     }
                 }
 
                 // TIMELINE POSTS SECTION ONLY (Clean Instagram-Style Edge-to-Edge Feed)
                 if (uiState.homeFeedMode == 0) {
+                    if (uiState.remoteUiConfig.announcementBannerText.isNotBlank()) {
+                        item {
+                            _RemoteAnnouncementBanner(
+                                text = uiState.remoteUiConfig.announcementBannerText,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                    val feedCustomSections = uiState.remoteUiConfig.visibleSortedSections()
+                    if (feedCustomSections.isNotEmpty()) {
+                        item {
+                            _RemoteCustomSectionsList(
+                                sections = feedCustomSections,
+                                onSectionClick = onOpenRemoteTarget,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (uiState.dynamicModules.isNotEmpty()) {
+                        item {
+                            _DynamicModulesCardsList(
+                                modules = uiState.dynamicModules,
+                                onModuleClick = onOpenDynamicModule,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (!uiState.remoteUiConfig.postsEnabled) {
+                        item {
+                            SamajEmptyStateCard(
+                                titleHindi = "पोस्ट फ़ीड अस्थायी रूप से बंद है",
+                                subtitleHindi = "प्रशासक द्वारा पोस्ट फ़ीड को थोड़े समय के लिए रोका गया है। कृपया अन्य समाज सेवाओं का उपयोग करें।",
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)
+                            )
+                        }
+                    } else {
                     item {
                         Column(
                             modifier = Modifier
@@ -743,6 +822,7 @@ fun HomeHistoryScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
 
@@ -2046,3 +2126,213 @@ private fun _RoyalKingCard(
         }
     }
 }
+
+@Composable
+private fun _RemoteAnnouncementBanner(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.4.dp, BrightGold),
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("remote_announcement_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.horizontalGradient(listOf(DeepMaroon, RoyalMaroon)))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = BrightGold.copy(alpha = 0.2f),
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "घोषणा",
+                        tint = BrightGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 17.sp,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun _RemoteCustomSectionsList(
+    sections: List<com.example.model.CustomRemoteSection>,
+    onSectionClick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        sections.forEach { section ->
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                border = BorderStroke(1.2.dp, HeritageGold),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSectionClick(section.targetUrlOrRoute) }
+                    .testTag("remote_custom_card_${section.id}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = RoyalMaroon,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = remoteSectionIconVector(section.iconName),
+                                contentDescription = section.title,
+                                tint = BrightGold,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = section.title,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RoyalMaroon,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (section.subtitle.isNotBlank()) {
+                            Text(
+                                text = section.subtitle,
+                                fontSize = 11.5.sp,
+                                color = TextMutedBrown,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "खोलें",
+                        tint = DeepSaffron,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _DynamicModulesCardsList(
+    modules: List<com.example.model.DynamicModule>,
+    onModuleClick: (com.example.model.DynamicModule) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        modules.sortedBy { it.order }.forEach { module ->
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                border = BorderStroke(1.3.dp, BrightGold),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onModuleClick(module) }
+                    .testTag("dynamic_module_card_${module.id}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = RoyalMaroon,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = remoteSectionIconVector(module.iconName),
+                                contentDescription = module.title,
+                                tint = BrightGold,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = module.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = RoyalMaroon,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Surface(
+                                color = Color(0xFFFFF8E1),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(0.8.dp, HeritageGold)
+                            ) {
+                                Text(
+                                    text = module.resolvedTemplate().badge,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = DeepSaffron,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        if (module.subtitle.isNotBlank()) {
+                            Text(
+                                text = module.subtitle,
+                                fontSize = 11.5.sp,
+                                color = TextMutedBrown,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "खोलें",
+                        tint = DeepSaffron,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

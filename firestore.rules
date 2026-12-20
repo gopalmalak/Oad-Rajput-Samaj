@@ -166,6 +166,9 @@ service cloud.firestore {
         && isOptionalString(data, 'bloodGroup', 16)
         && isOptionalString(data, 'fcmToken', 512)
         && isOptionalString(data, 'liveLocationLabel', 180)
+        && isOptionalString(data, 'appVersion', 60)
+        && (!('lastActiveAtMillis' in data) || data.lastActiveAtMillis is int || data.lastActiveAtMillis is float)
+        && (!('lastActiveAt' in data) || isValidTimestamp(data.lastActiveAt))
         && isValidBlueTickOptionalFields(data)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt)
@@ -373,6 +376,13 @@ service cloud.firestore {
             || isVerifiedPlayBillingBlueTickActivation(userId)
             || isSuperAdmin()
           )
+        ) || (
+          isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActiveAt', 'lastActiveAtMillis', 'appVersion', 'updatedAt'])
+          && isOptionalString(incoming(), 'appVersion', 60)
+          && (!('lastActiveAtMillis' in incoming()) || incoming().lastActiveAtMillis is int || incoming().lastActiveAtMillis is float)
+          && (!('lastActiveAt' in incoming()) || isValidTimestamp(incoming().lastActiveAt))
+          && isValidTimestamp(incoming().updatedAt)
         ) || (
           isSuperAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['gender', 'genderLocked', 'updatedAt'])
@@ -750,7 +760,7 @@ service cloud.firestore {
     match /admin_config/{configId} {
       allow get: if isValidId(configId) && isSignedIn() && (
         (configId == 'super_admin' && isSuperAdmin()) ||
-        configId in ['maintenance', 'version_control', 'popup_banner', 'trust_bank', 'toxic_filter', 'kundali_config'] ||
+        configId in ['maintenance', 'version_control', 'popup_banner', 'trust_bank', 'toxic_filter', 'kundali_config', 'app_control', 'ad_control', 'remote_ui'] ||
         isAdmin()
       );
       allow list: if isAdmin();
@@ -780,6 +790,97 @@ service cloud.firestore {
       allow get, list: if isAdmin();
       allow create: if isValidId(logId) && isAdmin() && isValidTimestamp(incoming().createdAt);
       allow update, delete: if false;
+    }
+
+    match /app_error_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && isOptionalString(incoming(), 'screenName', 120)
+        && isOptionalString(incoming(), 'featureName', 40)
+        && isOptionalString(incoming(), 'errorType', 24)
+        && isOptionalString(incoming(), 'message', 1000)
+        && isOptionalString(incoming(), 'stackTrace', 8000)
+        && isOptionalString(incoming(), 'appVersion', 60)
+        && isOptionalString(incoming(), 'deviceModel', 100)
+        && isOptionalString(incoming(), 'userId', 128)
+        && (!('resolved' in incoming()) || incoming().resolved is bool)
+        && isValidTimestamp(incoming().createdAt);
+      allow update: if isValidId(logId)
+        && isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved', 'resolvedByUid', 'resolvedAt', 'updatedAt'])
+        && (!('resolved' in incoming()) || incoming().resolved is bool)
+        && isOptionalString(incoming(), 'resolvedByUid', 128);
+      allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 7A. LIGHTWEIGHT DAILY ANALYTICS COUNTERS (/analytics_daily/{dateKey})
+    // =========================================================================
+    match /analytics_daily/{dateKey} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(dateKey)
+        && isSignedIn()
+        && incoming().keys().hasOnly([
+          'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
+          'nativeImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
+        ])
+        && (!('dateKey' in incoming()) || incoming().dateKey == dateKey)
+        && (!('activeUsers' in incoming()) || (incoming().activeUsers is int && incoming().activeUsers >= 0 && incoming().activeUsers <= 10))
+        && (!('bannerImpressions' in incoming()) || (incoming().bannerImpressions is int && incoming().bannerImpressions >= 0 && incoming().bannerImpressions <= 50))
+        && (!('interstitialImpressions' in incoming()) || (incoming().interstitialImpressions is int && incoming().interstitialImpressions >= 0 && incoming().interstitialImpressions <= 20))
+        && (!('nativeImpressions' in incoming()) || (incoming().nativeImpressions is int && incoming().nativeImpressions >= 0 && incoming().nativeImpressions <= 50))
+        && (!('newSignups' in incoming()) || (incoming().newSignups is int && incoming().newSignups >= 0 && incoming().newSignups <= 5))
+        && (!('crashCount' in incoming()) || (incoming().crashCount is int && incoming().crashCount >= 0 && incoming().crashCount <= 10))
+        && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(dateKey)
+        && isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
+          'nativeImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
+        ])
+        && isValidTimestamp(incoming().updatedAt);
+      allow delete: if isValidId(dateKey) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 7B. VERIFIED BLUE TICK REVENUE LOGS (/revenue_logs/{logId})
+    // =========================================================================
+    match /revenue_logs/{logId} {
+      allow get, list: if isSignedIn() && (isSuperAdmin() || existing().uid == request.auth.uid);
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && (incoming().uid == request.auth.uid || isSuperAdmin())
+        && isNonEmptyString(incoming().planId, 64)
+        && isOptionalString(incoming(), 'planName', 120)
+        && isOptionalString(incoming(), 'orderId', 160)
+        && incoming().amountInr is number
+        && incoming().amountInr > 0
+        && incoming().amountInr <= 100000
+        && isValidTimestamp(incoming().timestamp);
+      allow update, delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 7C. DYNAMIC SERVER-DRIVEN MODULES (/dynamic_modules/{moduleId})
+    // =========================================================================
+    match /dynamic_modules/{moduleId} {
+      allow get, list: if isSignedIn() && (existing().isVisible == true || isAdmin());
+      allow create, update, delete: if isValidId(moduleId) && isSuperAdmin();
+
+      match /submissions/{submissionId} {
+        allow get, list: if isSignedIn() && (isAdmin() || existing().userId == request.auth.uid);
+        allow create: if isValidId(submissionId)
+          && isSignedIn()
+          && incoming().userId == request.auth.uid
+          && incoming().moduleId == moduleId
+          && incoming().values is map
+          && incoming().values.size() <= 30
+          && isOptionalString(incoming(), 'userName', 120)
+          && isOptionalString(incoming(), 'userPhone', 32)
+          && isValidTimestamp(incoming().createdAt);
+        allow update, delete: if isValidId(submissionId) && isSuperAdmin();
+      }
     }
 
     match /broadcasts/{broadcastId} {

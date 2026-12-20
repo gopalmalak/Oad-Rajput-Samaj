@@ -13,10 +13,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.model.AdType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -48,13 +50,17 @@ fun SafeBannerAd(
     }
 
     val context = LocalContext.current
-    val resolvedAdUnitId = remember(adUnitId, context) {
-        val explicit = adUnitId?.trim().orEmpty()
-        if (explicit.isNotEmpty() && AdConfig.isValidAdUnitId(explicit)) {
-            explicit
-        } else {
-            AdConfig.getBannerAdUnitId()
-        }
+    val remoteAdConfig by SafeAdManager.remoteConfigFlow.collectAsState()
+    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
+    val isAllowed = remember(remoteAdConfig, circuitStatuses, context) {
+        SafeAdManager.isAdTypeAllowed(context, AdType.BANNER)
+    }
+    if (!isAllowed) {
+        return
+    }
+
+    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.bannerAdUnitId) {
+        SafeAdManager.resolveBannerAdUnitId(adUnitId)
     }
 
     if (!AdConfig.isValidAdUnitId(resolvedAdUnitId)) {
@@ -149,6 +155,12 @@ fun SafeBannerAd(
                                     super.onAdLoaded()
                                     isAdLoaded = true
                                     hasFailedToLoad = false
+                                    SafeAdManager.recordAdSuccess(ctx, AdType.BANNER)
+                                }
+
+                                override fun onAdImpression() {
+                                    super.onAdImpression()
+                                    com.example.utils.AppAnalyticsTracker.trackAdImpression(ctx, AdType.BANNER)
                                 }
 
                                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
@@ -156,6 +168,15 @@ fun SafeBannerAd(
                                     isAdLoaded = false
                                     hasFailedToLoad = true
                                     Log.w("SafeBannerAd", "Banner failed to load (${loadAdError.code}): ${loadAdError.message}")
+                                    if (loadAdError.code == 0 || loadAdError.code == 1) {
+                                        SafeAdManager.recordAdFailureOrCrash(
+                                            context = ctx,
+                                            adType = AdType.BANNER,
+                                            source = "SafeBannerAd",
+                                            message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}",
+                                            isCrashOrException = false
+                                        )
+                                    }
                                 }
                             }
                             try {
@@ -163,12 +184,28 @@ fun SafeBannerAd(
                             } catch (t: Throwable) {
                                 hasFailedToLoad = true
                                 Log.w("SafeBannerAd", "Banner loadAd exception: ${t.message}")
+                                SafeAdManager.recordAdFailureOrCrash(
+                                    context = ctx,
+                                    adType = AdType.BANNER,
+                                    source = "SafeBannerAd.loadAd",
+                                    message = "loadAd exception: ${t.message}",
+                                    throwable = t,
+                                    isCrashOrException = true
+                                )
                             }
                             adViewRef = this
                         }
                     } catch (t: Throwable) {
                         hasFailedToLoad = true
                         Log.w("SafeBannerAd", "AdView creation exception: ${t.message}")
+                        SafeAdManager.recordAdFailureOrCrash(
+                            context = ctx,
+                            adType = AdType.BANNER,
+                            source = "SafeBannerAd.factory",
+                            message = "AdView creation exception: ${t.message}",
+                            throwable = t,
+                            isCrashOrException = true
+                        )
                         android.view.View(ctx)
                     }
                 },

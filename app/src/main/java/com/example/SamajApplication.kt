@@ -46,6 +46,11 @@ class SamajApplication : Application(), ImageLoaderFactory {
         }.onFailure { t ->
             Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
         }
+        runCatching {
+            com.example.utils.CrashLogger.install(this)
+        }.onFailure { t ->
+            Log.w(TAG, "CrashLogger install warning: ${t.message}")
+        }
 
         // Automatic lifecycle-aware memory cleanup whenever all activities are stopped (backgrounded)
         runCatching {

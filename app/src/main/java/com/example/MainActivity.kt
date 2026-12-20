@@ -580,9 +580,17 @@ fun OadRajputSamajAppRoot(
             onExitToUserApp = { samajViewModel.setShowAdminDashboard(false) },
             onLogoutAdmin = samajViewModel::logoutSuperAdmin
         )
-    } else if (uiState.maintenanceConfig.isMaintenanceModeEnabled && !uiState.isAdminLoggedIn) {
+    } else if ((uiState.maintenanceConfig.isMaintenanceModeEnabled || uiState.remoteUiConfig.maintenanceEnabled) && !uiState.isAdminLoggedIn) {
+        val effectiveMaintenanceConfig = if (uiState.remoteUiConfig.maintenanceEnabled && uiState.remoteUiConfig.maintenanceMessage.isNotBlank()) {
+            uiState.maintenanceConfig.copy(
+                isMaintenanceModeEnabled = true,
+                maintenanceNoticeHindi = uiState.remoteUiConfig.maintenanceMessage
+            )
+        } else {
+            uiState.maintenanceConfig.copy(isMaintenanceModeEnabled = true)
+        }
         RoyalMaintenanceModeScreen(
-            config = uiState.maintenanceConfig,
+            config = effectiveMaintenanceConfig,
             onAdminLoginClick = {
                 samajViewModel.setShowAdminEmailLoginDialog(true)
             }
@@ -609,6 +617,18 @@ fun OadRajputSamajAppRoot(
                 onUpdateGpsPermission = samajViewModel::updateLiveTrackingGpsPermissionStatus,
                 onMinimizeToRadar = { samajViewModel.setShowLiveTrackingFullScreen(false) },
                 onEndTrackingSession = samajViewModel::endEmergencyTrackingSession
+            )
+        }
+    } else if (uiState.activeDynamicModule != null) {
+        val mod = uiState.activeDynamicModule
+        if (mod != null) {
+            com.example.ui.screens.DynamicModuleScreen(
+                module = mod,
+                isSubmitting = uiState.isSubmittingDynamicForm,
+                statusMessage = uiState.dynamicFormStatusMessage,
+                onBack = { samajViewModel.openDynamicModule(null) },
+                onSubmitForm = { values -> samajViewModel.submitDynamicModuleForm(mod.id, values) },
+                onClearStatus = samajViewModel::clearDynamicFormStatus
             )
         }
     } else if (uiState.showSettingsScreen) {
@@ -727,6 +747,7 @@ fun OadRajputSamajAppRoot(
                     _RoyalBottomNavigationBar(
                         currentTab = uiState.currentTab,
                         localizedStrings = uiState.localizedStrings,
+                        remoteUiConfig = uiState.remoteUiConfig,
                         onSelectTab = { tab ->
                             val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
                             if (uiState.currentTab == MainTab.REELS && tab != MainTab.REELS) {
@@ -887,7 +908,61 @@ fun OadRajputSamajAppRoot(
                                     samajViewModel.startDirectCall(member, CallType.VIDEO)
                                 },
                                 onConsumeFocusedPost = { samajViewModel.focusPostById(null) },
-                                onConsumeFocusedReel = { samajViewModel.focusReelById(null) }
+                                onConsumeFocusedReel = { samajViewModel.focusReelById(null) },
+                                onOpenRemoteTarget = { rawTarget ->
+                                    val target = rawTarget.trim()
+                                    if (com.example.model.RemoteUiRouteValidator.isExternalHttpUrl(target)) {
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target))
+                                            context.startActivity(intent)
+                                        }
+                                    } else {
+                                        when (target.uppercase()) {
+                                            "HOME" -> {
+                                                samajViewModel.openServiceModule(null)
+                                                samajViewModel.selectTab(MainTab.HOME_HISTORY)
+                                                samajViewModel.selectHomeFeedMode(4)
+                                            }
+                                            "POSTS" -> {
+                                                samajViewModel.openServiceModule(null)
+                                                samajViewModel.selectTab(MainTab.HOME_HISTORY)
+                                                samajViewModel.selectHomeFeedMode(0)
+                                            }
+                                            "REELS" -> {
+                                                if (uiState.remoteUiConfig.reelsEnabled) {
+                                                    samajViewModel.selectTab(MainTab.REELS)
+                                                }
+                                            }
+                                            "STORIES" -> {
+                                                if (uiState.remoteUiConfig.storiesEnabled) {
+                                                    samajViewModel.selectTab(MainTab.HOME_HISTORY)
+                                                    samajViewModel.selectHomeFeedMode(3)
+                                                }
+                                            }
+                                            "DIRECTORY" -> samajViewModel.selectTab(MainTab.DIRECTORY)
+                                            "CHAT" -> {
+                                                if (uiState.remoteUiConfig.chatEnabled) {
+                                                    samajViewModel.selectTab(MainTab.SECURE_CHAT)
+                                                }
+                                            }
+                                            "PROFILE" -> samajViewModel.selectTab(MainTab.PROFILE_BIODATA)
+                                            "MATRIMONY" -> samajViewModel.openServiceModule(SamajServiceModule.MATRIMONY)
+                                            "JOBS" -> samajViewModel.openServiceModule(SamajServiceModule.JOBS_BUSINESS)
+                                            "BLOOD_SOS" -> samajViewModel.openServiceModule(SamajServiceModule.BLOOD_SOS)
+                                            "EMERGENCY_RADAR" -> samajViewModel.openServiceModule(SamajServiceModule.EMERGENCY_RADAR)
+                                            "EVENTS" -> samajViewModel.openServiceModule(SamajServiceModule.EVENTS_CONDOLENCE)
+                                            "MENTORSHIP" -> samajViewModel.openServiceModule(SamajServiceModule.EDUCATION_MENTORSHIP)
+                                            "DIGITAL_ID" -> samajViewModel.openServiceModule(SamajServiceModule.DIGITAL_ID_CARD)
+                                            "DONATIONS" -> samajViewModel.openServiceModule(SamajServiceModule.DONATION_RECEIPTS)
+                                            "DHARMASHALA" -> samajViewModel.openServiceModule(SamajServiceModule.DHARMASHALA_BOOKING)
+                                            "LEGAL_AID" -> samajViewModel.openServiceModule(SamajServiceModule.LEGAL_ADMIN_AID)
+                                            "POLLS" -> samajViewModel.openServiceModule(SamajServiceModule.COMMUNITY_POLLS)
+                                        }
+                                    }
+                                },
+                                onOpenDynamicModule = { module ->
+                                    samajViewModel.openDynamicModule(module)
+                                }
                             )
                         }
                     }
@@ -1142,6 +1217,7 @@ fun OadRajputSamajAppRoot(
         !uiState.isShowingLoginScreen &&
         !isBioDataGateBlocking &&
         !uiState.maintenanceConfig.isMaintenanceModeEnabled &&
+        !uiState.remoteUiConfig.maintenanceEnabled &&
         !isClientOutdated &&
         uiState.incomingEmergencyAlert == null &&
         !(uiState.activeEmergencyTrackingSession != null && uiState.isShowingLiveTrackingFullScreen)
@@ -1471,6 +1547,7 @@ private fun _RoyalTopAppBar(
 private fun _RoyalBottomNavigationBar(
     currentTab: MainTab,
     localizedStrings: LocalizedUiStrings,
+    remoteUiConfig: com.example.model.RemoteUiConfig = com.example.model.RemoteUiConfig(),
     onSelectTab: (MainTab) -> Unit
 ) {
     NavigationBar(
@@ -1488,33 +1565,47 @@ private fun _RoyalBottomNavigationBar(
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
             )
     ) {
-        val items = listOf(
-            Triple(
-                MainTab.HOME_HISTORY,
-                Icons.Default.TempleHindu to Icons.Outlined.TempleHindu,
-                localizedStrings.tabHome
-            ),
-            Triple(
-                MainTab.REELS,
-                Icons.Default.PlayCircleFilled to Icons.Outlined.PlayCircleOutline,
-                localizedStrings.homeModeReels
-            ),
-            Triple(
-                MainTab.DIRECTORY,
-                Icons.Default.Groups to Icons.Outlined.Groups,
-                localizedStrings.tabDirectory
-            ),
-            Triple(
-                MainTab.SECURE_CHAT,
-                Icons.AutoMirrored.Filled.Chat to Icons.AutoMirrored.Outlined.Chat,
-                localizedStrings.tabChat
-            ),
-            Triple(
-                MainTab.PROFILE_BIODATA,
-                Icons.Default.Badge to Icons.Outlined.Badge,
-                localizedStrings.tabProfile
+        val items = buildList {
+            add(
+                Triple(
+                    MainTab.HOME_HISTORY,
+                    Icons.Default.TempleHindu to Icons.Outlined.TempleHindu,
+                    remoteUiConfig.labelFor("tab_home", localizedStrings.tabHome)
+                )
             )
-        )
+            if (remoteUiConfig.reelsEnabled) {
+                add(
+                    Triple(
+                        MainTab.REELS,
+                        Icons.Default.PlayCircleFilled to Icons.Outlined.PlayCircleOutline,
+                        remoteUiConfig.labelFor("tab_reels", localizedStrings.homeModeReels)
+                    )
+                )
+            }
+            add(
+                Triple(
+                    MainTab.DIRECTORY,
+                    Icons.Default.Groups to Icons.Outlined.Groups,
+                    remoteUiConfig.labelFor("tab_directory", localizedStrings.tabDirectory)
+                )
+            )
+            if (remoteUiConfig.chatEnabled) {
+                add(
+                    Triple(
+                        MainTab.SECURE_CHAT,
+                        Icons.AutoMirrored.Filled.Chat to Icons.AutoMirrored.Outlined.Chat,
+                        remoteUiConfig.labelFor("tab_chat", localizedStrings.tabChat)
+                    )
+                )
+            }
+            add(
+                Triple(
+                    MainTab.PROFILE_BIODATA,
+                    Icons.Default.Badge to Icons.Outlined.Badge,
+                    remoteUiConfig.labelFor("tab_profile", localizedStrings.tabProfile)
+                )
+            )
+        }
 
         items.forEach { (tab, icons, label) ->
             val selected = currentTab == tab

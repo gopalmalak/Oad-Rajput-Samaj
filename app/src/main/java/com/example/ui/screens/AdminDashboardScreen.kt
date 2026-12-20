@@ -245,7 +245,11 @@ fun AdminDashboardScreen(
                     "POPUP_BANNER" to "📢 पॉपअप बैनर",
                     "DONATION_BANK" to "💰 दान व बैंक",
                     "CORE_SYSTEMS" to "⚙️ 6 कोर सिस्टम",
-                    "MATRIMONY" to "💍 वैवाहिक"
+                    "MATRIMONY" to "💍 वैवाहिक",
+                    "CRASH_MONITOR" to "🐞 क्रैश व बग (${uiState.appErrorLogs.count { !it.resolved }})",
+                    "AD_CONTROL" to "📺 AdMob कंट्रोल",
+                    "REMOTE_UI" to "🎛️ रिमोट ऐप मैनेजर",
+                    "ANALYTICS" to "📊 हेल्थ व रेवेन्यू"
                 )
                 sections.forEach { (key, label) ->
                     val isSelected = selectedSection == key
@@ -327,6 +331,30 @@ fun AdminDashboardScreen(
                 }
                 "MATRIMONY" -> {
                     AdminQuickMatrimonyModerationCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "CRASH_MONITOR" -> {
+                    AdminCrashMonitorCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "AD_CONTROL" -> {
+                    AdminAdMobControlCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "REMOTE_UI" -> {
+                    AdminRemoteAppManagerCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "ANALYTICS" -> {
+                    AdminAppHealthRevenueCard(
                         uiState = uiState,
                         samajViewModel = samajViewModel
                     )

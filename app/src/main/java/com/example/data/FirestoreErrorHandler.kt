@@ -51,6 +51,15 @@ object FirestoreErrorHandler {
 
         val jsonText = payload.toString()
         Log.e(TAG, "Firestore Error: $jsonText", exception)
+        runCatching {
+            com.example.utils.CrashLogger.logError(
+                screenName = path?.takeIf { it.isNotBlank() } ?: "Firestore",
+                featureName = null,
+                message = "${operationType.value.uppercase()} ${path.orEmpty()}: ${exception.message ?: exception.javaClass.simpleName}".trim(),
+                throwable = exception,
+                errorType = "HANDLED"
+            )
+        }
         return jsonText
     }
 }

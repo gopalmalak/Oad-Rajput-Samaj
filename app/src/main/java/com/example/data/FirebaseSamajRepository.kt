@@ -6,9 +6,27 @@ import android.util.Log
 import com.example.R
 import com.example.model.AdminAuditLogEntry
 import com.example.model.AdminRole
+import com.example.model.AppErrorLogEntry
 import com.example.model.AppMaintenanceConfig
 import com.example.model.AppOpenPopupBannerConfig
+import com.example.model.AppRemoteControlConfig
 import com.example.model.AppVersionControlConfig
+import com.example.model.RemoteAdControlConfig
+import com.example.model.CustomRemoteSection
+import com.example.model.RemoteUiConfig
+import com.example.model.AnalyticsManualRecord
+import com.example.model.AppHealthRevenueSnapshot
+import com.example.model.AppHealthStatus
+import com.example.model.DailyAnalyticsEntry
+import com.example.model.PlanRevenueBreakdown
+import com.example.model.RevenueLogEntry
+import com.example.model.DynamicFormField
+import com.example.model.DynamicListItem
+import com.example.model.DynamicModule
+import com.example.model.DynamicModuleSubmission
+import com.example.model.DynamicModuleTemplateType
+import com.google.firebase.firestore.AggregateSource
+import com.google.firebase.firestore.Query
 import com.example.model.AreaType
 import com.example.model.BloodDonorRecord
 import com.example.model.BloodGroup
@@ -3999,6 +4017,24 @@ class FirebaseSamajRepository(context: Context) {
                     memberRef.update(blueTickFields).await()
                 }
 
+                // Log verified Blue Tick purchase to `revenue_logs` (idempotent doc ID = verificationId)
+                runCatching {
+                    db.collection("revenue_logs").document(verificationId).set(
+                        mapOf(
+                            "uid" to cleanUid,
+                            "planId" to plan.id.take(64),
+                            "planName" to plan.name.take(120),
+                            "amountInr" to plan.priceInr.toDouble().coerceAtLeast(1.0),
+                            "orderId" to cleanOrderId,
+                            "timestamp" to FieldValue.serverTimestamp(),
+                            "timestampMillis" to nowMs
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }.onFailure { err ->
+                    Log.w("FirebaseSamajRepo", "revenue_logs write warning: ${err.message}")
+                }
+
                 Result.success(
                     BlueTickVerificationRecord(
                         id = verificationId,
@@ -4142,6 +4178,771 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         Log.w("FirebaseSamajRepo", "clearExpiredBlueTick skipped: ${e.message}")
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // CRASH & ERROR MONITORING + REMOTE APP CONTROL (admin_config/app_control)
+    // =========================================================================
+    fun observeAppControlConfig(): Flow<AppRemoteControlConfig> =
+        db.collection("admin_config").document("app_control").snapshots()
+            .map { doc ->
+                if (!doc.exists()) {
+                    AppRemoteControlConfig()
+                } else {
+                    @Suppress("UNCHECKED_CAST")
+                    val rawMap = doc.get("disabledFeatures") as? Map<String, Any?>
+                    val disabledMap = rawMap?.mapNotNull { (k, v) ->
+                        val boolVal = v as? Boolean ?: return@mapNotNull null
+                        k to boolVal
+                    }?.toMap().orEmpty()
+                    AppRemoteControlConfig(
+                        disabledFeatures = disabledMap,
+                        safeModeEnabled = doc.boolVal("safeModeEnabled", false),
+                        cacheClearNonce = doc.longVal("cacheClearNonce", 0L),
+                        lastUpdatedByUid = doc.str("lastUpdatedByUid"),
+                        lastUpdatedAtMillis = doc.longVal("lastUpdatedAtMillis", 0L)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                Log.w("FirebaseSamajRepo", "observeAppControlConfig warning: ${e.message}")
+                emit(AppRemoteControlConfig())
+            }
+
+    suspend fun saveAppControlConfig(
+        config: AppRemoteControlConfig,
+        adminUid: String
+    ): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        db.collection("admin_config").document("app_control").set(
+            mapOf(
+                "disabledFeatures" to config.disabledFeatures,
+                "safeModeEnabled" to config.safeModeEnabled,
+                "cacheClearNonce" to config.cacheClearNonce,
+                "lastUpdatedByUid" to adminUid,
+                "lastUpdatedAtMillis" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "saveAppControlConfig failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun toggleRemoteFeatureDisabled(
+        featureKey: String,
+        disabled: Boolean,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanKey = featureKey.trim().ifBlank { "App" }
+        val now = System.currentTimeMillis()
+        db.collection("admin_config").document("app_control").set(
+            mapOf(
+                "disabledFeatures" to mapOf(cleanKey to disabled),
+                "lastUpdatedByUid" to adminUid,
+                "lastUpdatedAtMillis" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "toggleRemoteFeatureDisabled failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun toggleRemoteSafeMode(
+        enabled: Boolean,
+        adminUid: String
+    ): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        db.collection("admin_config").document("app_control").set(
+            mapOf(
+                "safeModeEnabled" to enabled,
+                "lastUpdatedByUid" to adminUid,
+                "lastUpdatedAtMillis" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "toggleRemoteSafeMode failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun triggerRemoteCacheClear(adminUid: String): Result<Long> = try {
+        val nonce = System.currentTimeMillis()
+        db.collection("admin_config").document("app_control").set(
+            mapOf(
+                "cacheClearNonce" to nonce,
+                "lastUpdatedByUid" to adminUid,
+                "lastUpdatedAtMillis" to nonce,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(nonce)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "triggerRemoteCacheClear failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    fun observeAppErrorLogs(limitCount: Long = 100L): Flow<List<AppErrorLogEntry>> =
+        db.collection("app_error_logs")
+            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+            .limit(limitCount)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        val ts = doc.getTimestamp("createdAt")
+                        val fallbackMillis = doc.longVal("timestampMillis", ts?.toDate()?.time ?: 0L)
+                        AppErrorLogEntry(
+                            id = doc.id,
+                            screenName = doc.str("screenName", "App"),
+                            featureName = doc.str("featureName", "App"),
+                            errorType = doc.str("errorType", "HANDLED"),
+                            message = doc.str("message"),
+                            stackTrace = doc.str("stackTrace"),
+                            appVersion = doc.str("appVersion"),
+                            deviceModel = doc.str("deviceModel"),
+                            userId = doc.str("userId"),
+                            timestampMillis = fallbackMillis,
+                            timestampLabelHindi = formatTimestamp(ts ?: if (fallbackMillis > 0L) Timestamp(Date(fallbackMillis)) else null),
+                            resolved = doc.boolVal("resolved", false),
+                            resolvedByUid = doc.str("resolvedByUid")
+                        )
+                    }.getOrNull()
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                Log.w("FirebaseSamajRepo", "observeAppErrorLogs warning: ${e.message}")
+                emit(emptyList())
+            }
+
+    suspend fun markErrorLogsResolved(
+        logIds: List<String>,
+        resolved: Boolean,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanIds = logIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanIds.isEmpty()) {
+            Result.success(Unit)
+        } else {
+            val payload = mapOf(
+                "resolved" to resolved,
+                "resolvedByUid" to if (resolved) adminUid else "",
+                "resolvedAt" to if (resolved) FieldValue.serverTimestamp() else FieldValue.delete(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            // Chunk into Firestore batch limit (500)
+            cleanIds.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.update(db.collection("app_error_logs").document(id), payload)
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "markErrorLogsResolved failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // REMOTE ADMOB CONTROL (admin_config/ad_control)
+    // =========================================================================
+    fun observeAdControlConfig(): Flow<RemoteAdControlConfig> =
+        db.collection("admin_config").document("ad_control").snapshots()
+            .map { doc ->
+                if (!doc.exists()) {
+                    RemoteAdControlConfig()
+                } else {
+                    RemoteAdControlConfig(
+                        masterAdsEnabled = doc.boolVal("masterAdsEnabled", true),
+                        bannerEnabled = doc.boolVal("bannerEnabled", true),
+                        bannerAdUnitId = doc.str("bannerAdUnitId").takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                        interstitialEnabled = doc.boolVal("interstitialEnabled", true),
+                        interstitialAdUnitId = doc.str("interstitialAdUnitId").takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                        nativeEnabled = doc.boolVal("nativeEnabled", true),
+                        nativeAdUnitId = doc.str("nativeAdUnitId").takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                        autoRecoveryCooldownMinutes = doc.longVal("autoRecoveryCooldownMinutes", 30L).toInt().coerceIn(5, 1440),
+                        circuitResetNonce = doc.longVal("circuitResetNonce", 0L),
+                        lastUpdatedByUid = doc.str("lastUpdatedByUid"),
+                        lastUpdatedAtMillis = doc.longVal("lastUpdatedAtMillis", 0L)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                Log.w("FirebaseSamajRepo", "observeAdControlConfig warning: ${e.message}")
+                emit(RemoteAdControlConfig())
+            }
+
+    suspend fun saveAdControlConfig(
+        config: RemoteAdControlConfig,
+        adminUid: String
+    ): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        // Validate IDs strictly: ignore malformed IDs safely so invalid IDs are never saved
+        val safeBannerId = config.bannerAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty()
+        val safeInterstitialId = config.interstitialAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty()
+        val safeNativeId = config.nativeAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty()
+
+        db.collection("admin_config").document("ad_control").set(
+            mapOf(
+                "masterAdsEnabled" to config.masterAdsEnabled,
+                "bannerEnabled" to config.bannerEnabled,
+                "bannerAdUnitId" to safeBannerId,
+                "interstitialEnabled" to config.interstitialEnabled,
+                "interstitialAdUnitId" to safeInterstitialId,
+                "nativeEnabled" to config.nativeEnabled,
+                "nativeAdUnitId" to safeNativeId,
+                "autoRecoveryCooldownMinutes" to config.safeCooldownMinutes(),
+                "lastUpdatedByUid" to adminUid,
+                "lastUpdatedAtMillis" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "saveAdControlConfig failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun triggerAdCircuitBreakerReset(adminUid: String): Result<Long> = try {
+        val nonce = System.currentTimeMillis()
+        db.collection("admin_config").document("ad_control").set(
+            mapOf(
+                "circuitResetNonce" to nonce,
+                "lastUpdatedByUid" to adminUid,
+                "lastUpdatedAtMillis" to nonce,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(nonce)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "triggerAdCircuitBreakerReset failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // REMOTE APP MANAGER / SERVER-DRIVEN UI (admin_config/remote_ui)
+    // =========================================================================
+    fun observeRemoteUiConfig(): Flow<RemoteUiConfig> =
+        db.collection("admin_config").document("remote_ui").snapshots()
+            .map { doc ->
+                if (!doc.exists()) {
+                    RemoteUiConfig()
+                } else {
+                    val rawLabels = doc.get("customLabels") as? Map<*, *>
+                    val parsedLabels = rawLabels?.entries
+                        ?.mapNotNull { (k, v) ->
+                            val key = (k as? String)?.trim().orEmpty()
+                            val value = (v as? String)?.trim().orEmpty()
+                            if (key.isNotBlank() && value.isNotBlank()) key to value else null
+                        }
+                        ?.toMap()
+                        .orEmpty()
+
+                    val rawSections = doc.get("custom_sections") as? List<*>
+                    val parsedSections = rawSections
+                        ?.mapIndexedNotNull { idx, item ->
+                            (item as? Map<*, *>)?.let { CustomRemoteSection.fromMap(it, idx) }
+                        }
+                        ?.sortedBy { it.order }
+                        .orEmpty()
+
+                    RemoteUiConfig(
+                        reelsEnabled = doc.boolVal("reelsEnabled", true),
+                        storiesEnabled = doc.boolVal("storiesEnabled", true),
+                        postsEnabled = doc.boolVal("postsEnabled", true),
+                        chatEnabled = doc.boolVal("chatEnabled", true),
+                        callsEnabled = doc.boolVal("callsEnabled", true),
+                        matrimonyEnabled = doc.boolVal("matrimonyEnabled", true),
+                        jobsEnabled = doc.boolVal("jobsEnabled", true),
+                        bloodDonorEnabled = doc.boolVal("bloodDonorEnabled", true),
+                        blueTickEnabled = doc.boolVal("blueTickEnabled", true),
+                        announcementBannerText = doc.str("announcementBannerText"),
+                        maintenanceEnabled = doc.boolVal("maintenanceMode", doc.boolVal("maintenanceEnabled", false)),
+                        maintenanceMessage = doc.str("maintenanceMessage"),
+                        customLabels = parsedLabels,
+                        customSections = parsedSections,
+                        lastUpdatedByUid = doc.str("lastUpdatedByUid"),
+                        lastUpdatedAtMillis = doc.longVal("lastUpdatedAtMillis", 0L)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                Log.w("FirebaseSamajRepo", "observeRemoteUiConfig warning: ${e.message}")
+                emit(RemoteUiConfig())
+            }
+
+    suspend fun saveRemoteUiConfig(
+        config: RemoteUiConfig,
+        adminUid: String
+    ): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        val payload = config.toFirestoreMap(adminUid = adminUid, updatedAtMillis = now).toMutableMap()
+        payload["updatedAt"] = FieldValue.serverTimestamp()
+        db.collection("admin_config").document("remote_ui").set(
+            payload,
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "saveRemoteUiConfig failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // APP HEALTH & REVENUE ANALYTICS (analytics_daily, revenue_logs, analytics_manual)
+    // =========================================================================
+    suspend fun fetchAppHealthRevenueSnapshot(
+        fallbackUsersCount: Long = 0L,
+        fallbackActiveSubscribersCount: Long = 0L
+    ): Result<AppHealthRevenueSnapshot> = try {
+        val nowMs = System.currentTimeMillis()
+        val last24hMs = nowMs - 86_400_000L
+        val last7dMs = nowMs - 7L * 86_400_000L
+        val warnings = mutableListOf<String>()
+
+        // 1. Server-side aggregate counts (zero document downloads)
+        val totalUsers = runCatching {
+            db.collection("users").count().get(AggregateSource.SERVER).await().count
+        }.getOrElse {
+            warnings.add("कुल यूज़र काउंट फॉलबैक उपयोग किया गया")
+            fallbackUsersCount
+        }
+
+        val dauFromUsers = runCatching {
+            db.collection("users")
+                .whereGreaterThanOrEqualTo("lastActiveAtMillis", last24hMs)
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+                .count
+        }.getOrNull()
+
+        val wauFromUsers = runCatching {
+            db.collection("users")
+                .whereGreaterThanOrEqualTo("lastActiveAtMillis", last7dMs)
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+                .count
+        }.getOrNull()
+
+        val activeSubscribers = runCatching {
+            db.collection("users")
+                .whereEqualTo("hasBlueTick", true)
+                .whereGreaterThan("blueTickExpiryAtMillis", nowMs)
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+                .count
+        }.getOrElse {
+            fallbackActiveSubscribersCount
+        }
+
+        // 2. Bounded last 30 days of analytics_daily
+        val dailyEntries = runCatching {
+            db.collection("analytics_daily")
+                .orderBy("dateKey", Query.Direction.DESCENDING)
+                .limit(30)
+                .get()
+                .await()
+                .documents
+                .map { doc ->
+                    DailyAnalyticsEntry(
+                        dateKey = doc.str("dateKey").ifBlank { doc.id },
+                        activeUsers = doc.longVal("activeUsers", 0L),
+                        bannerImpressions = doc.longVal("bannerImpressions", 0L),
+                        interstitialImpressions = doc.longVal("interstitialImpressions", 0L),
+                        nativeImpressions = doc.longVal("nativeImpressions", 0L),
+                        newSignups = doc.longVal("newSignups", 0L),
+                        crashCount = doc.longVal("crashCount", 0L),
+                        updatedAtMillis = doc.longVal("updatedAtMillis", 0L)
+                    )
+                }
+        }.getOrElse { err ->
+            Log.w("FirebaseSamajRepo", "analytics_daily query warning: ${err.message}")
+            warnings.add("दैनिक एनालिटिक्स पढ़ने में त्रुटि")
+            emptyList()
+        }
+
+        val todayKey = com.example.utils.AppAnalyticsTracker.todayDateKey()
+        val dauFallback = dailyEntries.firstOrNull { it.dateKey == todayKey }?.activeUsers ?: 0L
+        val wauFallback = dailyEntries.take(7).sumOf { it.activeUsers }
+        val totalActiveSessions = dailyEntries.sumOf { it.activeUsers }
+        val totalNewSignups = dailyEntries.sumOf { it.newSignups }
+        val totalCrashes = dailyEntries.sumOf { it.crashCount }
+        val bannerImp = dailyEntries.sumOf { it.bannerImpressions }
+        val interstitialImp = dailyEntries.sumOf { it.interstitialImpressions }
+        val nativeImp = dailyEntries.sumOf { it.nativeImpressions }
+
+        val crashFreeRatio = when {
+            totalActiveSessions > 0L -> {
+                val safeSessions = (totalActiveSessions - totalCrashes).coerceAtLeast(0L)
+                ((safeSessions.toDouble() / totalActiveSessions.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+            }
+            totalCrashes == 0L -> 100.0
+            else -> (100.0 - (totalCrashes * 5.0)).coerceIn(0.0, 100.0)
+        }
+        val healthStatus = when {
+            crashFreeRatio >= 98.0 -> AppHealthStatus.HEALTHY
+            crashFreeRatio >= 93.0 -> AppHealthStatus.WARNING
+            else -> AppHealthStatus.CRITICAL
+        }
+
+        // 3. Bounded recent revenue_logs (up to 500 records)
+        val revenueLogs = runCatching {
+            db.collection("revenue_logs")
+                .orderBy("timestampMillis", Query.Direction.DESCENDING)
+                .limit(500)
+                .get()
+                .await()
+                .documents
+                .map { doc ->
+                    RevenueLogEntry(
+                        id = doc.id,
+                        planId = doc.str("planId"),
+                        planName = doc.str("planName"),
+                        amountInr = doc.getDouble("amountInr") ?: doc.longVal("amountInr", 0L).toDouble(),
+                        uid = doc.str("uid"),
+                        orderId = doc.str("orderId"),
+                        timestampMillis = doc.longVal("timestampMillis", 0L)
+                    )
+                }
+        }.getOrElse { err ->
+            Log.w("FirebaseSamajRepo", "revenue_logs query warning: ${err.message}")
+            warnings.add("रेवेन्यू लॉग्स पढ़ने में त्रुटि")
+            emptyList()
+        }
+
+        val totalRevenueInr = revenueLogs.sumOf { it.amountInr }
+        var c49 = 0; var t49 = 0.0
+        var c499 = 0; var t499 = 0.0
+        var c999 = 0; var t999 = 0.0
+        var cOther = 0; var tOther = 0.0
+
+        revenueLogs.forEach { log ->
+            val rounded = log.amountInr.toInt()
+            val pid = log.planId.lowercase()
+            when {
+                rounded == 49 || pid.contains("49") && !pid.contains("499") -> {
+                    c49++; t49 += log.amountInr
+                }
+                rounded == 499 || pid.contains("499") -> {
+                    c499++; t499 += log.amountInr
+                }
+                rounded == 999 || pid.contains("999") -> {
+                    c999++; t999 += log.amountInr
+                }
+                else -> {
+                    cOther++; tOther += log.amountInr
+                }
+            }
+        }
+
+        val breakdown = buildList {
+            add(PlanRevenueBreakdown("₹49", c49, t49))
+            add(PlanRevenueBreakdown("₹499", c499, t499))
+            add(PlanRevenueBreakdown("₹999", c999, t999))
+            if (cOther > 0) {
+                add(PlanRevenueBreakdown("अन्य", cOther, tOther))
+            }
+        }
+
+        // 4. Manual Super Admin synced figures & eCPM config
+        val manualRecord = runCatching {
+            val doc = db.collection("admin_config").document("analytics_manual").get().await()
+            if (!doc.exists()) {
+                AnalyticsManualRecord()
+            } else {
+                AnalyticsManualRecord(
+                    playStoreTotalInstalls = doc.longVal("playStoreTotalInstalls", 0L),
+                    actualAdMobPayoutInr = doc.getDouble("actualAdMobPayoutInr") ?: doc.longVal("actualAdMobPayoutInr", 0L).toDouble(),
+                    bannerEcpmInr = doc.getDouble("bannerEcpmInr") ?: 18.0,
+                    interstitialEcpmInr = doc.getDouble("interstitialEcpmInr") ?: 120.0,
+                    nativeEcpmInr = doc.getDouble("nativeEcpmInr") ?: 45.0,
+                    notesHindi = doc.str("notesHindi"),
+                    lastUpdatedAtMillis = doc.longVal("lastUpdatedAtMillis", 0L)
+                )
+            }
+        }.getOrElse {
+            AnalyticsManualRecord()
+        }
+
+        Result.success(
+            AppHealthRevenueSnapshot(
+                totalRegisteredUsers = totalUsers,
+                dailyActiveUsers = dauFromUsers ?: dauFallback,
+                weeklyActiveUsers = wauFromUsers ?: wauFallback,
+                totalActiveSessionsSum = totalActiveSessions,
+                totalNewSignups = totalNewSignups,
+                totalCrashCount = totalCrashes,
+                crashFreeRatioPercent = crashFreeRatio,
+                healthStatus = healthStatus,
+                activeBlueTickSubscribers = activeSubscribers,
+                totalBlueTickRevenueInr = totalRevenueInr,
+                revenueBreakdownByPlan = breakdown,
+                recentRevenueLogs = revenueLogs.take(15),
+                bannerImpressions = bannerImp,
+                interstitialImpressions = interstitialImp,
+                nativeImpressions = nativeImp,
+                dailyTrend = dailyEntries.take(7),
+                manualRecord = manualRecord,
+                lastRefreshedAtMillis = nowMs,
+                partialWarning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" • ")
+            )
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "fetchAppHealthRevenueSnapshot failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun saveAnalyticsManualRecord(
+        record: AnalyticsManualRecord,
+        adminUid: String
+    ): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        db.collection("admin_config").document("analytics_manual").set(
+            mapOf(
+                "playStoreTotalInstalls" to record.playStoreTotalInstalls.coerceAtLeast(0L),
+                "actualAdMobPayoutInr" to record.actualAdMobPayoutInr.coerceAtLeast(0.0),
+                "bannerEcpmInr" to record.bannerEcpmInr.coerceAtLeast(0.0),
+                "interstitialEcpmInr" to record.interstitialEcpmInr.coerceAtLeast(0.0),
+                "nativeEcpmInr" to record.nativeEcpmInr.coerceAtLeast(0.0),
+                "notesHindi" to record.notesHindi.trim().take(300),
+                "lastUpdatedByUid" to adminUid,
+                "lastUpdatedAtMillis" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "saveAnalyticsManualRecord failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    // =========================================================================
+    // DYNAMIC MODULES / SERVER-DRIVEN OPTION BUILDER (dynamic_modules)
+    // =========================================================================
+    private fun DocumentSnapshot.toDynamicModule(): DynamicModule? {
+        val title = str("title").trim()
+        if (title.isBlank()) return null
+        val rawFields = get("formFields") as? List<*>
+        val fields = rawFields?.mapNotNull { item ->
+            (item as? Map<*, *>)?.let { DynamicFormField.fromMap(it) }
+        }.orEmpty()
+        val rawItems = get("listItems") as? List<*>
+        val items = rawItems?.mapNotNull { item ->
+            (item as? Map<*, *>)?.let { DynamicListItem.fromMap(it) }
+        }.orEmpty()
+        return DynamicModule(
+            id = str("id").ifBlank { id },
+            title = title,
+            subtitle = str("subtitle"),
+            iconName = str("iconName").ifBlank { "STAR" },
+            templateType = DynamicModuleTemplateType.fromRaw(str("templateType")).name,
+            isVisible = boolVal("isVisible", true),
+            order = longVal("order", 0L).toInt(),
+            contentText = str("contentText"),
+            targetUrl = str("targetUrl"),
+            formFields = fields,
+            listItems = items,
+            createdAtMillis = longVal("createdAtMillis", 0L)
+        )
+    }
+
+    fun observeDynamicModules(includeHidden: Boolean = false): Flow<List<DynamicModule>> {
+        val query = if (includeHidden) {
+            db.collection("dynamic_modules")
+        } else {
+            // Matches Firestore rule allow list: existing().isVisible == true || isAdmin()
+            db.collection("dynamic_modules").whereEqualTo("isVisible", true)
+        }
+        return query.snapshots()
+            .map { snapshot ->
+                snapshot.documents
+                    .mapNotNull { it.toDynamicModule() }
+                    .sortedBy { it.order }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                Log.w("FirebaseSamajRepo", "observeDynamicModules warning: ${e.message}")
+                emit(emptyList())
+            }
+    }
+
+    suspend fun fetchAllDynamicModulesForAdmin(): Result<List<DynamicModule>> = try {
+        val docs = db.collection("dynamic_modules").get().await().documents
+        val modules = docs.mapNotNull { it.toDynamicModule() }.sortedBy { it.order }
+        Result.success(modules)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "fetchAllDynamicModulesForAdmin failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun upsertDynamicModule(
+        module: DynamicModule,
+        isNew: Boolean
+    ): Result<DynamicModule> = try {
+        val safeId = module.id.trim()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .take(64)
+            .ifBlank { "mod_${System.currentTimeMillis()}" }
+        val normalized = module.copy(id = safeId)
+        val payload = normalized.toFirestoreMap(isNew = isNew).toMutableMap()
+        payload["updatedAt"] = FieldValue.serverTimestamp()
+        if (isNew || normalized.createdAtMillis <= 0L) {
+            payload["createdAt"] = FieldValue.serverTimestamp()
+        }
+        db.collection("dynamic_modules").document(safeId).set(payload, SetOptions.merge()).await()
+        Result.success(normalized)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "upsertDynamicModule failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun setDynamicModuleVisibility(
+        moduleId: String,
+        isVisible: Boolean
+    ): Result<Unit> = try {
+        db.collection("dynamic_modules").document(moduleId).update(
+            mapOf(
+                "isVisible" to isVisible,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMillis" to System.currentTimeMillis()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "setDynamicModuleVisibility failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun deleteDynamicModule(moduleId: String): Result<Unit> = try {
+        db.collection("dynamic_modules").document(moduleId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "deleteDynamicModule failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun submitDynamicModuleForm(
+        moduleId: String,
+        userId: String,
+        userName: String,
+        userPhone: String,
+        values: Map<String, String>
+    ): Result<String> = try {
+        val nowMs = System.currentTimeMillis()
+        val submissionId = "sub_${nowMs}_${userId.take(6).ifBlank { "usr" }}"
+        val sanitizedValues = values
+            .filterKeys { it.isNotBlank() }
+            .entries
+            .take(30)
+            .associate { (k, v) -> k.trim().take(80) to v.trim().take(1000) }
+        db.collection("dynamic_modules")
+            .document(moduleId)
+            .collection("submissions")
+            .document(submissionId)
+            .set(
+                mapOf(
+                    "id" to submissionId,
+                    "moduleId" to moduleId,
+                    "userId" to userId,
+                    "userName" to userName.trim().take(120),
+                    "userPhone" to userPhone.trim().take(32),
+                    "values" to sanitizedValues,
+                    "submittedAtMillis" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Result.success(submissionId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "submitDynamicModuleForm failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
+    suspend fun fetchDynamicModuleSubmissions(moduleId: String): Result<List<DynamicModuleSubmission>> = try {
+        val docs = db.collection("dynamic_modules")
+            .document(moduleId)
+            .collection("submissions")
+            .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+            .limit(200)
+            .get()
+            .await()
+            .documents
+        val entries = docs.map { doc ->
+            val rawValues = doc.get("values") as? Map<*, *>
+            val parsedValues = rawValues?.entries
+                ?.mapNotNull { (k, v) ->
+                    val key = (k as? String)?.trim().orEmpty()
+                    val valStr = v?.toString()?.trim().orEmpty()
+                    if (key.isNotBlank()) key to valStr else null
+                }
+                ?.toMap()
+                .orEmpty()
+            DynamicModuleSubmission(
+                id = doc.id,
+                moduleId = doc.str("moduleId").ifBlank { moduleId },
+                userId = doc.str("userId"),
+                userName = doc.str("userName"),
+                userPhone = doc.str("userPhone"),
+                values = parsedValues,
+                submittedAtMillis = doc.longVal("submittedAtMillis", 0L)
+            )
+        }
+        Result.success(entries)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "fetchDynamicModuleSubmissions failed: ${e.message}", e)
         Result.failure(e)
     }
 }

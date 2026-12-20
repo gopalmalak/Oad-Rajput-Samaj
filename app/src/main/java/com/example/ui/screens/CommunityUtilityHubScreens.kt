@@ -130,7 +130,11 @@ fun SamajServicesQuickDashboardCard(
     jobsAndBizCount: Int,
     eventsCount: Int,
     mentorsCount: Int,
-    onOpenServiceModule: (SamajServiceModule) -> Unit
+    onOpenServiceModule: (SamajServiceModule) -> Unit,
+    showBloodSos: Boolean = true,
+    showMatrimony: Boolean = true,
+    showJobs: Boolean = true,
+    hubTitleOverride: String? = null
 ) {
     Column(
         modifier = Modifier
@@ -139,6 +143,7 @@ fun SamajServicesQuickDashboardCard(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 1. EMERGENCY BLOOD DONOR SOS BANNER ON HOME SCREEN
+        if (showBloodSos) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -233,6 +238,7 @@ fun SamajServicesQuickDashboardCard(
                 }
             }
         }
+        }
 
         // 2. ORGANIZED 5-MODULE COMMUNITY SERVICES HUB GRID (सेवा केंद्र / Samaj Services)
         Card(
@@ -252,7 +258,7 @@ fun SamajServicesQuickDashboardCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "समाज सेवा केंद्र (Samaj Services Hub)",
+                            text = hubTitleOverride?.takeIf { it.isNotBlank() } ?: "समाज सेवा केंद्र (Samaj Services Hub)",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = RoyalMaroon
@@ -281,33 +287,38 @@ fun SamajServicesQuickDashboardCard(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Row 1: Matrimony Hub & Job/Business Exchange
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    _ServiceGridTile(
-                        title = "वैवाहिक केंद्र",
-                        subtitle = "वर/वधू • गोत्र फ़िल्टर ($matrimonyCount)",
-                        badge = "Matrimony",
-                        icon = Icons.Default.Favorite,
-                        accentColor = Color(0xFFC2185B),
-                        onClick = { onOpenServiceModule(SamajServiceModule.MATRIMONY) },
-                        testTag = "service_tile_matrimony",
-                        modifier = Modifier.weight(1f)
-                    )
-                    _ServiceGridTile(
-                        title = "व्यापार व रोजगार",
-                        subtitle = "नौकरी व डायरेक्टरी ($jobsAndBizCount)",
-                        badge = "Jobs & Biz",
-                        icon = Icons.Default.BusinessCenter,
-                        accentColor = DeepSaffron,
-                        onClick = { onOpenServiceModule(SamajServiceModule.JOBS_BUSINESS) },
-                        testTag = "service_tile_jobs_business",
-                        modifier = Modifier.weight(1f)
-                    )
+                if (showMatrimony || showJobs) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (showMatrimony) {
+                            _ServiceGridTile(
+                                title = "वैवाहिक केंद्र",
+                                subtitle = "वर/वधू • गोत्र फ़िल्टर ($matrimonyCount)",
+                                badge = "Matrimony",
+                                icon = Icons.Default.Favorite,
+                                accentColor = Color(0xFFC2185B),
+                                onClick = { onOpenServiceModule(SamajServiceModule.MATRIMONY) },
+                                testTag = "service_tile_matrimony",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (showJobs) {
+                            _ServiceGridTile(
+                                title = "व्यापार व रोजगार",
+                                subtitle = "नौकरी व डायरेक्टरी ($jobsAndBizCount)",
+                                badge = "Jobs & Biz",
+                                icon = Icons.Default.BusinessCenter,
+                                accentColor = DeepSaffron,
+                                onClick = { onOpenServiceModule(SamajServiceModule.JOBS_BUSINESS) },
+                                testTag = "service_tile_jobs_business",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
 
                 // Row 2: Events/Condolence & Education Mentorship
                 Row(
