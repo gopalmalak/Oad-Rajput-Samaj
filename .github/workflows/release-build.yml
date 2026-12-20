@@ -27,7 +27,7 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Verify Version Code (23 / 1.0.23) & Setup Env
+      - name: Verify Version Code (25 / 1.0.25) & Setup Env
         run: |
           # 1. Enforce versionCode = 23 and versionName = "1.0.23"
           sed -i -E 's/versionCode[[:space:]]*=[[:space:]]*[0-9]+/versionCode = 23/g' app/build.gradle.kts
@@ -57,8 +57,8 @@ jobs:
 
       - name: Build and Sign AAB
         env:
-          VERSION_CODE: 23
-          VERSION_NAME: "1.0.23"
+          VERSION_CODE: 25
+          VERSION_NAME: "1.0.25"
         run: |
           ./gradlew :app:bundleRelease --stacktrace
 
