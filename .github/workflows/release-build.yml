@@ -55,8 +55,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-aab
-          name: "Latest Signed Production AAB (v1.0.26)"
-          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.25, Code 25)."
+          name: "Latest Signed Production AAB (v1.0.27)"
+          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.27, Code 27)."
           files: app/build/outputs/bundle/release/*.aab
           draft: false
           prerelease: true
