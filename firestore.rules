@@ -823,13 +823,14 @@ service cloud.firestore {
         && isSignedIn()
         && incoming().keys().hasOnly([
           'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
-          'nativeImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
+          'nativeImpressions', 'totalImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
         ])
         && (!('dateKey' in incoming()) || incoming().dateKey == dateKey)
         && (!('activeUsers' in incoming()) || (incoming().activeUsers is int && incoming().activeUsers >= 0 && incoming().activeUsers <= 10))
         && (!('bannerImpressions' in incoming()) || (incoming().bannerImpressions is int && incoming().bannerImpressions >= 0 && incoming().bannerImpressions <= 50))
         && (!('interstitialImpressions' in incoming()) || (incoming().interstitialImpressions is int && incoming().interstitialImpressions >= 0 && incoming().interstitialImpressions <= 20))
         && (!('nativeImpressions' in incoming()) || (incoming().nativeImpressions is int && incoming().nativeImpressions >= 0 && incoming().nativeImpressions <= 50))
+        && (!('totalImpressions' in incoming()) || (incoming().totalImpressions is int && incoming().totalImpressions >= 0 && incoming().totalImpressions <= 120))
         && (!('newSignups' in incoming()) || (incoming().newSignups is int && incoming().newSignups >= 0 && incoming().newSignups <= 5))
         && (!('crashCount' in incoming()) || (incoming().crashCount is int && incoming().crashCount >= 0 && incoming().crashCount <= 10))
         && isValidTimestamp(incoming().updatedAt);
@@ -837,7 +838,7 @@ service cloud.firestore {
         && isSignedIn()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
-          'nativeImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
+          'nativeImpressions', 'totalImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
         ])
         && isValidTimestamp(incoming().updatedAt);
       allow delete: if isValidId(dateKey) && isSuperAdmin();

@@ -21,9 +21,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -69,10 +71,10 @@ import kotlinx.coroutines.flow.asStateFlow
 object AdMobConfig {
     const val IS_TEST_MODE: Boolean = false
     const val APP_ID: String = "ca-app-pub-4698236314295289~8792021865"
-    const val BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/6418780987"
-    const val SECONDARY_BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/2550679006"
+    const val BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/3477657995"
+    const val SECONDARY_BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/3477657995"
     const val PRODUCTION_BANNER_AD_UNIT_ID: String = BANNER_AD_UNIT_ID
-    const val INTERSTITIAL_AD_UNIT_ID: String = ""
+    const val INTERSTITIAL_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/6418780987"
 
     private val AD_UNIT_ID_REGEX = Regex("^ca-app-pub-\\d{16}/\\d{10}$")
 
@@ -82,6 +84,11 @@ object AdMobConfig {
     private val initStarted = AtomicBoolean(false)
     private val _isSdkInitialized = MutableStateFlow(false)
     val isSdkInitialized: StateFlow<Boolean> = _isSdkInitialized.asStateFlow()
+
+    fun markSdkInitializedExternally() {
+        initStarted.set(true)
+        _isSdkInitialized.value = true
+    }
 
     /**
      * Validates that an AdMob Ad Unit ID matches Google's public `ca-app-pub-<16 digits>/<10 digits>`
@@ -113,7 +120,14 @@ object AdMobConfig {
      * to [SECONDARY_BANNER_AD_UNIT_ID] or [resolveBannerAdUnitId].
      */
     fun resolveSecondaryBannerAdUnitId(context: Context): String {
-        return ""
+        val fromResources = runCatching {
+            context.getString(R.string.admob_secondary_banner_ad_unit_id).trim()
+        }.getOrDefault("")
+        return when {
+            isValidAdUnitId(fromResources) -> fromResources
+            isValidAdUnitId(SECONDARY_BANNER_AD_UNIT_ID) -> SECONDARY_BANNER_AD_UNIT_ID
+            else -> resolveBannerAdUnitId(context)
+        }
     }
 
     /**
@@ -203,6 +217,7 @@ object AdMobConfig {
                 MobileAds.initialize(appContext) { status ->
                     Log.d("AdMobConfig", "MobileAds initialized: $status")
                     _isSdkInitialized.value = true
+                    SafeAdManager.markSdkInitializedExternally()
                     AdMobInterstitialManager.preloadIfConfigured(appContext)
                 }
             } catch (t: Throwable) {
@@ -253,6 +268,9 @@ object AdMobInterstitialManager {
 
     fun preloadIfConfigured(context: Context) {
         val appContext = context.applicationContext ?: return
+        if (!AdConfigManager.getCurrentConfig().isTypeEnabled(com.example.model.AdType.INTERSTITIAL)) {
+            return
+        }
         val adUnitId = AdMobConfig.resolveInterstitialAdUnitId(appContext)
         if (!AdMobConfig.isSdkInitialized.value || !AdMobConfig.isValidAdUnitId(adUnitId)) {
             return
@@ -303,6 +321,7 @@ object AdMobInterstitialManager {
         val ad = loadedInterstitial
         val now = System.currentTimeMillis()
         if (activity == null || activity.isFinishing || activity.isDestroyed ||
+            !AdConfigManager.getCurrentConfig().isTypeEnabled(com.example.model.AdType.INTERSTITIAL) ||
             ad == null || (now - lastShownAtMs) < MIN_INTERSTITIAL_INTERVAL_MS
         ) {
             onContinue()
@@ -326,6 +345,10 @@ object AdMobInterstitialManager {
 
         try {
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdImpression() {
+                    com.example.utils.AppAnalyticsTracker.trackAdImpression(appContext, com.example.model.AdType.INTERSTITIAL)
+                }
+
                 override fun onAdDismissedFullScreenContent() {
                     safeContinue()
                 }
@@ -373,9 +396,18 @@ fun BannerAdView(
     }
 
     val context = LocalContext.current
-    val resolvedAdUnitId = remember(adUnitId, context) {
+    val remoteAdConfig by AdConfigManager.configFlow.collectAsStateWithLifecycle()
+    if (!remoteAdConfig.isTypeEnabled(com.example.model.AdType.BANNER)) {
+        return
+    }
+    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.bannerAdUnitId, context) {
+        val remote = remoteAdConfig.bannerAdUnitId.trim()
         val explicit = adUnitId?.trim().orEmpty()
-        if (explicit.isNotEmpty()) explicit else AdMobConfig.resolveBannerAdUnitId(context)
+        when {
+            AdMobConfig.isValidAdUnitId(remote) -> remote
+            explicit.isNotEmpty() && AdMobConfig.isValidAdUnitId(explicit) -> explicit
+            else -> AdMobConfig.resolveBannerAdUnitId(context)
+        }
     }
     if (!AdMobConfig.isValidAdUnitId(resolvedAdUnitId)) {
         return
@@ -400,7 +432,16 @@ fun BannerAdView(
     key(resolvedAdUnitId) {
         var hasFailedToLoad by remember { mutableStateOf(false) }
         var isAdLoaded by remember { mutableStateOf(false) }
+        var retryTick by remember { mutableIntStateOf(0) }
         var adViewRef by remember { mutableStateOf<AdView?>(null) }
+
+        LaunchedEffect(hasFailedToLoad) {
+            if (hasFailedToLoad) {
+                delay(30_000L)
+                hasFailedToLoad = false
+                retryTick++
+            }
+        }
 
         DisposableEffect(lifecycleOwner, resolvedAdUnitId) {
             val observer = LifecycleEventObserver { _, event ->
@@ -471,60 +512,67 @@ fun BannerAdView(
                         }.getOrElse { AdSize.BANNER }
                     }
 
-                    AndroidView(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admob_ad_view"),
-                        factory = { ctx ->
-                            try {
-                                AdMobConfig.prepareWebViewCacheDirectories(ctx)
-                                AdView(ctx).apply {
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.WRAP_CONTENT
-                                    )
-                                    setAdSize(resolvedAdSize)
-                                    this.adUnitId = resolvedAdUnitId
-                                    this.adListener = object : AdListener() {
-                                        override fun onAdLoaded() {
-                                            super.onAdLoaded()
-                                            isAdLoaded = true
-                                            hasFailedToLoad = false
-                                        }
+                    key(retryTick) {
+                        AndroidView(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admob_ad_view"),
+                            factory = { ctx ->
+                                try {
+                                    AdMobConfig.prepareWebViewCacheDirectories(ctx)
+                                    AdView(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.WRAP_CONTENT
+                                        )
+                                        setAdSize(resolvedAdSize)
+                                        this.adUnitId = resolvedAdUnitId
+                                        this.adListener = object : AdListener() {
+                                            override fun onAdLoaded() {
+                                                super.onAdLoaded()
+                                                isAdLoaded = true
+                                                hasFailedToLoad = false
+                                            }
 
-                                        override fun onAdFailedToLoad(loadAdError: LoadAdError) {
-                                            super.onAdFailedToLoad(loadAdError)
-                                            isAdLoaded = false
-                                            hasFailedToLoad = true
-                                            Log.w(
-                                                "BannerAdView",
-                                                "AdMob banner failed to load (code=${loadAdError.code}): ${loadAdError.message}"
-                                            )
+                                            override fun onAdImpression() {
+                                                super.onAdImpression()
+                                                com.example.utils.AppAnalyticsTracker.trackAdImpression(ctx, com.example.model.AdType.BANNER)
+                                            }
+
+                                            override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                                                super.onAdFailedToLoad(loadAdError)
+                                                isAdLoaded = false
+                                                hasFailedToLoad = true
+                                                Log.w(
+                                                    "BannerAdView",
+                                                    "AdMob banner failed to load (code=${loadAdError.code}): ${loadAdError.message}"
+                                                )
+                                            }
                                         }
+                                        try {
+                                            loadAd(AdRequest.Builder().build())
+                                        } catch (t: Throwable) {
+                                            hasFailedToLoad = true
+                                            Log.w("BannerAdView", "AdMob loadAd exception: ${t.message}")
+                                        }
+                                        adViewRef = this
                                     }
-                                    try {
-                                        loadAd(AdRequest.Builder().build())
-                                    } catch (t: Throwable) {
-                                        hasFailedToLoad = true
-                                        Log.w("BannerAdView", "AdMob loadAd exception: ${t.message}")
+                                } catch (t: Throwable) {
+                                    hasFailedToLoad = true
+                                    Log.w("BannerAdView", "AdView creation failed: ${t.message}")
+                                    android.view.View(ctx)
+                                }
+                            },
+                            onRelease = { view ->
+                                if (view is AdView) {
+                                    cleanupAdViewSafely(view)
+                                    if (adViewRef === view) {
+                                        adViewRef = null
                                     }
-                                    adViewRef = this
-                                }
-                            } catch (t: Throwable) {
-                                hasFailedToLoad = true
-                                Log.w("BannerAdView", "AdView creation failed: ${t.message}")
-                                android.view.View(ctx)
-                            }
-                        },
-                        onRelease = { view ->
-                            if (view is AdView) {
-                                cleanupAdViewSafely(view)
-                                if (adViewRef === view) {
-                                    adViewRef = null
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 if (isAdLoaded) {

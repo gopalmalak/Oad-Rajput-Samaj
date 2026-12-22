@@ -15,6 +15,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,7 +38,7 @@ object AppAnalyticsTracker {
     private const val PREFS_NAME = "samaj_analytics_tracker_prefs"
     private const val KEY_LAST_ACTIVE_DATE_PREFIX = "last_active_date_"
     private const val KEY_SIGNUP_TRACKED_PREFIX = "signup_tracked_"
-    private const val FLUSH_DELAY_MS = 10_000L
+    private const val FLUSH_DELAY_MS = 2_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionUpdatedUids = ConcurrentHashMap.newKeySet<String>()
@@ -44,6 +47,9 @@ object AppAnalyticsTracker {
     private val pendingInterstitial = AtomicLong(0L)
     private val pendingNative = AtomicLong(0L)
     private val isFlushScheduled = AtomicBoolean(false)
+
+    private val _impressionsFlushedNonce = MutableStateFlow(0L)
+    val impressionsFlushedNonce: StateFlow<Long> = _impressionsFlushedNonce.asStateFlow()
 
     fun todayDateKey(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -209,9 +215,11 @@ object AppAnalyticsTracker {
             if (currentUid().isBlank() || !SamajApplication.ensureFirebaseInitialized(context)) {
                 return
             }
+            val total = banner + interstitial + native
             val today = todayDateKey()
             val payload = hashMapOf<String, Any>(
                 "dateKey" to today,
+                "totalImpressions" to FieldValue.increment(total),
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "updatedAtMillis" to System.currentTimeMillis()
             )
@@ -221,6 +229,9 @@ object AppAnalyticsTracker {
 
             val db = FirebaseSamajRepository.getFirestoreInstance(context)
             db.collection(COLLECTION_DAILY).document(today).set(payload, SetOptions.merge())
+                .addOnSuccessListener {
+                    _impressionsFlushedNonce.value = System.currentTimeMillis()
+                }
         } catch (t: Throwable) {
             Log.w(TAG, "flushAdImpressionsNow warning: ${t.message}")
         }

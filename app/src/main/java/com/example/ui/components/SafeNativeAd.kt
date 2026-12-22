@@ -17,11 +17,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,23 +55,50 @@ fun SafeNativeAd(
     }
 
     val context = LocalContext.current
-    val resolvedAdUnitId = remember(adUnitId, context) {
-        val explicit = adUnitId?.trim().orEmpty()
-        if (explicit.isNotEmpty() && AdConfig.isValidAdUnitId(explicit)) {
-            explicit
-        } else {
-            if (BuildConfig.DEBUG) "ca-app-pub-3940256099942544/2247696110" else AdConfig.getBannerAdUnitId()
+    val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
+    val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
+    val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+
+    LaunchedEffect(context) {
+        AdConfig.ensureResourcesLoaded(context)
+        if (!isSdkReady) {
+            SafeAdManager.initializeSdk(context)
         }
     }
 
+    val isAllowed = AdConfig.ADS_ENABLED &&
+        !isBioDataGateBlocked &&
+        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
+    if (!isAllowed || !isSdkReady) {
+        Box(modifier = modifier.height(0.dp))
+        return
+    }
+
+    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.nativeAdUnitId, context) {
+        AdConfig.ensureResourcesLoaded(context)
+        SafeAdManager.resolveNativeAdUnitId(adUnitId)
+    }
+
     if (!AdConfig.isValidAdUnitId(resolvedAdUnitId)) {
+        Box(modifier = modifier.height(0.dp))
         return
     }
 
     var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
+    var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
 
-    DisposableEffect(resolvedAdUnitId) {
+    LaunchedEffect(hasFailedToLoad, isAllowed) {
+        if (hasFailedToLoad && isAllowed) {
+            delay(30_000L)
+            if (isAllowed) {
+                hasFailedToLoad = false
+                retryTick++
+            }
+        }
+    }
+
+    DisposableEffect(resolvedAdUnitId, retryTick) {
         var adLoader: AdLoader? = null
         try {
             adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
@@ -76,6 +106,7 @@ fun SafeNativeAd(
                     loadedNativeAd?.destroy()
                     loadedNativeAd = nativeAd
                     hasFailedToLoad = false
+                    SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
                 }
                 .withAdListener(object : com.google.android.gms.ads.AdListener() {
                     override fun onAdImpression() {
@@ -211,17 +242,27 @@ fun FullScreenReelNativeAd(
     }
 
     val context = LocalContext.current
-    val remoteAdConfig by SafeAdManager.remoteConfigFlow.collectAsState()
-    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
-    val isAllowed = remember(remoteAdConfig, circuitStatuses, context) {
-        SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.NATIVE)
+    val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
+    val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
+    val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+
+    LaunchedEffect(context) {
+        AdConfig.ensureResourcesLoaded(context)
+        if (!isSdkReady) {
+            SafeAdManager.initializeSdk(context)
+        }
     }
-    if (!isAllowed) {
+
+    val isAllowed = AdConfig.ADS_ENABLED &&
+        !isBioDataGateBlocked &&
+        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
+    if (!isAllowed || !isSdkReady) {
         Box(modifier = modifier.size(0.dp))
         return
     }
 
-    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.nativeAdUnitId) {
+    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.nativeAdUnitId, context) {
+        AdConfig.ensureResourcesLoaded(context)
         SafeAdManager.resolveNativeAdUnitId(adUnitId)
     }
 
@@ -231,9 +272,20 @@ fun FullScreenReelNativeAd(
     }
 
     var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
+    var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
 
-    DisposableEffect(resolvedAdUnitId) {
+    LaunchedEffect(hasFailedToLoad, isAllowed) {
+        if (hasFailedToLoad && isAllowed) {
+            delay(30_000L)
+            if (isAllowed) {
+                hasFailedToLoad = false
+                retryTick++
+            }
+        }
+    }
+
+    DisposableEffect(resolvedAdUnitId, retryTick) {
         var adLoader: AdLoader? = null
         try {
             adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
@@ -252,15 +304,6 @@ fun FullScreenReelNativeAd(
                         hasFailedToLoad = true
                         loadedNativeAd = null
                         Log.w("FullScreenReelNativeAd", "Full-screen native ad failed to load (${error.code}): ${error.message}")
-                        if (error.code == 0 || error.code == 1) {
-                            SafeAdManager.recordAdFailureOrCrash(
-                                context = context,
-                                adType = com.example.model.AdType.NATIVE,
-                                source = "FullScreenReelNativeAd",
-                                message = "LoadAdError(${error.code}): ${error.message}",
-                                isCrashOrException = false
-                            )
-                        }
                     }
                 })
                 .withNativeAdOptions(NativeAdOptions.Builder().build())
@@ -270,14 +313,6 @@ fun FullScreenReelNativeAd(
         } catch (t: Throwable) {
             hasFailedToLoad = true
             Log.w("FullScreenReelNativeAd", "Full-screen native ad loader exception: ${t.message}")
-            SafeAdManager.recordAdFailureOrCrash(
-                context = context,
-                adType = com.example.model.AdType.NATIVE,
-                source = "FullScreenReelNativeAd.loader",
-                message = "AdLoader exception: ${t.message}",
-                throwable = t,
-                isCrashOrException = true
-            )
         }
 
         onDispose {
@@ -392,17 +427,27 @@ fun PostNativeAdCard(
     }
 
     val context = LocalContext.current
-    val remoteAdConfig by SafeAdManager.remoteConfigFlow.collectAsState()
-    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
-    val isAllowed = remember(remoteAdConfig, circuitStatuses, context) {
-        SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.NATIVE)
+    val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
+    val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
+    val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+
+    LaunchedEffect(context) {
+        AdConfig.ensureResourcesLoaded(context)
+        if (!isSdkReady) {
+            SafeAdManager.initializeSdk(context)
+        }
     }
-    if (!isAllowed) {
+
+    val isAllowed = AdConfig.ADS_ENABLED &&
+        !isBioDataGateBlocked &&
+        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
+    if (!isAllowed || !isSdkReady) {
         Box(modifier = modifier.height(0.dp))
         return
     }
 
-    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.nativeAdUnitId) {
+    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.nativeAdUnitId, context) {
+        AdConfig.ensureResourcesLoaded(context)
         SafeAdManager.resolveNativeAdUnitId(adUnitId)
     }
 
@@ -412,9 +457,20 @@ fun PostNativeAdCard(
     }
 
     var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
+    var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
 
-    DisposableEffect(resolvedAdUnitId) {
+    LaunchedEffect(hasFailedToLoad, isAllowed) {
+        if (hasFailedToLoad && isAllowed) {
+            delay(30_000L)
+            if (isAllowed) {
+                hasFailedToLoad = false
+                retryTick++
+            }
+        }
+    }
+
+    DisposableEffect(resolvedAdUnitId, retryTick) {
         var adLoader: AdLoader? = null
         try {
             adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
@@ -433,15 +489,6 @@ fun PostNativeAdCard(
                         hasFailedToLoad = true
                         loadedNativeAd = null
                         Log.w("PostNativeAdCard", "Post native ad failed to load (${error.code}): ${error.message}")
-                        if (error.code == 0 || error.code == 1) {
-                            SafeAdManager.recordAdFailureOrCrash(
-                                context = context,
-                                adType = com.example.model.AdType.NATIVE,
-                                source = "PostNativeAdCard",
-                                message = "LoadAdError(${error.code}): ${error.message}",
-                                isCrashOrException = false
-                            )
-                        }
                     }
                 })
                 .withNativeAdOptions(NativeAdOptions.Builder().build())
@@ -451,14 +498,6 @@ fun PostNativeAdCard(
         } catch (t: Throwable) {
             hasFailedToLoad = true
             Log.w("PostNativeAdCard", "Post native ad loader exception: ${t.message}")
-            SafeAdManager.recordAdFailureOrCrash(
-                context = context,
-                adType = com.example.model.AdType.NATIVE,
-                source = "PostNativeAdCard.loader",
-                message = "AdLoader exception: ${t.message}",
-                throwable = t,
-                isCrashOrException = true
-            )
         }
 
         onDispose {

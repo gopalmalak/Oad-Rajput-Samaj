@@ -91,7 +91,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.example.utils.LiveGpsLocationHelper
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -455,30 +458,21 @@ fun OadRajputSamajAppRoot(
         return
     }
 
+    val startupLocationScope = rememberCoroutineScope()
     var hasRequestedRuntimePermissions by remember { mutableStateOf(false) }
     val startupPermissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         val locationGranted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (locationGranted) {
-            runCatching {
-                val lm = context.getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
-                val providers = listOf(
-                    android.location.LocationManager.GPS_PROVIDER,
-                    android.location.LocationManager.NETWORK_PROVIDER,
-                    android.location.LocationManager.PASSIVE_PROVIDER
-                )
-                for (provider in providers) {
-                    val loc = runCatching { lm?.getLastKnownLocation(provider) }.getOrNull()
-                    if (loc != null) {
-                        samajViewModel.updateLiveUserGpsLocation(
-                            latitude = loc.latitude,
-                            longitude = loc.longitude,
-                            landmarkHindi = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
-                        )
-                        break
-                    }
+        if (locationGranted && LiveGpsLocationHelper.isGpsEnabled(context)) {
+            startupLocationScope.launch {
+                LiveGpsLocationHelper.fetchLiveLocation(context).onSuccess { (lat, lng) ->
+                    samajViewModel.updateLiveUserGpsLocation(
+                        latitude = lat,
+                        longitude = lng,
+                        landmarkHindi = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                    )
                 }
             }
         }
@@ -714,11 +708,6 @@ fun OadRajputSamajAppRoot(
                 isBioDataGateBlocking ||
                 uiState.selectedMemberBioModal != null
         val shouldShowBottomBannerAd = !isImmersiveReelsView && !isDedicatedStoriesView && !isEmergencyOrSensitiveScreen && !isBioDataGateBlocking
-        val activeBottomBannerAdUnitId = when (uiState.currentTab) {
-            MainTab.DIRECTORY,
-            MainTab.PROFILE_BIODATA -> AdMobConfig.resolveSecondaryBannerAdUnitId(context)
-            else -> AdMobConfig.resolveBannerAdUnitId(context)
-        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -741,7 +730,7 @@ fun OadRajputSamajAppRoot(
                     if (shouldShowBottomBannerAd) {
                         SafeBannerAd(
                             modifier = Modifier.fillMaxWidth(),
-                            adUnitId = activeBottomBannerAdUnitId
+                            adUnitId = null
                         )
                     }
                     _RoyalBottomNavigationBar(
@@ -762,6 +751,7 @@ fun OadRajputSamajAppRoot(
                                 }
                             } else {
                                 if (tab != uiState.currentTab) {
+                                    SafeAdManager.recordUserClick()
                                     SamajApplication.releaseMemoryCaches(context, clearAds = false)
                                 }
                                 if (tab == MainTab.HOME_HISTORY && uiState.activeServiceModule != null) {
@@ -868,7 +858,7 @@ fun OadRajputSamajAppRoot(
                                         samajViewModel.openServiceModule(module)
                                     } else {
                                         val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
-                                        AdMobInterstitialManager.showIfReady(hostActivity) {
+                                        SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "service_module_open") {
                                             samajViewModel.openServiceModule(module)
                                         }
                                     }

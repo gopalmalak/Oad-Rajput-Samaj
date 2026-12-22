@@ -13,11 +13,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import com.example.model.AdType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,17 +54,33 @@ fun SafeBannerAd(
     }
 
     val context = LocalContext.current
-    val remoteAdConfig by SafeAdManager.remoteConfigFlow.collectAsState()
-    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
-    val isAllowed = remember(remoteAdConfig, circuitStatuses, context) {
-        SafeAdManager.isAdTypeAllowed(context, AdType.BANNER)
+    val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
+    val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
+    val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+
+    LaunchedEffect(context) {
+        AdConfig.ensureResourcesLoaded(context)
+        if (!isSdkReady) {
+            SafeAdManager.initializeSdk(context)
+        }
     }
-    if (!isAllowed) {
+
+    val isAllowed = AdConfig.ADS_ENABLED &&
+        !isBioDataGateBlocked &&
+        remoteAdConfig.isTypeEnabled(AdType.BANNER)
+    if (!isAllowed || !isSdkReady) {
         return
     }
 
-    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.bannerAdUnitId) {
-        SafeAdManager.resolveBannerAdUnitId(adUnitId)
+    val resolvedAdUnitId = remember(adUnitId, remoteAdConfig.bannerAdUnitId, context) {
+        AdConfig.ensureResourcesLoaded(context)
+        val remote = remoteAdConfig.bannerAdUnitId.trim()
+        val explicit = adUnitId?.trim().orEmpty()
+        when {
+            AdConfig.isValidAdUnitId(remote) -> remote
+            AdConfig.isValidAdUnitId(explicit) -> explicit
+            else -> AdConfig.getBannerAdUnitId()
+        }
     }
 
     if (!AdConfig.isValidAdUnitId(resolvedAdUnitId)) {
@@ -68,166 +88,184 @@ fun SafeBannerAd(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
-    var isAdLoaded by remember(resolvedAdUnitId) { mutableStateOf(false) }
-    var adViewRef by remember(resolvedAdUnitId) { mutableStateOf<AdView?>(null) }
 
-    DisposableEffect(lifecycleOwner, resolvedAdUnitId) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> runCatching { adViewRef?.resume() }
-                Lifecycle.Event.ON_PAUSE -> runCatching { adViewRef?.pause() }
-                Lifecycle.Event.ON_DESTROY -> {
-                    runCatching {
-                        adViewRef?.let { view ->
-                            view.adListener = object : AdListener() {}
-                            view.pause()
-                            view.removeAllViews()
-                            view.destroy()
-                        }
+    key(resolvedAdUnitId) {
+        var hasFailedToLoad by remember { mutableStateOf(false) }
+        var isAdLoaded by remember { mutableStateOf(false) }
+        var retryTick by remember { mutableIntStateOf(0) }
+        var adViewRef by remember { mutableStateOf<AdView?>(null) }
+        var isLifecycleResumed by remember { mutableStateOf(true) }
+
+        DisposableEffect(lifecycleOwner, resolvedAdUnitId) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        isLifecycleResumed = true
+                        runCatching { adViewRef?.resume() }
                     }
-                    adViewRef = null
+                    Lifecycle.Event.ON_PAUSE -> {
+                        isLifecycleResumed = false
+                        runCatching { adViewRef?.pause() }
+                    }
+                    Lifecycle.Event.ON_DESTROY -> {
+                        isLifecycleResumed = false
+                        runCatching {
+                            adViewRef?.let { view ->
+                                view.adListener = object : AdListener() {}
+                                view.pause()
+                                view.removeAllViews()
+                                view.destroy()
+                            }
+                        }
+                        adViewRef = null
+                    }
+                    else -> Unit
                 }
-                else -> Unit
+            }
+            runCatching { lifecycleOwner.lifecycle.addObserver(observer) }
+            onDispose {
+                runCatching { lifecycleOwner.lifecycle.removeObserver(observer) }
+                runCatching {
+                    adViewRef?.let { view ->
+                        view.adListener = object : AdListener() {}
+                        view.pause()
+                        view.removeAllViews()
+                        view.destroy()
+                    }
+                }
+                adViewRef = null
             }
         }
-        runCatching { lifecycleOwner.lifecycle.addObserver(observer) }
-        onDispose {
-            runCatching { lifecycleOwner.lifecycle.removeObserver(observer) }
-            runCatching {
-                adViewRef?.let { view ->
-                    view.adListener = object : AdListener() {}
-                    view.pause()
-                    view.removeAllViews()
-                    view.destroy()
+
+        // Clean 30s retry whenever a load fails (never permanently disables the slot)
+        LaunchedEffect(hasFailedToLoad, isAllowed, isLifecycleResumed) {
+            if (hasFailedToLoad && isAllowed && isLifecycleResumed) {
+                delay(30_000L)
+                if (isAllowed && isLifecycleResumed) {
+                    hasFailedToLoad = false
+                    retryTick++
                 }
             }
-            adViewRef = null
         }
-    }
 
-    val containerModifier = if (hasFailedToLoad) {
-        modifier.height(0.dp)
-    } else {
-        modifier.fillMaxWidth().wrapContentHeight()
-    }
+        val refreshIntervalSeconds = remoteAdConfig.safeBannerRefreshSeconds()
+        LaunchedEffect(resolvedAdUnitId, refreshIntervalSeconds, isAllowed, isLifecycleResumed, retryTick) {
+            if (!isAllowed || !isLifecycleResumed) return@LaunchedEffect
+            val intervalMs = refreshIntervalSeconds * 1000L
+            while (true) {
+                delay(intervalMs)
+                val currentView = adViewRef ?: continue
+                if (isLifecycleResumed && AdConfigManager.getCurrentConfig().isTypeEnabled(AdType.BANNER)) {
+                    runCatching {
+                        hasFailedToLoad = false
+                        currentView.loadAd(AdRequest.Builder().build())
+                    }.onFailure { t ->
+                        Log.w("SafeBannerAd", "Banner refresh warning: ${t.message}")
+                    }
+                }
+            }
+        }
 
-    if (!hasFailedToLoad) {
-        Column(
-            modifier = containerModifier
-                .background(CardPureWhite)
-                .testTag("safe_banner_ad_container")
-        ) {
-            if (isAdLoaded) {
-                HorizontalDivider(thickness = 0.8.dp, color = HeritageGold.copy(alpha = 0.4f))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 1.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Ad • विज्ञापन",
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextMutedBrown.copy(alpha = 0.7f)
+        val containerModifier = if (hasFailedToLoad) {
+            modifier.height(0.dp)
+        } else {
+            modifier.fillMaxWidth().wrapContentHeight()
+        }
+
+        if (!hasFailedToLoad) {
+            Column(
+                modifier = containerModifier
+                    .background(CardPureWhite)
+                    .testTag("safe_banner_ad_container")
+            ) {
+                if (isAdLoaded) {
+                    HorizontalDivider(thickness = 0.8.dp, color = HeritageGold.copy(alpha = 0.4f))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp, bottom = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Ad • विज्ञापन",
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextMutedBrown.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+
+                key(retryTick) {
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .testTag("safe_banner_ad_view"),
+                        factory = { ctx ->
+                            try {
+                                AdMobConfig.prepareWebViewCacheDirectories(ctx)
+                                AdView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.WRAP_CONTENT
+                                    )
+                                    setAdSize(AdSize.BANNER)
+                                    this.adUnitId = resolvedAdUnitId
+                                    this.adListener = object : AdListener() {
+                                        override fun onAdLoaded() {
+                                            super.onAdLoaded()
+                                            isAdLoaded = true
+                                            hasFailedToLoad = false
+                                            SafeAdManager.recordAdSuccess(ctx, AdType.BANNER)
+                                        }
+
+                                        override fun onAdImpression() {
+                                            super.onAdImpression()
+                                            com.example.utils.AppAnalyticsTracker.trackAdImpression(ctx, AdType.BANNER)
+                                        }
+
+                                        override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                                            super.onAdFailedToLoad(loadAdError)
+                                            isAdLoaded = false
+                                            hasFailedToLoad = true
+                                            Log.w("SafeBannerAd", "Banner failed to load (${loadAdError.code}): ${loadAdError.message}")
+                                        }
+                                    }
+                                    try {
+                                        loadAd(AdRequest.Builder().build())
+                                    } catch (t: Throwable) {
+                                        hasFailedToLoad = true
+                                        Log.w("SafeBannerAd", "Banner loadAd exception: ${t.message}")
+                                    }
+                                    adViewRef = this
+                                }
+                            } catch (t: Throwable) {
+                                hasFailedToLoad = true
+                                Log.w("SafeBannerAd", "AdView creation exception: ${t.message}")
+                                android.view.View(ctx)
+                            }
+                        },
+                        update = { view ->
+                            if (view is AdView && adViewRef !== view) {
+                                adViewRef = view
+                            }
+                        },
+                        onRelease = { view ->
+                            if (view is AdView) {
+                                runCatching {
+                                    view.adListener = object : AdListener() {}
+                                    view.pause()
+                                    view.removeAllViews()
+                                    view.destroy()
+                                }
+                                if (adViewRef === view) {
+                                    adViewRef = null
+                                }
+                            }
+                        }
                     )
                 }
             }
-
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight()
-                    .testTag("safe_banner_ad_view"),
-                factory = { ctx ->
-                    try {
-                        AdMobConfig.prepareWebViewCacheDirectories(ctx)
-                        AdView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT
-                            )
-                            setAdSize(AdSize.BANNER)
-                            this.adUnitId = resolvedAdUnitId
-                            this.adListener = object : AdListener() {
-                                override fun onAdLoaded() {
-                                    super.onAdLoaded()
-                                    isAdLoaded = true
-                                    hasFailedToLoad = false
-                                    SafeAdManager.recordAdSuccess(ctx, AdType.BANNER)
-                                }
-
-                                override fun onAdImpression() {
-                                    super.onAdImpression()
-                                    com.example.utils.AppAnalyticsTracker.trackAdImpression(ctx, AdType.BANNER)
-                                }
-
-                                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
-                                    super.onAdFailedToLoad(loadAdError)
-                                    isAdLoaded = false
-                                    hasFailedToLoad = true
-                                    Log.w("SafeBannerAd", "Banner failed to load (${loadAdError.code}): ${loadAdError.message}")
-                                    if (loadAdError.code == 0 || loadAdError.code == 1) {
-                                        SafeAdManager.recordAdFailureOrCrash(
-                                            context = ctx,
-                                            adType = AdType.BANNER,
-                                            source = "SafeBannerAd",
-                                            message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}",
-                                            isCrashOrException = false
-                                        )
-                                    }
-                                }
-                            }
-                            try {
-                                loadAd(AdRequest.Builder().build())
-                            } catch (t: Throwable) {
-                                hasFailedToLoad = true
-                                Log.w("SafeBannerAd", "Banner loadAd exception: ${t.message}")
-                                SafeAdManager.recordAdFailureOrCrash(
-                                    context = ctx,
-                                    adType = AdType.BANNER,
-                                    source = "SafeBannerAd.loadAd",
-                                    message = "loadAd exception: ${t.message}",
-                                    throwable = t,
-                                    isCrashOrException = true
-                                )
-                            }
-                            adViewRef = this
-                        }
-                    } catch (t: Throwable) {
-                        hasFailedToLoad = true
-                        Log.w("SafeBannerAd", "AdView creation exception: ${t.message}")
-                        SafeAdManager.recordAdFailureOrCrash(
-                            context = ctx,
-                            adType = AdType.BANNER,
-                            source = "SafeBannerAd.factory",
-                            message = "AdView creation exception: ${t.message}",
-                            throwable = t,
-                            isCrashOrException = true
-                        )
-                        android.view.View(ctx)
-                    }
-                },
-                update = { view ->
-                    if (view is AdView && adViewRef !== view) {
-                        adViewRef = view
-                    }
-                },
-                onRelease = { view ->
-                    if (view is AdView) {
-                        runCatching {
-                            view.adListener = object : AdListener() {}
-                            view.pause()
-                            view.removeAllViews()
-                            view.destroy()
-                        }
-                        if (adViewRef === view) {
-                            adViewRef = null
-                        }
-                    }
-                }
-            )
         }
     }
 }

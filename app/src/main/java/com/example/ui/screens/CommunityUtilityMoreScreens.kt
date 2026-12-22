@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,13 +39,18 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Emergency
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -55,10 +63,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.example.utils.LiveGpsLocationHelper
+import kotlinx.coroutines.launch
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,10 +135,124 @@ fun EmergencyBloodDonorSosSection(
     onStartSecretChat: () -> Unit = {},
     onStartSecretChatWithDonor: (BloodDonorRecord) -> Unit = {},
     onDispatchLiveEmergencyToDonor: (BloodDonorRecord) -> Unit = {},
-    onOpenEmergencyRadar: () -> Unit = {}
+    onOpenEmergencyRadar: () -> Unit = {},
+    onLiveLocationUpdated: (Double, Double, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var showPostSosModal by remember { mutableStateOf(false) }
+
+    var hasLocationPermission by remember {
+        mutableStateOf(LiveGpsLocationHelper.hasLocationPermission(context))
+    }
+    var isGpsEnabled by remember {
+        mutableStateOf(LiveGpsLocationHelper.isGpsEnabled(context))
+    }
+    var isFetchingGps by remember { mutableStateOf(false) }
+    var gpsStatusMessage by remember { mutableStateOf("") }
+    var selectedRadiusKm by remember { mutableStateOf<Int?>(null) }
+
+    fun fetchAndSyncLiveGps() {
+        val permOk = LiveGpsLocationHelper.hasLocationPermission(context)
+        hasLocationPermission = permOk
+        val gpsOn = LiveGpsLocationHelper.isGpsEnabled(context)
+        isGpsEnabled = gpsOn
+        if (!permOk) {
+            gpsStatusMessage = "नज़दीकी रक्तदाताओं की सटीक दूरी देखने के लिए लोकेशन अनुमति दें।"
+            return
+        }
+        if (!gpsOn) {
+            gpsStatusMessage = "मोबाइल का GPS बंद है। कृपया GPS चालू करें।"
+            return
+        }
+        if (isFetchingGps) return
+        isFetchingGps = true
+        gpsStatusMessage = "लाइव GPS लोकेशन प्राप्त हो रही है..."
+        coroutineScope.launch {
+            val result = LiveGpsLocationHelper.fetchLiveLocation(context)
+            isFetchingGps = false
+            isGpsEnabled = LiveGpsLocationHelper.isGpsEnabled(context)
+            result.onSuccess { (lat, lng) ->
+                val label = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                gpsStatusMessage = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", lat, lng)
+                onLiveLocationUpdated(lat, lng, label)
+            }.onFailure { err ->
+                gpsStatusMessage = err.message ?: "लाइव GPS प्राप्त नहीं हो सकी। पुनः प्रयास करें।"
+            }
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        hasLocationPermission = granted
+        isGpsEnabled = LiveGpsLocationHelper.isGpsEnabled(context)
+        if (granted) {
+            fetchAndSyncLiveGps()
+        } else {
+            gpsStatusMessage = "लोकेशन अनुमति अस्वीकृत है। आप राज्य/जिला फ़िल्टर से खोज सकते हैं।"
+        }
+    }
+
+    LaunchedEffect(hasLocationPermission) {
+        isGpsEnabled = LiveGpsLocationHelper.isGpsEnabled(context)
+        if (hasLocationPermission && isGpsEnabled) {
+            fetchAndSyncLiveGps()
+        }
+    }
+
+    val userLat = uiState.liveUserLocationLatLng?.latitude ?: uiState.currentUser.latitude
+    val userLng = uiState.liveUserLocationLatLng?.longitude ?: uiState.currentUser.longitude
+    val hasValidUserCoords = LiveGpsLocationHelper.isValidNonZeroCoord(userLat, userLng)
+
+    val membersByUid = remember(uiState.allMembers) {
+        uiState.allMembers.associateBy { it.uid }
+    }
+
+    val rankedFilteredDonors = remember(
+        uiState.filteredBloodDonors,
+        membersByUid,
+        userLat,
+        userLng,
+        hasValidUserCoords,
+        selectedRadiusKm
+    ) {
+        val withDistance = uiState.filteredBloodDonors.map { donor ->
+            val donorMember = membersByUid[donor.memberId]
+            val dLat = if (LiveGpsLocationHelper.isValidNonZeroCoord(donor.latitude, donor.longitude)) {
+                donor.latitude
+            } else {
+                donorMember?.latitude
+            }
+            val dLng = if (LiveGpsLocationHelper.isValidNonZeroCoord(donor.latitude, donor.longitude)) {
+                donor.longitude
+            } else {
+                donorMember?.longitude
+            }
+            val distKm = if (hasValidUserCoords) {
+                LiveGpsLocationHelper.distanceKmBetween(userLat, userLng, dLat, dLng)
+            } else {
+                null
+            }
+            donor to distKm
+        }
+
+        val radiusFiltered = if (selectedRadiusKm != null && hasValidUserCoords) {
+            withDistance.filter { (_, distKm) ->
+                distKm != null && distKm <= selectedRadiusKm!!.toDouble()
+            }
+        } else {
+            withDistance
+        }
+
+        radiusFiltered.sortedWith(
+            compareBy<Pair<BloodDonorRecord, Double?>> { it.second ?: Double.MAX_VALUE }
+                .thenBy { !it.first.isAvailableNow }
+                .thenBy { it.first.donorName.lowercase() }
+        )
+    }
 
     val availableStates: List<String> = remember(uiState.bloodDonors) {
         (LgdLocationRegistry.getStates() + uiState.bloodDonors.map { it.state }).distinct()
@@ -188,6 +315,197 @@ fun EmergencyBloodDonorSosSection(
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        // 0B. LIVE GPS & ACCURATE DISTANCE CONTROL CARD
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                border = BorderStroke(1.2.dp, if (hasValidUserCoords && isGpsEnabled) PrivacyGreen else HeritageGold),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (!isGpsEnabled) Icons.Default.Warning else Icons.Default.MyLocation,
+                                contentDescription = "GPS स्थिति",
+                                tint = if (hasValidUserCoords && isGpsEnabled) PrivacyGreen else SosCrimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    isFetchingGps -> "लाइव GPS लोकेशन खोज रहे हैं..."
+                                    gpsStatusMessage.isNotBlank() -> gpsStatusMessage
+                                    hasValidUserCoords -> String.format(
+                                        Locale.US,
+                                        "लाइव GPS सक्रिय (%.4f, %.4f)",
+                                        userLat!!,
+                                        userLng!!
+                                    )
+                                    !hasLocationPermission -> "सटीक दूरी के लिए लोकेशन अनुमति दें"
+                                    !isGpsEnabled -> "मोबाइल का GPS बंद है"
+                                    else -> "लाइव GPS अपडेट करने के लिए बटन दबाएं"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (hasValidUserCoords && isGpsEnabled) PrivacyGreen else TextDarkBrown
+                            )
+                        }
+                        if (isFetchingGps) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.2.dp,
+                                color = SosCrimson
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!hasLocationPermission) {
+                            Button(
+                                onClick = {
+                                    locationPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("blood_radar_request_location_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon)
+                            ) {
+                                Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("लोकेशन अनुमति दें", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else if (!isGpsEnabled) {
+                            Button(
+                                onClick = {
+                                    LiveGpsLocationHelper.openLocationSettings(context)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("blood_radar_enable_gps_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SosCrimson)
+                            ) {
+                                Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("GPS चालू करें", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { fetchAndSyncLiveGps() },
+                                enabled = !isFetchingGps,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("blood_radar_refresh_gps_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.2.dp, PrivacyGreen)
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "GPS रिफ्रेश करें",
+                                    tint = PrivacyGreen,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isFetchingGps) "अपडेट हो रहा..." else "लाइव GPS अपडेट करें",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrivacyGreen
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "दूरी फ़िल्टर (Radius — नज़दीकी पहले):",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMutedBrown
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val radiusOptions: List<Pair<Int?, String>> = listOf(
+                            null to "सभी",
+                            5 to "5 किमी",
+                            10 to "10 किमी",
+                            25 to "25 किमी",
+                            50 to "50 किमी",
+                            100 to "100 किमी"
+                        )
+                        radiusOptions.forEach { (km, label) ->
+                            val selected = selectedRadiusKm == km
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedRadiusKm = km
+                                    if (km != null && (!hasValidUserCoords || !isGpsEnabled)) {
+                                        if (!hasLocationPermission) {
+                                            locationPermissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        } else {
+                                            fetchAndSyncLiveGps()
+                                        }
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SosCrimson,
+                                    selectedLabelColor = Color.White
+                                ),
+                                modifier = Modifier.testTag("blood_radar_radius_${km ?: "all"}")
+                            )
+                        }
+                    }
+                    if (selectedRadiusKm != null && !hasValidUserCoords) {
+                        Text(
+                            text = "नोट: सटीक ${selectedRadiusKm} किमी फ़िल्टर के लिए लाइव GPS लोकेशन आवश्यक है।",
+                            fontSize = 10.5.sp,
+                            color = SosCrimson,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -570,13 +888,13 @@ fun EmergencyBloodDonorSosSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "उपलब्ध रक्तदाता सूची (${uiState.filteredBloodDonors.size} Active Donors)",
+                    text = "उपलब्ध रक्तदाता सूची (${rankedFilteredDonors.size} Active Donors)",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = RoyalMaroon
                 )
                 Text(
-                    text = "तत्काल कॉल / लाइव लोकेशन",
+                    text = if (hasValidUserCoords) "नज़दीकी पहले ✓" else "तत्काल कॉल / लोकेशन",
                     fontSize = 11.5.sp,
                     color = PrivacyGreen,
                     fontWeight = FontWeight.Bold
@@ -585,17 +903,26 @@ fun EmergencyBloodDonorSosSection(
         }
 
         // 5. DONOR CARDS
-        if (uiState.filteredBloodDonors.isEmpty()) {
+        if (rankedFilteredDonors.isEmpty()) {
             item {
                 com.example.ui.components.SamajEmptyStateCard(
-                    titleHindi = "अभी कोई जानकारी उपलब्ध नहीं है",
-                    subtitleHindi = "स्वयं को सक्रिय रक्तदाता के रूप में पंजीकृत करें या आपातकालीन SOS अनुरोध पोस्ट करें।"
+                    titleHindi = if (selectedRadiusKm != null && hasValidUserCoords) {
+                        "${selectedRadiusKm} किमी के दायरे में कोई GPS रक्तदाता नहीं मिला"
+                    } else {
+                        "अभी कोई जानकारी उपलब्ध नहीं है"
+                    },
+                    subtitleHindi = if (selectedRadiusKm != null && hasValidUserCoords) {
+                        "कृपया बड़ा दायरा (जैसे 50 किमी या 'सभी') चुनें या आपातकालीन SOS अनुरोध पोस्ट करें।"
+                    } else {
+                        "स्वयं को सक्रिय रक्तदाता के रूप में पंजीकृत करें या आपातकालीन SOS अनुरोध पोस्ट करें।"
+                    }
                 )
             }
         } else {
-            items(uiState.filteredBloodDonors, key = { it.id }) { donor ->
+            items(rankedFilteredDonors, key = { it.first.id }) { (donor, distanceKm) ->
                 _BloodDonorCard(
                     donor = donor,
+                    distanceKm = distanceKm,
                     onCallDonor = {
                         val cleanPhone = donor.contactPhone.filter { ch -> ch.isDigit() || ch == '+' }
                         val dialIntent = Intent(
@@ -741,6 +1068,7 @@ private fun _BloodSosAlertItem(
 @Composable
 private fun _BloodDonorCard(
     donor: BloodDonorRecord,
+    distanceKm: Double? = null,
     onCallDonor: () -> Unit,
     onChatDonor: () -> Unit,
     onDispatchLiveLocation: () -> Unit = {}
@@ -849,6 +1177,21 @@ private fun _BloodDonorCard(
                         color = PrivacyGreen,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
+                }
+                if (distanceKm != null) {
+                    Surface(
+                        color = SoftGoldCream,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, HeritageGold)
+                    ) {
+                        Text(
+                            text = "📏 ${LiveGpsLocationHelper.formatDistanceKmHindi(distanceKm)}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RoyalMaroon,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 

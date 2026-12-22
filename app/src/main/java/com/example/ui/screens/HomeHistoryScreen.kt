@@ -324,13 +324,14 @@ fun HomeHistoryScreen(
                     }
                 }
             }
-            val feedItems = remember(visiblePosts) {
+            val nativeAdGap = uiState.adControlConfig.safeNativeAdEveryNPosts()
+            val feedItems = remember(visiblePosts, nativeAdGap) {
                 val list = mutableListOf<Any>()
                 var count = 0
                 for (post in visiblePosts) {
                     list.add(post)
                     count++
-                    if (count % 4 == 0) {
+                    if (count % nativeAdGap == 0) {
                         list.add("POST_AD_SLOT_${post.id}")
                     }
                 }

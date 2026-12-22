@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,12 +43,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +104,24 @@ fun AdminAppHealthRevenueCard(
     LaunchedEffect(Unit) {
         SafeAdManager.refreshCircuitStatuses(context)
         samajViewModel.refreshAppHealthRevenueAnalytics()
+    }
+
+    DisposableEffect(Unit) {
+        samajViewModel.startLiveTodayAnalyticsObserver()
+        onDispose {
+            samajViewModel.stopLiveTodayAnalyticsObserver()
+        }
+    }
+
+    var isSavingManual by remember { mutableStateOf(false) }
+    var manualSaveSuccessBanner by remember { mutableStateOf<String?>(null) }
+    var manualSaveErrorBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(manualSaveSuccessBanner) {
+        if (manualSaveSuccessBanner != null) {
+            delay(4000)
+            manualSaveSuccessBanner = null
+        }
     }
 
     val manual = snap.manualRecord
@@ -770,8 +791,61 @@ fun AdminAppHealthRevenueCard(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                if (!manualSaveErrorBanner.isNullOrBlank()) {
+                    Surface(
+                        color = CriticalBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("analytics_save_error_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = manualSaveErrorBanner.orEmpty(),
+                                color = AlertCrimson,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                if (!manualSaveSuccessBanner.isNullOrBlank()) {
+                    Surface(
+                        color = HealthyBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.2.dp, EmeraldVerified),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("analytics_save_success_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = manualSaveSuccessBanner.orEmpty(),
+                                color = Color(0xFF1B5E20),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 Button(
                     onClick = {
+                        manualSaveSuccessBanner = null
+                        manualSaveErrorBanner = null
+                        isSavingManual = true
                         samajViewModel.saveAnalyticsManualRecord(
                             AnalyticsManualRecord(
                                 playStoreTotalInstalls = playStoreInstallsInput.trim().toLongOrNull() ?: 0L,
@@ -781,18 +855,45 @@ fun AdminAppHealthRevenueCard(
                                 nativeEcpmInr = liveNativeEcpm,
                                 notesHindi = notesInput.trim()
                             )
-                        )
+                        ) { result ->
+                            isSavingManual = false
+                            result.onSuccess {
+                                val msg = "सेटिंग्स सफलतापूर्वक सेव हो गईं ✅"
+                                manualSaveSuccessBanner = msg
+                                manualSaveErrorBanner = null
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                val msg = "सेव नहीं हो सका: ${err.message ?: "कृपया फिर प्रयास करें"}"
+                                manualSaveErrorBanner = msg
+                                manualSaveSuccessBanner = null
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                    enabled = !isSavingManual,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SaffronPrimary,
+                        disabledContainerColor = SaffronPrimary.copy(alpha = 0.6f)
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("analytics_save_manual_btn")
                 ) {
-                    Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("eCPM व वास्तविक आँकड़े सहेजें", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                    if (isSavingManual) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("सेव हो रहा है...", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                    } else {
+                        Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("eCPM व वास्तविक आँकड़े सहेजें", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                    }
                 }
             }
         }

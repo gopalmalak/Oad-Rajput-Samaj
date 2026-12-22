@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.*
+
+
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -80,6 +83,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -98,12 +102,15 @@ import com.example.model.SamajMember
 import com.example.model.WorkType
 import com.example.ui.components.AccountDeletionAndPrivacyComplianceCard
 import com.example.ui.components.BlueTickVerifiedBadge
+import com.example.ui.components.FullScreenProfileImageDialog
 import com.example.ui.components.KeystoreFingerprintDialog
 import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.PrivacyPolicyAndTermsDialog
+import com.example.ui.components.ProfileImageViewerPayload
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.RoyalSectionCard
 import com.example.ui.components.SuperAdminVerifiedBadge
+import com.example.ui.components.openProfileImageViewer
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -171,6 +178,16 @@ fun ProfileBioDataScreen(
     val activeProfileTab = if (uiState.isEditingProfile) 2 else uiState.selectedProfileTab
     var showDigitalIdCardModal by remember { mutableStateOf(false) }
     var showPrivacyPolicyModal by remember { mutableStateOf(false) }
+    var fullScreenProfileImage by remember { mutableStateOf<ProfileImageViewerPayload?>(null) }
+    val profileContext = LocalContext.current
+
+    fullScreenProfileImage?.let { viewer ->
+        FullScreenProfileImageDialog(
+            imageUrl = viewer.imageUrl,
+            userName = viewer.userName,
+            onDismiss = { fullScreenProfileImage = null }
+        )
+    }
 
     if (showPrivacyPolicyModal) {
         PrivacyPolicyAndTermsDialog(
@@ -218,13 +235,26 @@ fun ProfileBioDataScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
-                        RoyalMemberAvatar(
-                            initials = uiState.currentUser.avatarInitials,
-                            size = 54.dp,
-                            isVerified = uiState.currentUser.isVerifiedMember,
-                            avatarStyleId = uiState.currentUser.avatarStyleId,
-                            photoUrl = uiState.currentUser.photoStatusLabel
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    openProfileImageViewer(
+                                        context = profileContext,
+                                        imageUrl = uiState.currentUser.photoStatusLabel,
+                                        userName = uiState.currentUser.fullName
+                                    ) { fullScreenProfileImage = it }
+                                }
+                                .testTag("profile_header_avatar_button")
+                        ) {
+                            RoyalMemberAvatar(
+                                initials = uiState.currentUser.avatarInitials,
+                                size = 54.dp,
+                                isVerified = uiState.currentUser.isVerifiedMember,
+                                avatarStyleId = uiState.currentUser.avatarStyleId,
+                                photoUrl = uiState.currentUser.photoStatusLabel
+                            )
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -382,7 +412,14 @@ fun ProfileBioDataScreen(
                     onOpenReferralSheet = onOpenReferralSheet,
                     onPreviewOtpLoginScreen = onPreviewOtpLoginScreen,
                     onOpenPrivacyPolicy = { showPrivacyPolicyModal = true },
-                    onDeleteAccountAndData = onDeleteAccountAndData
+                    onDeleteAccountAndData = onDeleteAccountAndData,
+                    onViewProfileImage = {
+                        openProfileImageViewer(
+                            context = profileContext,
+                            imageUrl = uiState.currentUser.photoStatusLabel,
+                            userName = uiState.currentUser.fullName
+                        ) { fullScreenProfileImage = it }
+                    }
                 )
             }
             else -> {
@@ -673,6 +710,11 @@ private fun _ProfileSetupEditorForm(
     onOpenPrivacyPolicy: () -> Unit = {},
     onDeleteAccountAndData: () -> Unit = {}
 ) {
+    val feedbackState = rememberActionFeedbackState()
+    ActionFeedbackHandler(
+        successMessage = feedbackState.successMessage,
+        errorMessage = feedbackState.errorMessage
+    )
     BackHandler { onCancel() }
 
     var avatarStyleId by remember(currentUser.avatarStyleId) {
@@ -1943,12 +1985,12 @@ private fun _ProfileSetupEditorForm(
                     }
                 }
 
-                Button(
+                ActionLoadingButton(
                     onClick = {
                         val mobileErr = com.example.ui.components.MobileNumberValidator.validateErrorMessage(phoneInput)
                         if (mobileErr != null) {
                             phoneError = mobileErr
-                            return@Button
+                            return@ActionLoadingButton
                         }
                         val trimmedAge = ageText.trim()
                         val resolvedAge = if (trimmedAge.isBlank()) {
@@ -1957,18 +1999,19 @@ private fun _ProfileSetupEditorForm(
                             val parsed = trimmedAge.toIntOrNull()
                             if (parsed == null || parsed !in 1..120) {
                                 ageError = "कृपया मान्य आयु (1 से 120 वर्ष) दर्ज करें"
-                                return@Button
+                                return@ActionLoadingButton
                             }
                             parsed
                         }
                         val finalGenderToSave = if (isGenderLocked) currentUser.gender else selectedGender
                         if (finalGenderToSave == MemberGender.UNSPECIFIED) {
                             genderError = "कृपया बायो-डेटा प्राइवेसी के लिए पुरुष (Male) या महिला (Female) चुनें"
-                            return@Button
+                            return@ActionLoadingButton
                         }
                         phoneError = null
                         ageError = null
                         genderError = null
+                        feedbackState.startLoading("प्रोफाइल और बायो-डेटा सेव हो रहा है...")
                         onSaveProfile(
                             fullName,
                             gotra,
@@ -1989,24 +2032,24 @@ private fun _ProfileSetupEditorForm(
                             phoneInput.trim(),
                             finalGenderToSave
                         )
+                        feedbackState.onSuccess("सफलतापूर्वक प्रोफाइल सेव हो गया ✅")
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp)
                         .testTag("save_profile_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
-                    border = BorderStroke(1.5.dp, HeritageGold)
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "प्रोफाइल सहेजें और बायो-डाटा कार्ड देखें (Save)",
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
+                    isSaving = feedbackState.isSaving,
+                    loadingText = feedbackState.loadingText,
+                    buttonText = "प्रोफाइल सहेजें और बायो-डाटा कार्ड देखें (Save)",
+                    containerColor = SaffronPrimary
+                )
             }
+        }
+        item {
+            ActionLoadingOverlay(
+                isSaving = feedbackState.isSaving,
+                loadingText = feedbackState.loadingText
+            )
         }
 
         // =====================================================================
@@ -2542,7 +2585,8 @@ private fun _DigitalBioDataView(
     onOpenReferralSheet: () -> Unit,
     onPreviewOtpLoginScreen: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit = {},
-    onDeleteAccountAndData: () -> Unit = {}
+    onDeleteAccountAndData: () -> Unit = {},
+    onViewProfileImage: () -> Unit = {}
 ) {
     var showBioGenderChangeDialog by remember { mutableStateOf(false) }
     val hasPendingGenderReq = myGenderChangeRequests.any { it.status == GenderChangeRequestStatus.PENDING }
@@ -2638,13 +2682,20 @@ private fun _DigitalBioDataView(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            RoyalMemberAvatar(
-                                initials = user.avatarInitials,
-                                size = 80.dp,
-                                isVerified = user.isVerifiedMember,
-                                avatarStyleId = user.avatarStyleId,
-                                photoUrl = user.photoStatusLabel
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onViewProfileImage() }
+                                    .testTag("biodata_card_avatar_button")
+                            ) {
+                                RoyalMemberAvatar(
+                                    initials = user.avatarInitials,
+                                    size = 80.dp,
+                                    isVerified = user.isVerifiedMember,
+                                    avatarStyleId = user.avatarStyleId,
+                                    photoUrl = user.photoStatusLabel
+                                )
+                            }
 
                             val hasRealPhoto = com.example.ui.components.isRenderableMediaUrl(user.photoStatusLabel)
                             if (hasRealPhoto) {

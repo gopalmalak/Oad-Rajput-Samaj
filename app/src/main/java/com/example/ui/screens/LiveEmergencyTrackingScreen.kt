@@ -1,12 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
-import android.location.LocationManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,6 +80,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -140,9 +139,7 @@ import com.example.model.SamajMember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.atan2
-import kotlin.math.pow
-import kotlin.math.sqrt
+import com.example.utils.LiveGpsLocationHelper
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -160,12 +157,10 @@ import com.example.ui.theme.TextMutedBrown
 import com.example.viewmodel.SamajUiState
 import kotlinx.coroutines.delay
 import java.util.Locale
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 private val EmergencyRed = Color(0xFFC62828)
 private val EmergencyDarkRed = Color(0xFF8E0000)
@@ -619,32 +614,33 @@ fun LiveEmergencyTrackingScreen(
         onMinimizeToRadar()
     }
 
+    val trackingGpsScope = rememberCoroutineScope()
+
     // Check & request runtime location permissions (ACCESS_FINE_LOCATION + ACCESS_COARSE_LOCATION)
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        runCatching {
-            val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-                result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-            val gpsCoords = if (granted) readLastKnownDeviceLocation(context) else null
-            onUpdateGpsPermission(granted, gpsCoords?.first, gpsCoords?.second)
+        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted && LiveGpsLocationHelper.isGpsEnabled(context)) {
+            trackingGpsScope.launch {
+                val loc = LiveGpsLocationHelper.fetchLiveLocation(context).getOrNull()
+                onUpdateGpsPermission(true, loc?.first, loc?.second)
+            }
+        } else {
+            onUpdateGpsPermission(granted, null, null)
         }
     }
 
     LaunchedEffect(Unit) {
         try {
-            val hasFine = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-            val hasCoarse = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-
-            if (hasFine || hasCoarse) {
-                val gpsCoords = readLastKnownDeviceLocation(context)
-                onUpdateGpsPermission(true, gpsCoords?.first, gpsCoords?.second)
+            if (LiveGpsLocationHelper.hasLocationPermission(context)) {
+                if (LiveGpsLocationHelper.isGpsEnabled(context)) {
+                    val loc = LiveGpsLocationHelper.fetchLiveLocation(context).getOrNull()
+                    onUpdateGpsPermission(true, loc?.first, loc?.second)
+                } else {
+                    onUpdateGpsPermission(true, null, null)
+                }
             }
         } catch (t: Throwable) {
             android.util.Log.w("LiveEmergencyTracking", "Location init check warning: ${t.message}")
@@ -1986,25 +1982,8 @@ private data class RankedRadarMember(
     val badgeLabel: String
 )
 
-private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-    val earthRadiusKm = 6371.0
-    val dLat = Math.toRadians(lat2 - lat1)
-    val dLon = Math.toRadians(lon2 - lon1)
-    val a = sin(dLat / 2).pow(2.0) +
-        cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2.0)
-    val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-    return earthRadiusKm * c
-}
-
 private fun formatDistanceBadge(distanceKm: Double): String {
-    return if (distanceKm < 1.0) {
-        val meters = (distanceKm * 1000.0).toInt().coerceAtLeast(10)
-        "📏 ${meters} मी दूर"
-    } else if (distanceKm < 10.0) {
-        String.format(Locale.US, "📏 %.1f किमी दूर", distanceKm)
-    } else {
-        "📏 ${distanceKm.toInt()} किमी दूर"
-    }
+    return "📏 ${LiveGpsLocationHelper.formatDistanceKmHindi(distanceKm)}"
 }
 
 private fun buildRankedRadarMembers(
@@ -2016,12 +1995,19 @@ private fun buildRankedRadarMembers(
 ): List<RankedRadarMember> {
     val normUserDistrict = userDistrict.trim().lowercase()
     val normUserState = userState.trim().lowercase()
+    val hasValidUserCoords = userLatLng != null &&
+        LiveGpsLocationHelper.isValidNonZeroCoord(userLatLng.latitude, userLatLng.longitude)
 
     return allMembers
         .filter { it.uid.isNotBlank() && it.uid != currentUid && it.fullName.isNotBlank() }
         .map { member ->
-            val realDistKm = if (userLatLng != null && member.latitude != null && member.longitude != null) {
-                haversineKm(userLatLng.latitude, userLatLng.longitude, member.latitude, member.longitude)
+            val realDistKm = if (hasValidUserCoords) {
+                LiveGpsLocationHelper.distanceKmBetween(
+                    userLatLng!!.latitude,
+                    userLatLng.longitude,
+                    member.latitude,
+                    member.longitude
+                )
             } else {
                 null
             }
@@ -2097,14 +2083,16 @@ fun NearbyEmergencyCommunityRadarSection(
         mutableStateOf(uiState.selectedDistressReasonHindi)
     }
     var locationSearchQuery by remember { mutableStateOf("") }
-    var selectedRadarFilterMode by remember { mutableIntStateOf(0) } // 0: Nearby/Smart, 1: District, 2: State, 3: All India
+    var selectedRadarFilterMode by remember { mutableIntStateOf(0) } // 0: Nearby/Smart, 1: District, 2: State
+    var selectedRadiusKm by remember { mutableStateOf<Int?>(null) }
     var detectedPlaceLabel by remember { mutableStateOf("") }
     var hasLocationPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(LiveGpsLocationHelper.hasLocationPermission(context))
     }
+    var isGpsEnabled by remember {
+        mutableStateOf(LiveGpsLocationHelper.isGpsEnabled(context))
+    }
+    var isFetchingGps by remember { mutableStateOf(false) }
     var hasNotificationPermission by remember {
         mutableStateOf(
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -2117,19 +2105,36 @@ fun NearbyEmergencyCommunityRadarSection(
     var gpsStatusNote by remember { mutableStateOf("") }
 
     fun captureAndSyncLiveGps() {
-        val coords = readLastKnownDeviceLocation(context)
-        if (coords != null) {
-            val fallbackLabel = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
-            gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
-            onLiveLocationUpdated(coords.first, coords.second, fallbackLabel)
-            coroutineScope.launch {
+        val permOk = LiveGpsLocationHelper.hasLocationPermission(context)
+        hasLocationPermission = permOk
+        val gpsOn = LiveGpsLocationHelper.isGpsEnabled(context)
+        isGpsEnabled = gpsOn
+        if (!permOk) {
+            gpsStatusNote = "लाइव GPS लोकेशन के लिए 'लोकेशन अनुमति दें' दबाएं।"
+            return
+        }
+        if (!gpsOn) {
+            gpsStatusNote = "मोबाइल का GPS बंद है। कृपया 'GPS चालू करें' दबाएं।"
+            return
+        }
+        if (isFetchingGps) return
+        isFetchingGps = true
+        gpsStatusNote = "लाइव GPS लोकेशन प्राप्त हो रही है..."
+        coroutineScope.launch {
+            val result = LiveGpsLocationHelper.fetchLiveLocation(context)
+            isFetchingGps = false
+            isGpsEnabled = LiveGpsLocationHelper.isGpsEnabled(context)
+            result.onSuccess { coords ->
+                val fallbackLabel = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+                gpsStatusNote = String.format(Locale.US, "लाइव GPS सक्रिय: %.4f, %.4f", coords.first, coords.second)
+                onLiveLocationUpdated(coords.first, coords.second, fallbackLabel)
                 val geocoded = reverseGeocodeLocationLabel(context, coords.first, coords.second, fallbackLabel)
                 detectedPlaceLabel = geocoded
                 gpsStatusNote = String.format(Locale.US, "%s (%.4f, %.4f)", geocoded, coords.first, coords.second)
                 onLiveLocationUpdated(coords.first, coords.second, geocoded)
+            }.onFailure { err ->
+                gpsStatusNote = err.message ?: "लाइव GPS लोकेशन प्राप्त नहीं हो सकी। पुनः प्रयास करें।"
             }
-        } else {
-            gpsStatusNote = "कृपया फ़ोन का GPS / Location चालू करें और रिफ्रेश दबाएं।"
         }
     }
 
@@ -2140,6 +2145,7 @@ fun NearbyEmergencyCommunityRadarSection(
             val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                 result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
             hasLocationPermission = granted
+            isGpsEnabled = LiveGpsLocationHelper.isGpsEnabled(context)
             if (granted) {
                 captureAndSyncLiveGps()
             } else {
@@ -2155,7 +2161,8 @@ fun NearbyEmergencyCommunityRadarSection(
     }
 
     LaunchedEffect(hasLocationPermission) {
-        if (hasLocationPermission) {
+        isGpsEnabled = LiveGpsLocationHelper.isGpsEnabled(context)
+        if (hasLocationPermission && isGpsEnabled) {
             runCatching { captureAndSyncLiveGps() }
         }
     }
@@ -2164,9 +2171,24 @@ fun NearbyEmergencyCommunityRadarSection(
     val effectiveDistrictFilter = uiState.currentUser.district.ifBlank { detectedPlaceLabel.split(",").firstOrNull().orEmpty().trim() }
     val effectiveStateFilter = uiState.currentUser.state
 
+    val effectiveUserLatLng = remember(uiState.liveUserLocationLatLng, uiState.currentUser.latitude, uiState.currentUser.longitude) {
+        val live = uiState.liveUserLocationLatLng
+        if (live != null && LiveGpsLocationHelper.isValidNonZeroCoord(live.latitude, live.longitude)) {
+            live
+        } else if (LiveGpsLocationHelper.isValidNonZeroCoord(uiState.currentUser.latitude, uiState.currentUser.longitude)) {
+            EmergencyLatLng(
+                latitude = uiState.currentUser.latitude!!,
+                longitude = uiState.currentUser.longitude!!,
+                landmarkHindi = uiState.currentUser.formattedLocation.ifBlank { "लाइव GPS लोकेशन" }
+            )
+        } else {
+            null
+        }
+    }
+
     val rankedAllMembers = remember(
         uiState.allMembers,
-        uiState.liveUserLocationLatLng,
+        effectiveUserLatLng,
         effectiveDistrictFilter,
         effectiveStateFilter,
         currentUid
@@ -2174,7 +2196,7 @@ fun NearbyEmergencyCommunityRadarSection(
         buildRankedRadarMembers(
             allMembers = uiState.allMembers,
             currentUid = currentUid,
-            userLatLng = uiState.liveUserLocationLatLng,
+            userLatLng = effectiveUserLatLng,
             userDistrict = effectiveDistrictFilter,
             userState = effectiveStateFilter
         )
@@ -2185,7 +2207,15 @@ fun NearbyEmergencyCommunityRadarSection(
         normalizedQuery.split(" ", ",", "-", "/").map { it.trim() }.filter { it.isNotBlank() }
     }
 
-    val visibleRadarMembers = remember(rankedAllMembers, queryTokens, selectedRadarFilterMode, effectiveDistrictFilter, effectiveStateFilter) {
+    val visibleRadarMembers = remember(
+        rankedAllMembers,
+        queryTokens,
+        selectedRadarFilterMode,
+        selectedRadiusKm,
+        effectiveUserLatLng,
+        effectiveDistrictFilter,
+        effectiveStateFilter
+    ) {
         val afterSearch = if (queryTokens.isEmpty()) {
             rankedAllMembers
         } else {
@@ -2205,7 +2235,7 @@ fun NearbyEmergencyCommunityRadarSection(
             }
         }
 
-        if (queryTokens.isNotEmpty()) {
+        val afterScope = if (queryTokens.isNotEmpty()) {
             afterSearch
         } else {
             when (selectedRadarFilterMode) {
@@ -2219,6 +2249,14 @@ fun NearbyEmergencyCommunityRadarSection(
                 }
                 else -> afterSearch
             }
+        }
+
+        if (selectedRadiusKm != null && effectiveUserLatLng != null) {
+            afterScope
+                .filter { it.distanceKm != null && it.distanceKm <= selectedRadiusKm!!.toDouble() }
+                .sortedBy { it.distanceKm }
+        } else {
+            afterScope
         }
     }
 
@@ -2293,35 +2331,55 @@ fun NearbyEmergencyCommunityRadarSection(
                     ) {
                         Button(
                             onClick = {
-                                if (hasLocationPermission) {
-                                    runCatching { captureAndSyncLiveGps() }
-                                } else {
+                                if (!hasLocationPermission) {
                                     locationPermissionLauncher.launch(
                                         arrayOf(
                                             Manifest.permission.ACCESS_FINE_LOCATION,
                                             Manifest.permission.ACCESS_COARSE_LOCATION
                                         )
                                     )
+                                } else if (!isGpsEnabled) {
+                                    LiveGpsLocationHelper.openLocationSettings(context)
+                                } else {
+                                    runCatching { captureAndSyncLiveGps() }
                                 }
                             },
+                            enabled = !isFetchingGps,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(48.dp)
                                 .testTag("radar_request_location_permission_btn"),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (hasLocationPermission) PrivacyGreen else NavRouteBlue
+                                containerColor = when {
+                                    !hasLocationPermission -> NavRouteBlue
+                                    !isGpsEnabled -> EmergencyRed
+                                    else -> PrivacyGreen
+                                }
                             ),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.MyLocation,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (isFetchingGps) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (!isGpsEnabled && hasLocationPermission) Icons.Default.LocationOn else Icons.Default.MyLocation,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (hasLocationPermission) "GPS अपडेट करें ✓" else "लोकेशन अनुमति दें",
+                                text = when {
+                                    isFetchingGps -> "खोज रहे हैं..."
+                                    !hasLocationPermission -> "लोकेशन अनुमति दें"
+                                    !isGpsEnabled -> "GPS चालू करें"
+                                    else -> "GPS अपडेट करें ✓"
+                                },
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1
@@ -2337,7 +2395,7 @@ fun NearbyEmergencyCommunityRadarSection(
                                 },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
+                                    .height(48.dp)
                                     .testTag("radar_request_notification_permission_btn"),
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(
@@ -2364,7 +2422,7 @@ fun NearbyEmergencyCommunityRadarSection(
                         }
                     }
 
-                    val activeLatLng = uiState.liveUserLocationLatLng
+                    val activeLatLng = effectiveUserLatLng
                     val gpsSummary = when {
                         gpsStatusNote.isNotBlank() -> gpsStatusNote
                         activeLatLng != null -> String.format(
@@ -2374,14 +2432,15 @@ fun NearbyEmergencyCommunityRadarSection(
                             activeLatLng.latitude,
                             activeLatLng.longitude
                         )
-                        hasLocationPermission -> "GPS अनुमति प्राप्त — ताज़ा लोकेशन के लिए 'GPS अपडेट करें' दबाएं"
-                        else -> "लाइव GPS लोकेशन के लिए ऊपर 'लोकेशन अनुमति दें' दबाएं या नीचे क्षेत्र खोजें"
+                        !hasLocationPermission -> "लाइव GPS लोकेशन के लिए ऊपर 'लोकेशन अनुमति दें' दबाएं या नीचे क्षेत्र खोजें"
+                        !isGpsEnabled -> "मोबाइल का GPS बंद है — कृपया ऊपर 'GPS चालू करें' दबाएं"
+                        else -> "GPS अनुमति प्राप्त — ताज़ा लोकेशन के लिए 'GPS अपडेट करें' दबाएं"
                     }
                     Text(
                         text = "🛰️ $gpsSummary",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (hasLocationPermission) PrivacyGreen else TextMutedBrown
+                        color = if (hasLocationPermission && isGpsEnabled) PrivacyGreen else TextMutedBrown
                     )
 
                     OutlinedTextField(
@@ -2446,6 +2505,71 @@ fun NearbyEmergencyCommunityRadarSection(
                                 modifier = Modifier.testTag("radar_scope_chip_$mode")
                             )
                         }
+                    }
+
+                    // Exact GPS Radius Filter Chips (strictly ignores missing / (0,0) coordinates)
+                    Text(
+                        text = "सटीक GPS दूरी दायरा (नज़दीकी पहले):",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMutedBrown
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val radiusChips: List<Pair<Int?, String>> = listOf(
+                            null to "सभी दूरी",
+                            5 to "5 किमी",
+                            10 to "10 किमी",
+                            25 to "25 किमी",
+                            50 to "50 किमी",
+                            100 to "100 किमी"
+                        )
+                        radiusChips.forEach { (km, label) ->
+                            val isSelected = selectedRadiusKm == km
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedRadiusKm = km
+                                    if (km != null && (effectiveUserLatLng == null || !isGpsEnabled)) {
+                                        if (!hasLocationPermission) {
+                                            locationPermissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        } else {
+                                            captureAndSyncLiveGps()
+                                        }
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = EmergencyRed,
+                                    selectedLabelColor = Color.White,
+                                    containerColor = SoftGoldCream
+                                ),
+                                modifier = Modifier.testTag("radar_radius_chip_${km ?: "all"}")
+                            )
+                        }
+                    }
+                    if (selectedRadiusKm != null && effectiveUserLatLng == null) {
+                        Text(
+                            text = "नोट: ${selectedRadiusKm} किमी फ़िल्टर के लिए लाइव GPS लोकेशन चालू होना आवश्यक है।",
+                            fontSize = 10.5.sp,
+                            color = EmergencyRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
                     Surface(
@@ -2736,7 +2860,7 @@ fun NearbyEmergencyCommunityRadarSection(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = if (uiState.liveUserLocationLatLng != null) "GPS सिंक ✓" else "लाइव DB ✓",
+                    text = if (effectiveUserLatLng != null) "GPS सिंक ✓" else "लाइव DB ✓",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = PrivacyGreen
@@ -3261,38 +3385,5 @@ private fun _CommunityRadarSweepBox(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 6.dp)
         )
-    }
-}
-
-@SuppressLint("MissingPermission")
-private fun readLastKnownDeviceLocation(context: Context): Pair<Double, Double>? {
-    return try {
-        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-            ?: return null
-        val providers = listOf(
-            LocationManager.GPS_PROVIDER,
-            LocationManager.NETWORK_PROVIDER,
-            LocationManager.PASSIVE_PROVIDER
-        )
-        for (provider in providers) {
-            val loc = try {
-                if (locationManager.allProviders.contains(provider)) {
-                    locationManager.getLastKnownLocation(provider)
-                } else {
-                    null
-                }
-            } catch (_: SecurityException) {
-                null
-            } catch (_: Throwable) {
-                null
-            }
-            if (loc != null) {
-                return loc.latitude to loc.longitude
-            }
-        }
-        null
-    } catch (t: Throwable) {
-        android.util.Log.w("LiveEmergencyTracking", "Safe location read failed: ${t.message}")
-        null
     }
 }

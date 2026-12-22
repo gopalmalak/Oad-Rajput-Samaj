@@ -71,6 +71,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -102,11 +103,14 @@ import com.example.model.ChatMediaType
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.ChatRoomType
+import com.example.ui.components.FullScreenProfileImageDialog
 import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.PhonePrivacyShieldBanner
+import com.example.ui.components.ProfileImageViewerPayload
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.SuperAdminIdentity
 import com.example.ui.components.SuperAdminVerifiedBadge
+import com.example.ui.components.openProfileImageViewer
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -204,6 +208,16 @@ private fun _ChatInboxListView(
     val displayedRooms = if (uiState.selectedChatSubTab == 0) directRooms else groupRooms
     val canManageGroups = uiState.isAdminLoggedIn || uiState.adminRole != AdminRole.NONE
     var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var fullScreenProfileImage by remember { mutableStateOf<ProfileImageViewerPayload?>(null) }
+    val inboxContext = LocalContext.current
+
+    fullScreenProfileImage?.let { viewer ->
+        FullScreenProfileImageDialog(
+            imageUrl = viewer.imageUrl,
+            userName = viewer.userName,
+            onDismiss = { fullScreenProfileImage = null }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -328,6 +342,15 @@ private fun _ChatInboxListView(
                         liveGroupCall = liveGroupCall,
                         canDelete = canManageGroups && room.type == ChatRoomType.REGIONAL_GROUP,
                         onClick = { onOpenChatRoom(room.chatId) },
+                        onPeerAvatarClick = {
+                            if (room.type == ChatRoomType.DIRECT_MESSAGE) {
+                                openProfileImageViewer(
+                                    context = inboxContext,
+                                    imageUrl = room.peerMember?.photoStatusLabel,
+                                    userName = room.peerMember?.fullName ?: room.title
+                                ) { fullScreenProfileImage = it }
+                            }
+                        },
                         onVoiceCall = {
                             if (room.type == ChatRoomType.REGIONAL_GROUP) {
                                 onStartOrJoinGroupCall(room, CallType.AUDIO)
@@ -387,6 +410,7 @@ private fun _ChatRoomItemCard(
     liveGroupCall: CallSession?,
     canDelete: Boolean,
     onClick: () -> Unit,
+    onPeerAvatarClick: () -> Unit = {},
     onVoiceCall: () -> Unit,
     onVideoCall: () -> Unit,
     onDeleteGroup: () -> Unit
@@ -406,13 +430,21 @@ private fun _ChatRoomItemCard(
         Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (room.type == ChatRoomType.DIRECT_MESSAGE) {
-                    RoyalMemberAvatar(
-                        initials = room.peerMember?.avatarInitials ?: "ओ",
-                        size = 40.dp,
-                        isVerified = room.peerMember?.isVerifiedMember ?: false,
-                        avatarStyleId = room.peerMember?.avatarStyleId ?: 0,
-                        photoUrl = room.peerMember?.photoStatusLabel
-                    )
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { onPeerAvatarClick() }
+                            .testTag("chat_inbox_avatar_${room.chatId}")
+                    ) {
+                        RoyalMemberAvatar(
+                            initials = room.peerMember?.avatarInitials ?: "ओ",
+                            size = 40.dp,
+                            isVerified = room.peerMember?.isVerifiedMember ?: false,
+                            avatarStyleId = room.peerMember?.avatarStyleId ?: 0,
+                            photoUrl = room.peerMember?.photoStatusLabel
+                        )
+                    }
                 } else {
                     Box(
                         modifier = Modifier
@@ -770,6 +802,16 @@ private fun _ActiveChatConversationView(
         }
     }
 
+    var fullScreenProfileImage by remember { mutableStateOf<ProfileImageViewerPayload?>(null) }
+
+    fullScreenProfileImage?.let { viewer ->
+        FullScreenProfileImageDialog(
+            imageUrl = viewer.imageUrl,
+            userName = viewer.userName,
+            onDismiss = { fullScreenProfileImage = null }
+        )
+    }
+
     // Full-screen Image Preview Dialog
     if (previewImageUrl != null) {
         Dialog(
@@ -941,12 +983,28 @@ private fun _ActiveChatConversationView(
                             tint = Color.White
                         )
                     }
-                    RoyalMemberAvatar(
-                        initials = room.peerMember?.avatarInitials ?: "ग्रुप",
-                        size = 38.dp,
-                        isVerified = room.peerMember?.isVerifiedMember ?: false,
-                        photoUrl = room.peerMember?.photoStatusLabel
-                    )
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(enabled = room.type == ChatRoomType.DIRECT_MESSAGE) {
+                                openProfileImageViewer(
+                                    context = context,
+                                    imageUrl = room.peerMember?.photoStatusLabel,
+                                    userName = room.peerMember?.fullName ?: room.title
+                                ) { payload ->
+                                    fullScreenProfileImage = payload
+                                }
+                            }
+                            .testTag("chat_header_avatar_button")
+                    ) {
+                        RoyalMemberAvatar(
+                            initials = room.peerMember?.avatarInitials ?: "ग्रुप",
+                            size = 38.dp,
+                            isVerified = room.peerMember?.isVerifiedMember ?: false,
+                            photoUrl = room.peerMember?.photoStatusLabel
+                        )
+                    }
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         val isPeerSuperAdmin = SuperAdminIdentity.isSuperAdminDirectChatPeer(

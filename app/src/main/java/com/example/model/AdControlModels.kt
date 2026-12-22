@@ -15,11 +15,15 @@ data class RemoteAdControlConfig(
     val masterAdsEnabled: Boolean = true,
     val bannerEnabled: Boolean = true,
     val bannerAdUnitId: String = "",
-    val interstitialEnabled: Boolean = false,
+    val interstitialEnabled: Boolean = true,
     val interstitialAdUnitId: String = "",
-    val nativeEnabled: Boolean = false,
+    val nativeEnabled: Boolean = true,
     val nativeAdUnitId: String = "",
     val autoRecoveryCooldownMinutes: Int = 30,
+    val interstitialCooldownSeconds: Int = 60,
+    val interstitialClickThreshold: Int = 3,
+    val nativeAdEveryNPosts: Int = 5,
+    val bannerRefreshSeconds: Int = 60,
     val circuitResetNonce: Long = 0L,
     val lastUpdatedByUid: String = "",
     val lastUpdatedAtMillis: Long = 0L
@@ -34,6 +38,10 @@ data class RemoteAdControlConfig(
     }
 
     fun safeCooldownMinutes(): Int = autoRecoveryCooldownMinutes.coerceIn(5, 1440)
+    fun safeInterstitialCooldownSeconds(): Int = interstitialCooldownSeconds.coerceIn(10, 7200)
+    fun safeInterstitialClickThreshold(): Int = interstitialClickThreshold.coerceIn(1, 50)
+    fun safeNativeAdEveryNPosts(): Int = nativeAdEveryNPosts.coerceIn(1, 50)
+    fun safeBannerRefreshSeconds(): Int = bannerRefreshSeconds.coerceIn(15, 3600)
 }
 
 data class AdCircuitBreakerStatus(

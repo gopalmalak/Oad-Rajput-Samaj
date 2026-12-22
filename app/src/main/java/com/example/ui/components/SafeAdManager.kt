@@ -45,6 +45,9 @@ object SafeAdManager {
     private val isInitialized = AtomicBoolean(false)
     private val isLoading = AtomicBoolean(false)
     private val retryCount = AtomicInteger(0)
+    private val isRetryScheduled = AtomicBoolean(false)
+
+    private const val RETRY_BACKOFF_MS = 30_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -56,8 +59,20 @@ object SafeAdManager {
     @Volatile
     private var lastInterstitialShownAtMs: Long = 0L
 
+    private val userClickCount = AtomicInteger(0)
+
+    private val _isBioDataGateBlockedFlow = MutableStateFlow(false)
+    val isBioDataGateBlockedFlow: StateFlow<Boolean> = _isBioDataGateBlockedFlow.asStateFlow()
+
     @Volatile
     var isBioDataGateBlocked: Boolean = false
+        set(value) {
+            field = value
+            _isBioDataGateBlockedFlow.value = value
+        }
+
+    private val _isSdkInitializedFlow = MutableStateFlow(false)
+    val isSdkInitializedFlow: StateFlow<Boolean> = _isSdkInitializedFlow.asStateFlow()
 
     private val _remoteConfigFlow = MutableStateFlow(RemoteAdControlConfig())
     val remoteConfigFlow: StateFlow<RemoteAdControlConfig> = _remoteConfigFlow.asStateFlow()
@@ -67,12 +82,45 @@ object SafeAdManager {
 
     fun getRemoteConfig(): RemoteAdControlConfig = _remoteConfigFlow.value
 
+    fun markSdkInitializedExternally() {
+        isInitialized.set(true)
+        _isSdkInitializedFlow.value = true
+    }
+
+    /**
+     * Clears any legacy local circuit-breaker lockout flags persisted by older app versions
+     * so devices that were stuck with ads hidden immediately recover.
+     */
+    fun clearStaleCircuitBreakerFlags(context: Context) {
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            AdType.entries.forEach { t ->
+                editor.putInt(KEY_CRASH_COUNT_PREFIX + t.key, 0)
+                editor.putLong(KEY_DISABLED_UNTIL_PREFIX + t.key, 0L)
+            }
+            editor.apply()
+            refreshCircuitStatuses(appContext)
+        }
+    }
+
+    fun recordUserClick(): Int = userClickCount.incrementAndGet()
+
+    fun getCurrentClickCount(): Int = userClickCount.get()
+
+    fun getSecondsSinceLastInterstitial(): Long {
+        val base = if (lastInterstitialShownAtMs == 0L) appSessionStartMs else lastInterstitialShownAtMs
+        return ((System.currentTimeMillis() - base).coerceAtLeast(0L)) / 1000L
+    }
+
     /**
      * Applies remote config fetched from Firestore `admin_config/ad_control` in real time.
-     * Ignores blank/malformed ad unit IDs safely and triggers circuit-breaker reset when nonce advances.
+     * Ignores blank/malformed ad unit IDs safely and reloads Interstitial immediately when toggled ON.
      */
     fun applyRemoteConfig(context: Context, config: RemoteAdControlConfig) {
         val appContext = context.applicationContext ?: context
+        AdConfig.ensureResourcesLoaded(appContext)
         val previous = _remoteConfigFlow.value
         _remoteConfigFlow.value = config
         AdConfig.updateRemoteAdUnitIds(
@@ -83,6 +131,7 @@ object SafeAdManager {
 
         if (!config.masterAdsEnabled || !config.interstitialEnabled) {
             cachedInterstitialAd = null
+            isLoading.set(false)
         } else if (previous.interstitialAdUnitId != config.interstitialAdUnitId) {
             cachedInterstitialAd = null
         }
@@ -100,9 +149,10 @@ object SafeAdManager {
         refreshCircuitStatuses(appContext)
 
         if (config.masterAdsEnabled && config.interstitialEnabled && isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
-            if (!isInitialized.get()) {
+            if (!_isSdkInitializedFlow.value) {
                 initializeSdk(appContext)
             } else if (cachedInterstitialAd == null) {
+                retryCount.set(0)
                 preloadInterstitial(appContext)
             }
         }
@@ -110,39 +160,11 @@ object SafeAdManager {
 
     /**
      * Central gate for Banner, Interstitial, and Native ads.
-     * Automatically recovers a tripped ad type once `autoRecoveryCooldownMinutes` has passed.
+     * Never permanently hides ads because of stale local SharedPreferences or normal load errors.
      */
     fun isAdTypeAllowed(context: Context, adType: AdType): Boolean {
         if (!AdConfig.ADS_ENABLED || isBioDataGateBlocked) return false
-        val config = _remoteConfigFlow.value
-        if (!config.isTypeEnabled(adType)) return false
-
-        val appContext = context.applicationContext ?: context
-        return runCatching {
-            val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
-            val disabledUntil = prefs.getLong(KEY_DISABLED_UNTIL_PREFIX + adType.key, 0L)
-            val now = System.currentTimeMillis()
-            if (disabledUntil > 0L) {
-                if (now < disabledUntil) {
-                    return@runCatching false
-                } else {
-                    // Cooldown finished -> Auto-recover this ad type safely!
-                    prefs.edit()
-                        .putInt(KEY_CRASH_COUNT_PREFIX + adType.key, 0)
-                        .putLong(KEY_DISABLED_UNTIL_PREFIX + adType.key, 0L)
-                        .apply()
-                    Log.i(TAG, "Ad circuit breaker auto-recovered for ${adType.key} after cooldown.")
-                    CrashLogger.logError(
-                        screenName = "SafeAdManager",
-                        featureName = "Ads",
-                        message = "[${adType.key}] Circuit breaker auto-recovered after cooldown (${config.safeCooldownMinutes()} min).",
-                        errorType = "HANDLED"
-                    )
-                    refreshCircuitStatuses(appContext)
-                }
-            }
-            true
-        }.getOrDefault(true)
+        return _remoteConfigFlow.value.isTypeEnabled(adType)
     }
 
     fun resolveBannerAdUnitId(explicitId: String? = null): String {
@@ -286,18 +308,24 @@ object SafeAdManager {
     }
 
     /**
-     * Initializes MobileAds once off the critical startup path safely.
+     * Initializes MobileAds once reliably at startup inside try/catch.
+     * Pre-creates WebView cache directories so ads load consistently across devices.
      */
     fun initializeSdk(context: Context) {
         val appContext = context.applicationContext ?: context
+        AdConfig.ensureResourcesLoaded(appContext)
         refreshCircuitStatuses(appContext)
-        if (!AdConfig.ADS_ENABLED || !_remoteConfigFlow.value.masterAdsEnabled) return
+        if (!AdConfig.ADS_ENABLED) return
+        if (_isSdkInitializedFlow.value) return
         if (!isInitialized.compareAndSet(false, true)) return
 
         mainHandler.post {
             try {
+                AdMobConfig.prepareWebViewCacheDirectories(appContext)
                 MobileAds.initialize(appContext) { status ->
                     Log.d(TAG, "MobileAds initialized successfully: $status")
+                    _isSdkInitializedFlow.value = true
+                    AdMobConfig.markSdkInitializedExternally()
                     if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
                         preloadInterstitial(appContext)
                     }
@@ -305,25 +333,32 @@ object SafeAdManager {
             } catch (t: Throwable) {
                 Log.w(TAG, "MobileAds initialization warning: ${t.message}")
                 isInitialized.set(false)
-                recordAdFailureOrCrash(
-                    context = appContext,
-                    adType = AdType.BANNER,
-                    source = "SafeAdManager.initializeSdk",
-                    message = "MobileAds.initialize crashed: ${t.message}",
+                _isSdkInitializedFlow.value = false
+                CrashLogger.logError(
+                    screenName = "SafeAdManager.initializeSdk",
+                    featureName = "Ads",
+                    message = "MobileAds.initialize warning: ${t.message}",
                     throwable = t,
-                    isCrashOrException = true
+                    errorType = "HANDLED"
                 )
             }
         }
     }
 
     /**
-     * Preloads InterstitialAd safely with limited retries (max 3) and circuit-breaker checks.
+     * Preloads InterstitialAd safely with clean 30s backoff retries on load errors.
+     * Never permanently disables ads when no-fill or network errors occur.
      */
     fun preloadInterstitial(context: Context) {
         val appContext = context.applicationContext ?: return
+        AdConfig.ensureResourcesLoaded(appContext)
         if (!isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
             cachedInterstitialAd = null
+            isLoading.set(false)
+            return
+        }
+        if (!_isSdkInitializedFlow.value) {
+            initializeSdk(appContext)
             return
         }
         val adUnitId = resolveInterstitialAdUnitId()
@@ -345,6 +380,7 @@ object SafeAdManager {
                             cachedInterstitialAd = interstitialAd
                             isLoading.set(false)
                             retryCount.set(0)
+                            isRetryScheduled.set(false)
                             recordAdSuccess(appContext, AdType.INTERSTITIAL)
                             Log.d(TAG, "Interstitial ad loaded successfully.")
                         }
@@ -353,28 +389,7 @@ object SafeAdManager {
                             cachedInterstitialAd = null
                             isLoading.set(false)
                             Log.w(TAG, "Interstitial failed to load (code=${loadAdError.code}): ${loadAdError.message}")
-
-                            // Record non-no-fill / non-network failures against the circuit breaker
-                            // (Code 0 = INTERNAL_ERROR, Code 1 = INVALID_REQUEST)
-                            if (loadAdError.code == 0 || loadAdError.code == 1) {
-                                recordAdFailureOrCrash(
-                                    context = appContext,
-                                    adType = AdType.INTERSTITIAL,
-                                    source = "SafeAdManager.preloadInterstitial",
-                                    message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}",
-                                    isCrashOrException = false
-                                )
-                            }
-
-                            val attempts = retryCount.incrementAndGet()
-                            if (attempts <= MAX_RETRY_ATTEMPTS && isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
-                                val backoffDelayMs = (1L shl attempts) * 2000L // 4s, 8s, 16s
-                                mainHandler.postDelayed({
-                                    preloadInterstitial(appContext)
-                                }, backoffDelayMs)
-                            } else {
-                                Log.w(TAG, "Interstitial load retry stopped (attempts=$attempts).")
-                            }
+                            scheduleInterstitialRetry(appContext)
                         }
                     }
                 )
@@ -382,16 +397,29 @@ object SafeAdManager {
                 cachedInterstitialAd = null
                 isLoading.set(false)
                 Log.w(TAG, "Interstitial load exception: ${t.message}")
-                recordAdFailureOrCrash(
-                    context = appContext,
-                    adType = AdType.INTERSTITIAL,
-                    source = "SafeAdManager.preloadInterstitial",
+                CrashLogger.logError(
+                    screenName = "SafeAdManager.preloadInterstitial",
+                    featureName = "Ads",
                     message = "InterstitialAd.load exception: ${t.message}",
                     throwable = t,
-                    isCrashOrException = true
+                    errorType = "HANDLED"
                 )
+                scheduleInterstitialRetry(appContext)
             }
         }
+    }
+
+    private fun scheduleInterstitialRetry(appContext: Context) {
+        if (!isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) return
+        if (!isRetryScheduled.compareAndSet(false, true)) return
+        val attempts = retryCount.incrementAndGet()
+        val delayMs = if (attempts <= 2) 15_000L else RETRY_BACKOFF_MS
+        mainHandler.postDelayed({
+            isRetryScheduled.set(false)
+            if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL) && cachedInterstitialAd == null) {
+                preloadInterstitial(appContext)
+            }
+        }, delayMs)
     }
 
     /**
@@ -427,6 +455,8 @@ object SafeAdManager {
         }
 
         try {
+            lastInterstitialShownAtMs = System.currentTimeMillis()
+            userClickCount.set(0)
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdImpression() {
                     com.example.utils.AppAnalyticsTracker.trackAdImpression(appContext, AdType.INTERSTITIAL)
@@ -507,13 +537,19 @@ object SafeAdManager {
             return
         }
 
+        val clicks = userClickCount.incrementAndGet()
+        val remoteConfig = _remoteConfigFlow.value
+        val cooldownMs = remoteConfig.safeInterstitialCooldownSeconds() * 1000L
+        val clickThreshold = remoteConfig.safeInterstitialClickThreshold()
+
         val now = System.currentTimeMillis()
-        if (now - appSessionStartMs < AdConfig.INITIAL_AD_GRACE_MS) {
-            triggerCompleteOnce()
-            return
+        val elapsedMs = if (lastInterstitialShownAtMs == 0L) {
+            now - appSessionStartMs
+        } else {
+            now - lastInterstitialShownAtMs
         }
 
-        if (now - lastInterstitialShownAtMs < AdConfig.INTERSTITIAL_COOLDOWN_MS) {
+        if (clicks < clickThreshold || elapsedMs < cooldownMs) {
             triggerCompleteOnce()
             return
         }
@@ -529,6 +565,7 @@ object SafeAdManager {
 
         try {
             lastInterstitialShownAtMs = System.currentTimeMillis()
+            userClickCount.set(0)
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdImpression() {
                     com.example.utils.AppAnalyticsTracker.trackAdImpression(appContext, AdType.INTERSTITIAL)

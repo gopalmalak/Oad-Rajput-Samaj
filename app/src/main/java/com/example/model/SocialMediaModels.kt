@@ -84,6 +84,8 @@ data class SocialReel(
     val useMaaJasmaPhoto: Boolean = false,
     val mediaUrl: String = "",
     val mediaType: String = "TEXT",
+    val videoUrl: String = "",
+    val thumbnailUrl: String = "",
     val mediaFilterId: String = "ORIGINAL",
     val overlayText: String = "",
     val overlayEmoji: String = "",

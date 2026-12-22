@@ -51,6 +51,14 @@ class SamajApplication : Application(), ImageLoaderFactory {
         }.onFailure { t ->
             Log.w(TAG, "CrashLogger install warning: ${t.message}")
         }
+        runCatching {
+            com.example.ui.components.AdConfig.initFromResources(this)
+            com.example.ui.components.SafeAdManager.clearStaleCircuitBreakerFlags(this)
+            com.example.ui.components.SafeAdManager.initializeSdk(this)
+            com.example.ui.components.AdConfigManager.startListening(this)
+        }.onFailure { t ->
+            Log.w(TAG, "Safe AdMob startup init warning: ${t.message}")
+        }
 
         // Automatic lifecycle-aware memory cleanup whenever all activities are stopped (backgrounded)
         runCatching {

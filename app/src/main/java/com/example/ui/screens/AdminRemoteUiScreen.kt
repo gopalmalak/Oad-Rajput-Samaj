@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.*
+
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -124,6 +127,11 @@ fun AdminRemoteAppManagerCard(
     uiState: SamajUiState,
     samajViewModel: SamajViewModel
 ) {
+    val feedbackState = rememberActionFeedbackState()
+    ActionFeedbackHandler(
+        successMessage = feedbackState.successMessage,
+        errorMessage = feedbackState.errorMessage
+    )
     val config = uiState.remoteUiConfig
 
     var bannerInput by remember(config.announcementBannerText) {
@@ -440,8 +448,9 @@ fun AdminRemoteAppManagerCard(
                     }
                 }
 
-                Button(
+                ActionLoadingButton(
                     onClick = {
+                        feedbackState.startLoading("रिमोट यूआई सेटिंग्स सहेज रहा है...")
                         samajViewModel.saveRemoteUiConfig(
                             config.copy(
                                 announcementBannerText = bannerInput.trim(),
@@ -450,20 +459,23 @@ fun AdminRemoteAppManagerCard(
                             ),
                             customSuccessMessage = "✅ बैनर, मेंटेनेंस व कस्टम लेबल सहेजे गए!"
                         )
+                        feedbackState.onSuccess("सफलतापूर्वक सेटिंग्स सेव हो गईं ✅")
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .testTag("remote_ui_save_texts_btn")
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("बैनर, मेंटेनेंस व लेबल सहेजें", color = Color.White, fontWeight = FontWeight.ExtraBold)
-                }
+                        .testTag("remote_ui_save_texts_btn"),
+                    isSaving = feedbackState.isSaving,
+                    loadingText = feedbackState.loadingText,
+                    buttonText = "बैनर, मेंटेनेंस व लेबल सहेजें",
+                    containerColor = SaffronPrimary
+                )
             }
         }
+        ActionLoadingOverlay(
+            isSaving = feedbackState.isSaving,
+            loadingText = feedbackState.loadingText
+        )
 
         // 5. CUSTOM SECTIONS MANAGER (custom_sections)
         Card(

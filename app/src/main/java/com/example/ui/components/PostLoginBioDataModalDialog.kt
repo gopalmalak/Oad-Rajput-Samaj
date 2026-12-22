@@ -122,6 +122,11 @@ fun PostLoginBioDataModalDialog(
         education: String
     ) -> Unit
 ) {
+    val feedbackState = rememberActionFeedbackState()
+    ActionFeedbackHandler(
+        successMessage = feedbackState.successMessage,
+        errorMessage = feedbackState.errorMessage
+    )
     val isGenderLocked = currentUser.isGenderLocked
     val initialName = currentUser.fullName.takeIf { it.isNotBlank() && it != "समाज सदस्य" }.orEmpty()
 
@@ -638,7 +643,7 @@ fun PostLoginBioDataModalDialog(
                         }
 
                         // Primary Save & Continue CTA Button
-                        Button(
+                        ActionLoadingButton(
                             onClick = {
                                 val pErr = MobileNumberValidator.validateErrorMessage(phoneInput)
                                 val nErr = if (fullName.trim().length < 2) {
@@ -668,9 +673,10 @@ fun PostLoginBioDataModalDialog(
                                 locationError = locErr
 
                                 if (pErr != null || nErr != null || gErr != null || aErr != null || locErr != null) {
-                                    return@Button
+                                    return@ActionLoadingButton
                                 }
 
+                                feedbackState.startLoading("बायो-डेटा सहेज रहा है...")
                                 onSaveBioData(
                                     fullName.trim(),
                                     phoneInput.trim(),
@@ -682,30 +688,23 @@ fun PostLoginBioDataModalDialog(
                                     villageOrCityInput.trim(),
                                     educationInput.trim()
                                 )
+                                feedbackState.onSuccess("सफलतापूर्वक बायो-डेटा सहेज लिया गया ✅")
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
-                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
-                                .testTag("post_login_save_biodata_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Save,
-                                contentDescription = "बायो-डेटा सहेजें",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "बायो-डेटा सहेजें और आगे बढ़ें",
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp
-                            )
-                        }
+                                .testTag("post_login_save_biodata_btn"),
+                            isSaving = feedbackState.isSaving,
+                            loadingText = feedbackState.loadingText,
+                            buttonText = "बायो-डेटा सहेजें और आगे बढ़ें",
+                            containerColor = SaffronPrimary
+                        )
                     }
                 }
+                ActionLoadingOverlay(
+                    isSaving = feedbackState.isSaving,
+                    loadingText = feedbackState.loadingText
+                )
             }
         }
     }

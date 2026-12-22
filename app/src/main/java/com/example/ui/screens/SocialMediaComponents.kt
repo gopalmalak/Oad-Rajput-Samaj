@@ -1821,6 +1821,7 @@ fun VerticalReelsPlayerSection(
     ) {
         VerticalPager(
             state = pagerState,
+            beyondViewportPageCount = 0,
             key = { pageIndex ->
                 when (val item = feedItems.getOrNull(pageIndex)) {
                     is SocialReel -> item.id
@@ -1896,11 +1897,14 @@ private fun _SingleReelFullScreenPage(
     var isReelVideoPlaying by remember(reel.id, isActivePage) { mutableStateOf(isActivePage) }
 
     val reelContext = LocalContext.current
-    val hasRealReelMedia = remember(reel.id, reel.mediaUrl) {
-        isRenderableMediaUrl(reel.mediaUrl)
+    val effectiveReelMediaUrl = remember(reel.id, reel.videoUrl, reel.mediaUrl) {
+        reel.videoUrl.ifBlank { reel.mediaUrl }.trim()
     }
-    val isReelVideo = remember(reel.id, reel.mediaUrl, reel.mediaType, reelContext) {
-        isVideoMediaUrl(reel.mediaUrl, reel.mediaType, reelContext)
+    val hasRealReelMedia = remember(reel.id, effectiveReelMediaUrl) {
+        isRenderableMediaUrl(effectiveReelMediaUrl)
+    }
+    val isReelVideo = remember(reel.id, effectiveReelMediaUrl, reel.videoUrl, reel.mediaType, reelContext) {
+        reel.videoUrl.isNotBlank() || isVideoMediaUrl(effectiveReelMediaUrl, reel.mediaType, reelContext)
     }
     val hasReelMusic = remember(reel.id, reel.audioPreviewUrl) {
         reel.audioPreviewUrl.isNotBlank()
@@ -1922,14 +1926,18 @@ private fun _SingleReelFullScreenPage(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.verticalGradient(
-                    colors = when (reel.visualThemeId % 4) {
-                        0 -> listOf(Color(0xFF28060C), DeepMaroon, Color(0xFF471019), Color(0xFF180408))
-                        1 -> listOf(Color(0xFF1A0E36), Color(0xFF3A1344), DeepMaroon, Color(0xFF140508))
-                        2 -> listOf(Color(0xFF3B1A06), DeepSaffron, DeepMaroon, Color(0xFF180408))
-                        else -> listOf(Color(0xFF0E2923), Color(0xFF1E4638), DeepMaroon, Color(0xFF140508))
-                    }
-                )
+                if (hasRealReelMedia) {
+                    Brush.verticalGradient(listOf(Color.Black, Color.Black))
+                } else {
+                    Brush.verticalGradient(
+                        colors = when (reel.visualThemeId % 4) {
+                            0 -> listOf(Color(0xFF28060C), DeepMaroon, Color(0xFF471019), Color(0xFF180408))
+                            1 -> listOf(Color(0xFF1A0E36), Color(0xFF3A1344), DeepMaroon, Color(0xFF140508))
+                            2 -> listOf(Color(0xFF3B1A06), DeepSaffron, DeepMaroon, Color(0xFF180408))
+                            else -> listOf(Color(0xFF0E2923), Color(0xFF1E4638), DeepMaroon, Color(0xFF140508))
+                        }
+                    )
+                }
             )
     ) {
         val reelFilter = remember(reel.mediaFilterId) {
@@ -1944,9 +1952,10 @@ private fun _SingleReelFullScreenPage(
             ) {
                 if (isReelVideo) {
                     if (isActivePage) {
-                        androidx.compose.runtime.key(reel.id, reel.mediaUrl) {
+                        androidx.compose.runtime.key(reel.id, effectiveReelMediaUrl) {
                             InAppVideoPlayerBox(
-                                videoUrl = reel.mediaUrl,
+                                videoUrl = effectiveReelMediaUrl,
+                                thumbnailUrl = reel.thumbnailUrl,
                                 autoPlay = true,
                                 loop = true,
                                 showControls = true,
@@ -1960,7 +1969,8 @@ private fun _SingleReelFullScreenPage(
                         }
                     } else {
                         com.example.ui.components.VideoFrameThumbnailImage(
-                            videoUrl = reel.mediaUrl,
+                            videoUrl = effectiveReelMediaUrl,
+                            thumbnailUrl = reel.thumbnailUrl,
                             contentDescription = reel.reelTitleHindi,
                             contentScale = ContentScale.Fit,
                             maxSizePx = 720,
@@ -1970,7 +1980,7 @@ private fun _SingleReelFullScreenPage(
                     }
                 } else {
                     RobustRemoteMediaImage(
-                        url = reel.mediaUrl,
+                        url = effectiveReelMediaUrl,
                         contentDescription = reel.reelTitleHindi,
                         contentScale = ContentScale.Fit,
                         colorFilter = reelFilter.toColorFilter(),
@@ -2118,27 +2128,48 @@ private fun _SingleReelFullScreenPage(
                             fontSize = 16.sp,
                             color = RoyalMaroon
                         )
+                        val previewMediaUrl = editedMediaUri ?: effectiveReelMediaUrl
                         if (isRenderableMediaUrl(previewMediaUrl)) {
                             val editReelCtx = LocalContext.current
-                            val editReelImgReq = remember(previewMediaUrl) {
-                                com.example.ui.components.buildBoundedImageRequest(
-                                    context = editReelCtx,
-                                    url = previewMediaUrl,
-                                    maxWidthPx = 720,
-                                    maxHeightPx = 720
+                            val previewIsVideo = remember(previewMediaUrl, reel.mediaType, editReelCtx) {
+                                isVideoMediaUrl(previewMediaUrl, if (editedMediaUri == null) reel.mediaType else null, editReelCtx)
+                            }
+                            if (previewIsVideo) {
+                                com.example.ui.components.VideoFrameThumbnailImage(
+                                    videoUrl = previewMediaUrl,
+                                    thumbnailUrl = if (editedMediaUri == null) reel.thumbnailUrl else "",
+                                    contentDescription = "रील प्रीव्यू",
+                                    contentScale = ContentScale.Fit,
+                                    maxSizePx = 720,
+                                    showPlayIconOverlay = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(150.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black)
+                                        .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
+                                )
+                            } else {
+                                val editReelImgReq = remember(previewMediaUrl) {
+                                    com.example.ui.components.buildBoundedImageRequest(
+                                        context = editReelCtx,
+                                        url = previewMediaUrl,
+                                        maxWidthPx = 720,
+                                        maxHeightPx = 720
+                                    )
+                                }
+                                AsyncImage(
+                                    model = editReelImgReq,
+                                    contentDescription = "रील प्रीव्यू",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(150.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black)
+                                        .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
                                 )
                             }
-                            AsyncImage(
-                                model = editReelImgReq,
-                                contentDescription = "रील प्रीव्यू",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(150.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.Black)
-                                    .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
-                            )
                         }
                         OutlinedButton(
                             onClick = {

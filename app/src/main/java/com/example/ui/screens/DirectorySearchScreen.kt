@@ -55,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,13 +79,16 @@ import com.example.model.MemberGender
 import com.example.model.SamajMember
 import com.example.model.WorkType
 import com.example.ui.components.AllIndiaGenderCountOnlyCard
+import com.example.ui.components.FullScreenProfileImageDialog
 import com.example.ui.components.SamajEmptyStateCard
 import com.example.ui.components.SamajLoadingIndicator
+import com.example.ui.components.ProfileImageViewerPayload
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.MemberVerificationBadge
 import com.example.ui.components.SuperAdminIdentity
 import com.example.ui.components.SuperAdminVerifiedBadge
 import com.example.ui.components.UgcThreeDotsMenuButton
+import com.example.ui.components.openProfileImageViewer
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
 import com.example.ui.theme.DeepMaroon
@@ -123,6 +128,16 @@ fun DirectorySearchScreen(
 ) {
     var locallyBlockedIds by remember { mutableStateOf(setOf<String>()) }
     var filtersExpanded by remember { mutableStateOf(false) }
+    var fullScreenProfileImage by remember { mutableStateOf<ProfileImageViewerPayload?>(null) }
+    val directoryContext = LocalContext.current
+
+    fullScreenProfileImage?.let { viewer ->
+        FullScreenProfileImageDialog(
+            imageUrl = viewer.imageUrl,
+            userName = viewer.userName,
+            onDismiss = { fullScreenProfileImage = null }
+        )
+    }
     val activeFilterCount = listOfNotNull(
         uiState.filterAreaType,
         uiState.filterState,
@@ -536,6 +551,13 @@ fun DirectorySearchScreen(
                             onStartVoiceCall = { onStartVoiceCall(member) },
                             onStartVideoCall = { onStartVideoCall(member) },
                             onViewBioCard = { onInspectMemberBio(member) },
+                            onAvatarClick = {
+                                openProfileImageViewer(
+                                    context = directoryContext,
+                                    imageUrl = member.photoStatusLabel,
+                                    userName = member.fullName
+                                ) { fullScreenProfileImage = it }
+                            },
                             onReportMember = { reason -> onReportMember(member, reason) },
                             onBlockMember = {
                                 locallyBlockedIds = locallyBlockedIds + member.uid
@@ -564,13 +586,26 @@ fun DirectorySearchScreen(
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        RoyalMemberAvatar(
-                            initials = m.avatarInitials,
-                            size = 56.dp,
-                            isVerified = m.isVerifiedMember,
-                            avatarStyleId = m.avatarStyleId,
-                            photoUrl = m.photoStatusLabel
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    openProfileImageViewer(
+                                        context = directoryContext,
+                                        imageUrl = m.photoStatusLabel,
+                                        userName = m.fullName
+                                    ) { fullScreenProfileImage = it }
+                                }
+                                .testTag("member_bio_modal_avatar_button")
+                        ) {
+                            RoyalMemberAvatar(
+                                initials = m.avatarInitials,
+                                size = 56.dp,
+                                isVerified = m.isVerifiedMember,
+                                avatarStyleId = m.avatarStyleId,
+                                photoUrl = m.photoStatusLabel
+                            )
+                        }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -966,6 +1001,7 @@ private fun _DirectoryMemberCard(
     onStartVoiceCall: () -> Unit = {},
     onStartVideoCall: () -> Unit = {},
     onViewBioCard: () -> Unit,
+    onAvatarClick: () -> Unit = {},
     onReportMember: (String) -> Unit = {},
     onBlockMember: () -> Unit = {}
 ) {
@@ -981,13 +1017,21 @@ private fun _DirectoryMemberCard(
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RoyalMemberAvatar(
-                    initials = member.avatarInitials,
-                    size = 42.dp,
-                    isVerified = member.isVerifiedMember,
-                    avatarStyleId = member.avatarStyleId,
-                    photoUrl = member.photoStatusLabel
-                )
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable { onAvatarClick() }
+                        .testTag("directory_member_avatar_${member.uid}")
+                ) {
+                    RoyalMemberAvatar(
+                        initials = member.avatarInitials,
+                        size = 42.dp,
+                        isVerified = member.isVerifiedMember,
+                        avatarStyleId = member.avatarStyleId,
+                        photoUrl = member.photoStatusLabel
+                    )
+                }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     // Row 1: Name + Compact Area Pill + Menu

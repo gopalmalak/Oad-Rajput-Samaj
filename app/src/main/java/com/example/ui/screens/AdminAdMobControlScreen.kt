@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,11 +25,15 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -102,13 +108,54 @@ fun AdminAdMobControlCard(
     var cooldownMinutesInput by remember(remoteConfig.autoRecoveryCooldownMinutes) {
         mutableStateOf(remoteConfig.safeCooldownMinutes().toString())
     }
+    var interstitialUseMinutes by remember(remoteConfig.interstitialCooldownSeconds) {
+        val sec = remoteConfig.safeInterstitialCooldownSeconds()
+        mutableStateOf(sec >= 60 && sec % 60 == 0)
+    }
+    var interstitialGapInput by remember(remoteConfig.interstitialCooldownSeconds) {
+        val sec = remoteConfig.safeInterstitialCooldownSeconds()
+        val useMin = sec >= 60 && sec % 60 == 0
+        mutableStateOf(if (useMin) (sec / 60).toString() else sec.toString())
+    }
+    var interstitialClicksInput by remember(remoteConfig.interstitialClickThreshold) {
+        mutableStateOf(remoteConfig.safeInterstitialClickThreshold().toString())
+    }
+    var nativeGapInput by remember(remoteConfig.nativeAdEveryNPosts) {
+        mutableStateOf(remoteConfig.safeNativeAdEveryNPosts().toString())
+    }
+    var bannerRefreshInput by remember(remoteConfig.bannerRefreshSeconds) {
+        mutableStateOf(remoteConfig.safeBannerRefreshSeconds().toString())
+    }
+
     var validationBanner by remember { mutableStateOf<String?>(null) }
+    var isSavingConfig by remember { mutableStateOf(false) }
+    var saveSuccessBanner by remember { mutableStateOf<String?>(null) }
+    var saveErrorBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(saveSuccessBanner) {
+        if (saveSuccessBanner != null) {
+            delay(4000)
+            saveSuccessBanner = null
+        }
+    }
 
     val isBannerIdValid = bannerIdInput.isBlank() || AdConfig.isValidAdUnitId(bannerIdInput)
     val isInterstitialIdValid = interstitialIdInput.isBlank() || AdConfig.isValidAdUnitId(interstitialIdInput)
     val isNativeIdValid = nativeIdInput.isBlank() || AdConfig.isValidAdUnitId(nativeIdInput)
     val parsedCooldown = cooldownMinutesInput.trim().toIntOrNull()
     val isCooldownValid = parsedCooldown != null && parsedCooldown in 5..1440
+
+    val rawInterstitialGap = interstitialGapInput.trim().toIntOrNull()
+    val resolvedInterstitialCooldownSeconds = rawInterstitialGap?.let {
+        if (interstitialUseMinutes) it * 60 else it
+    }
+    val isInterstitialGapValid = resolvedInterstitialCooldownSeconds != null && resolvedInterstitialCooldownSeconds in 10..7200
+    val parsedClickThreshold = interstitialClicksInput.trim().toIntOrNull()
+    val isClickThresholdValid = parsedClickThreshold != null && parsedClickThreshold in 1..50
+    val parsedNativeGap = nativeGapInput.trim().toIntOrNull()
+    val isNativeGapValid = parsedNativeGap != null && parsedNativeGap in 1..50
+    val parsedBannerRefresh = bannerRefreshInput.trim().toIntOrNull()
+    val isBannerRefreshValid = parsedBannerRefresh != null && parsedBannerRefresh in 15..3600
 
     val resolvedStatuses = if (circuitStatuses.isNotEmpty()) {
         circuitStatuses
@@ -275,7 +322,238 @@ fun AdminAdMobControlCard(
             onResetCircuit = { samajViewModel.resetAdCircuitBreakerRemote(AdType.NATIVE) }
         )
 
-        // 3. Auto-Recovery Cooldown & Save / Reset Card
+        // 3. Dynamic Frequency & Timing Controls Card
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.2.dp, HeritageGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ad_control_frequency_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "विज्ञापन आवृत्ति व समय नियंत्रण (Frequency & Timing)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.5.sp,
+                            color = RoyalMaroon
+                        )
+                        Text(
+                            text = "वर्तमान सत्र क्लिक: ${SafeAdManager.getCurrentClickCount()} • पिछला इंटरस्टीशियल: ${SafeAdManager.getSecondsSinceLastInterstitial()}s पहले",
+                            fontSize = 10.5.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+
+                // a) Interstitial Time Gap with Minutes / Seconds Toggle
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "इंटरस्टीशियल समय अंतराल (Time Gap)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RoyalMaroon
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !interstitialUseMinutes,
+                            onClick = {
+                                if (interstitialUseMinutes) {
+                                    val mins = interstitialGapInput.trim().toIntOrNull()
+                                    interstitialUseMinutes = false
+                                    if (mins != null) {
+                                        interstitialGapInput = (mins * 60).coerceIn(10, 7200).toString()
+                                    }
+                                    validationBanner = null
+                                }
+                            },
+                            label = { Text("सेकंड (Sec)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RoyalMaroon,
+                                selectedLabelColor = BrightGold
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ad_control_gap_unit_seconds")
+                        )
+                        FilterChip(
+                            selected = interstitialUseMinutes,
+                            onClick = {
+                                if (!interstitialUseMinutes) {
+                                    val secs = interstitialGapInput.trim().toIntOrNull()
+                                    interstitialUseMinutes = true
+                                    if (secs != null) {
+                                        interstitialGapInput = ((secs + 59) / 60).coerceIn(1, 120).toString()
+                                    }
+                                    validationBanner = null
+                                }
+                            },
+                            label = { Text("मिनट (Min)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RoyalMaroon,
+                                selectedLabelColor = BrightGold
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ad_control_gap_unit_minutes")
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = interstitialGapInput,
+                        onValueChange = { input ->
+                            interstitialGapInput = input.filter { it.isDigit() }.take(4)
+                            validationBanner = null
+                        },
+                        label = {
+                            Text(
+                                if (interstitialUseMinutes) "समय अंतराल (मिनट, 1–120)" else "समय अंतराल (सेकंड, 10–7200)"
+                            )
+                        },
+                        supportingText = {
+                            val secPreview = resolvedInterstitialCooldownSeconds
+                            Text(
+                                text = if (isInterstitialGapValid && secPreview != null) {
+                                    "सहेजा जाएगा: $secPreview सेकंड (डिफ़ॉल्ट 60 सेकंड)"
+                                } else {
+                                    "कृपया 10 से 7200 सेकंड (1–120 मिनट) के बीच मान दर्ज करें।"
+                                },
+                                color = if (isInterstitialGapValid) TextMutedBrown else AlertCrimson,
+                                fontSize = 11.sp
+                            )
+                        },
+                        isError = !isInterstitialGapValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SaffronPrimary,
+                            unfocusedBorderColor = HeritageGold,
+                            focusedContainerColor = WarmSandSurface,
+                            unfocusedContainerColor = CardPureWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ad_control_interstitial_gap_input")
+                    )
+                }
+
+                // b) Interstitial Click Count & c) Native Ad Feed Gap
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = interstitialClicksInput,
+                        onValueChange = { input ->
+                            interstitialClicksInput = input.filter { it.isDigit() }.take(2)
+                            validationBanner = null
+                        },
+                        label = { Text("हर कितने क्लिक पर", fontSize = 11.sp) },
+                        supportingText = {
+                            Text(
+                                text = if (isClickThresholdValid) "क्लिक सीमा (1–50)" else "1–50 दर्ज करें",
+                                color = if (isClickThresholdValid) TextMutedBrown else AlertCrimson,
+                                fontSize = 10.sp
+                            )
+                        },
+                        isError = !isClickThresholdValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SaffronPrimary,
+                            unfocusedBorderColor = HeritageGold,
+                            focusedContainerColor = WarmSandSurface,
+                            unfocusedContainerColor = CardPureWhite
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ad_control_click_threshold_input")
+                    )
+
+                    OutlinedTextField(
+                        value = nativeGapInput,
+                        onValueChange = { input ->
+                            nativeGapInput = input.filter { it.isDigit() }.take(2)
+                            validationBanner = null
+                        },
+                        label = { Text("हर कितनी पोस्ट बाद", fontSize = 11.sp) },
+                        supportingText = {
+                            Text(
+                                text = if (isNativeGapValid) "नेटिव गैप (1–50)" else "1–50 दर्ज करें",
+                                color = if (isNativeGapValid) TextMutedBrown else AlertCrimson,
+                                fontSize = 10.sp
+                            )
+                        },
+                        isError = !isNativeGapValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SaffronPrimary,
+                            unfocusedBorderColor = HeritageGold,
+                            focusedContainerColor = WarmSandSurface,
+                            unfocusedContainerColor = CardPureWhite
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ad_control_native_gap_input")
+                    )
+                }
+
+                // d) Banner Refresh Interval
+                OutlinedTextField(
+                    value = bannerRefreshInput,
+                    onValueChange = { input ->
+                        bannerRefreshInput = input.filter { it.isDigit() }.take(4)
+                        validationBanner = null
+                    },
+                    label = { Text("बैनर रिफ्रेश समय (सेकंड, 15–3600)") },
+                    supportingText = {
+                        Text(
+                            text = if (isBannerRefreshValid) {
+                                "स्क्रीन खुली रहने पर बैनर हर इतने सेकंड में अपडेट होगा।"
+                            } else {
+                                "कृपया 15 से 3600 सेकंड के बीच मान दर्ज करें।"
+                            },
+                            color = if (isBannerRefreshValid) TextMutedBrown else AlertCrimson,
+                            fontSize = 10.5.sp
+                        )
+                    },
+                    isError = !isBannerRefreshValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronPrimary,
+                        unfocusedBorderColor = HeritageGold,
+                        focusedContainerColor = WarmSandSurface,
+                        unfocusedContainerColor = CardPureWhite
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ad_control_banner_refresh_input")
+                )
+            }
+        }
+
+        // 4. Auto-Recovery Cooldown & Save / Reset Card
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = CardPureWhite),
@@ -335,12 +613,15 @@ fun AdminAdMobControlCard(
                         .testTag("ad_control_cooldown_input")
                 )
 
-                if (!validationBanner.isNullOrBlank()) {
+                val displayedError = validationBanner ?: saveErrorBanner
+                if (!displayedError.isNullOrBlank()) {
                     Surface(
                         color = AlertCrimson.copy(alpha = 0.08f),
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ad_control_error_banner")
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),
@@ -349,7 +630,7 @@ fun AdminAdMobControlCard(
                             Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = validationBanner.orEmpty(),
+                                text = displayedError,
                                 color = AlertCrimson,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -358,10 +639,54 @@ fun AdminAdMobControlCard(
                     }
                 }
 
+                if (!saveSuccessBanner.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFFE8F5E9),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.2.dp, EmeraldVerified),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ad_control_success_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = saveSuccessBanner.orEmpty(),
+                                color = Color(0xFF1B5E20),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 Button(
                     onClick = {
+                        validationBanner = null
+                        saveErrorBanner = null
+                        saveSuccessBanner = null
                         if (!isBannerIdValid || !isInterstitialIdValid || !isNativeIdValid) {
                             validationBanner = "अमान्य Ad Unit ID प्रारूप! सही प्रारूप: ca-app-pub-XXXXXXXXXXXXXXXX/XXXXXXXXXX (या खाली छोड़ें)।"
+                            return@Button
+                        }
+                        if (!isInterstitialGapValid || resolvedInterstitialCooldownSeconds == null) {
+                            validationBanner = "कृपया 10 से 7200 सेकंड (1–120 मिनट) के बीच मान्य इंटरस्टीशियल समय अंतराल दर्ज करें।"
+                            return@Button
+                        }
+                        if (!isClickThresholdValid || parsedClickThreshold == null) {
+                            validationBanner = "कृपया 1 से 50 के बीच मान्य क्लिक संख्या दर्ज करें।"
+                            return@Button
+                        }
+                        if (!isNativeGapValid || parsedNativeGap == null) {
+                            validationBanner = "कृपया 1 से 50 के बीच मान्य नेटिव विज्ञापन पोस्ट गैप दर्ज करें।"
+                            return@Button
+                        }
+                        if (!isBannerRefreshValid || parsedBannerRefresh == null) {
+                            validationBanner = "कृपया 15 से 3600 सेकंड के बीच मान्य बैनर रिफ्रेश समय दर्ज करें।"
                             return@Button
                         }
                         if (!isCooldownValid) {
@@ -377,25 +702,62 @@ fun AdminAdMobControlCard(
                             nativeEnabled = remoteConfig.nativeEnabled,
                             nativeAdUnitId = nativeIdInput.trim(),
                             autoRecoveryCooldownMinutes = parsedCooldown ?: 30,
+                            interstitialCooldownSeconds = resolvedInterstitialCooldownSeconds,
+                            interstitialClickThreshold = parsedClickThreshold,
+                            nativeAdEveryNPosts = parsedNativeGap,
+                            bannerRefreshSeconds = parsedBannerRefresh,
                             circuitResetNonce = remoteConfig.circuitResetNonce
                         )
-                        samajViewModel.saveRemoteAdControlConfig(updated)
+                        isSavingConfig = true
+                        samajViewModel.saveRemoteAdControlConfig(updated) { result ->
+                            isSavingConfig = false
+                            result.onSuccess {
+                                val msg = "सेटिंग्स सफलतापूर्वक सेव हो गईं ✅"
+                                saveSuccessBanner = msg
+                                saveErrorBanner = null
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                val msg = "सेव नहीं हो सका: ${err.message ?: "कृपया फिर प्रयास करें"}"
+                                saveErrorBanner = msg
+                                saveSuccessBanner = null
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                    enabled = !isSavingConfig,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalMaroon,
+                        disabledContainerColor = RoyalMaroon.copy(alpha = 0.6f)
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("ad_control_save_btn")
                 ) {
-                    Icon(Icons.Default.Save, contentDescription = null, tint = BrightGold, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "AdMob कॉन्फ़िगरेशन सहेजें",
-                        color = BrightGold,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp
-                    )
+                    if (isSavingConfig) {
+                        CircularProgressIndicator(
+                            color = BrightGold,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "सेव हो रहा है...",
+                            color = BrightGold,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        Icon(Icons.Default.Save, contentDescription = null, tint = BrightGold, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "AdMob कॉन्फ़िगरेशन सहेजें",
+                            color = BrightGold,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
 
                 OutlinedButton(

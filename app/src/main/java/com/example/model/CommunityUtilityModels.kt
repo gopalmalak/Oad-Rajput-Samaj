@@ -200,7 +200,10 @@ data class BloodDonorRecord(
     val isCurrentUser: Boolean = false,
     val memberId: String = id,
     val tehsil: String = cityOrVillage,
-    val allowCall: Boolean = true
+    val allowCall: Boolean = true,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationUpdatedAtMillis: Long = 0L
 ) {
     val name: String get() = donorName
     val isAvailable: Boolean get() = isAvailableNow

@@ -417,10 +417,15 @@ suspend fun loadVideoThumbnailBitmap(
             } else if (cleanUrl.startsWith("http://", ignoreCase = true) ||
                 cleanUrl.startsWith("https://", ignoreCase = true)
             ) {
-                retriever.setDataSource(
-                    cleanUrl,
-                    mapOf("User-Agent" to "OadRajputSamaj-Android/1.0")
-                )
+                val headersSet = runCatching {
+                    retriever.setDataSource(
+                        cleanUrl,
+                        mapOf("User-Agent" to "OadRajputSamaj-Android/1.0")
+                    )
+                }
+                if (headersSet.isFailure) {
+                    retriever.setDataSource(cleanUrl, emptyMap())
+                }
             } else {
                 return@withContext null
             }
@@ -441,9 +446,11 @@ suspend fun loadVideoThumbnailBitmap(
                 }
             }
 
-            // Try 0.5s first to avoid initial black fade-in frames, then fall back to 0s
+            // Try 0.5s, 1s, 0s, then any available sync frame to avoid black fade-ins
             val rawFrame = runCatching { extractFrame(500_000L) }.getOrNull()
+                ?: runCatching { extractFrame(1_000_000L) }.getOrNull()
                 ?: runCatching { extractFrame(0L) }.getOrNull()
+                ?: runCatching { retriever.getFrameAtTime(-1L) }.getOrNull()
                 ?: return@withContext null
 
             val scaledBitmap = if (rawFrame.width > targetMaxPx || rawFrame.height > targetMaxPx) {
@@ -491,16 +498,25 @@ fun VideoFrameThumbnailImage(
     videoUrl: String,
     contentDescription: String?,
     modifier: Modifier = Modifier,
+    thumbnailUrl: String = "",
     contentScale: ContentScale = ContentScale.Crop,
     colorFilter: androidx.compose.ui.graphics.ColorFilter? = null,
     maxSizePx: Int = 480,
     showPlayIconOverlay: Boolean = false
 ) {
     val context = LocalContext.current
+    val cleanThumbUrl = remember(thumbnailUrl) { thumbnailUrl.trim() }
+    val hasRemoteThumb = remember(cleanThumbUrl) { isRenderableMediaUrl(cleanThumbUrl) }
+    var thumbLoadFailed by remember(cleanThumbUrl) { mutableStateOf(false) }
+
     val cleanUrl = remember(videoUrl) { videoUrl.trim() }
     val cacheKey = remember(cleanUrl, maxSizePx) { "$cleanUrl|$maxSizePx" }
+    val useRemoteThumb = hasRemoteThumb && !thumbLoadFailed
+
     var frameBitmap by remember(cacheKey) { mutableStateOf(VideoThumbnailCache.get(cacheKey)) }
-    var isLoading by remember(cacheKey) { mutableStateOf(frameBitmap == null && cleanUrl.isNotBlank()) }
+    var isLoading by remember(cacheKey, useRemoteThumb) {
+        mutableStateOf(!useRemoteThumb && frameBitmap == null && cleanUrl.isNotBlank())
+    }
 
     androidx.compose.runtime.DisposableEffect(cacheKey) {
         onDispose {
@@ -508,7 +524,11 @@ fun VideoFrameThumbnailImage(
         }
     }
 
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(cacheKey, useRemoteThumb) {
+        if (useRemoteThumb) {
+            isLoading = false
+            return@LaunchedEffect
+        }
         if (cleanUrl.isBlank()) {
             frameBitmap = null
             isLoading = false
@@ -527,13 +547,29 @@ fun VideoFrameThumbnailImage(
     }
 
     Box(
-        modifier = modifier.background(
-            Brush.verticalGradient(listOf(Color(0xFF24090E), Color(0xFF120507)))
-        ),
+        modifier = modifier.background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
         val currentBitmap = frameBitmap?.takeIf { !it.isRecycled }
-        if (currentBitmap != null) {
+        if (useRemoteThumb) {
+            val req = remember(cleanThumbUrl, maxSizePx) {
+                buildBoundedImageRequest(
+                    context = context,
+                    url = cleanThumbUrl,
+                    maxWidthPx = maxSizePx,
+                    maxHeightPx = maxSizePx,
+                    preferRgb565 = true
+                )
+            }
+            AsyncImage(
+                model = req,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                colorFilter = colorFilter,
+                onError = { thumbLoadFailed = true },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (currentBitmap != null) {
             Image(
                 bitmap = currentBitmap.asImageBitmap(),
                 contentDescription = contentDescription,
@@ -543,8 +579,8 @@ fun VideoFrameThumbnailImage(
             )
         } else if (isLoading) {
             CircularProgressIndicator(
-                color = BrightGold.copy(alpha = 0.85f),
-                strokeWidth = 2.dp,
+                color = Color.White.copy(alpha = 0.85f),
+                strokeWidth = 2.2.dp,
                 modifier = Modifier.size(22.dp)
             )
         } else {
@@ -556,7 +592,7 @@ fun VideoFrameThumbnailImage(
             )
         }
 
-        if (showPlayIconOverlay && currentBitmap != null) {
+        if (showPlayIconOverlay && (useRemoteThumb || currentBitmap != null)) {
             Surface(
                 shape = CircleShape,
                 color = Color.Black.copy(alpha = 0.45f),
@@ -749,6 +785,7 @@ private fun isBase64String(s: String): Boolean {
 fun InAppVideoPlayerBox(
     videoUrl: String,
     modifier: Modifier = Modifier,
+    thumbnailUrl: String = "",
     autoPlay: Boolean = true,
     loop: Boolean = true,
     showControls: Boolean = true,
@@ -769,6 +806,7 @@ fun InAppVideoPlayerBox(
 
     var retryAttempt by remember(cleanUrl) { mutableStateOf(0) }
     var isBuffering by remember(cleanUrl, retryAttempt) { mutableStateOf(cleanUrl.isNotBlank()) }
+    var isPlayerReady by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var isStalled by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var hasRenderedFirstFrame by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var isUserPaused by remember(cleanUrl) { mutableStateOf(!autoPlay) }
@@ -868,17 +906,17 @@ fun InAppVideoPlayerBox(
                 if (playbackState == Player.STATE_READY) {
                     hasError = false
                     isBuffering = false
+                    isPlayerReady = true
                     isStalled = false
                     currentOnBufferingChanged?.invoke(false)
-                    if (player.videoSize.width > 0 && player.videoSize.height > 0 && player.isPlaying) {
+                    if (player.videoSize.width > 0 && player.videoSize.height > 0) {
                         hasRenderedFirstFrame = true
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (loop) {
                         isUserPaused = false
                         runCatching {
-                            player.seekTo(0)
-                            player.prepare()
+                            player.seekTo(0L)
                             player.playWhenReady = isLifecycleResumed
                             if (isLifecycleResumed) {
                                 player.play()
@@ -888,11 +926,14 @@ fun InAppVideoPlayerBox(
                         isUserPaused = true
                         currentOnPlayStateChanged?.invoke(false)
                     }
+                } else if (playbackState == Player.STATE_IDLE) {
+                    isPlayerReady = false
                 }
             }
 
             override fun onRenderedFirstFrame() {
                 hasRenderedFirstFrame = true
+                isPlayerReady = true
                 isBuffering = false
                 isStalled = false
                 hasError = false
@@ -905,8 +946,9 @@ fun InAppVideoPlayerBox(
                     if (ratio.isFinite() && ratio > 0f) {
                         currentOnVideoAspectRatioChanged?.invoke(ratio)
                     }
-                    if (player.playbackState == Player.STATE_READY && player.isPlaying) {
+                    if (player.playbackState == Player.STATE_READY) {
                         hasRenderedFirstFrame = true
+                        isPlayerReady = true
                         isBuffering = false
                         isStalled = false
                     }
@@ -917,6 +959,7 @@ fun InAppVideoPlayerBox(
                 currentOnPlayStateChanged?.invoke(playing)
                 if (playing && player.playbackState == Player.STATE_READY) {
                     isBuffering = false
+                    isPlayerReady = true
                     if (player.videoSize.width > 0 && player.videoSize.height > 0) {
                         hasRenderedFirstFrame = true
                     }
@@ -926,6 +969,7 @@ fun InAppVideoPlayerBox(
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 Log.e("InAppVideoPlayerBox", "ExoPlayer playback error (${error.errorCodeName}): ${error.message}", error)
                 hasError = true
+                isPlayerReady = false
                 isBuffering = false
                 hasRenderedFirstFrame = false
                 currentOnBufferingChanged?.invoke(false)
@@ -937,12 +981,13 @@ fun InAppVideoPlayerBox(
             val currentState = player.playbackState
             if (currentState == Player.STATE_READY) {
                 hasError = false
+                isPlayerReady = true
                 isBuffering = false
-                if (player.videoSize.width > 0 && player.videoSize.height > 0 && player.isPlaying) {
+                if (player.videoSize.width > 0 && player.videoSize.height > 0) {
                     hasRenderedFirstFrame = true
                 }
             } else if (currentState == Player.STATE_ENDED && loop) {
-                player.seekTo(0)
+                player.seekTo(0L)
                 player.playWhenReady = !isUserPaused && isLifecycleResumed
                 if (!isUserPaused && isLifecycleResumed) {
                     player.play()
@@ -1052,10 +1097,10 @@ fun InAppVideoPlayerBox(
     }
 
     // Detect prolonged buffering stalls so users always get a visible Reload option
-    LaunchedEffect(cleanUrl, retryAttempt, shouldPlay, isBuffering, hasRenderedFirstFrame, hasError) {
-        if (!hasError && cleanUrl.isNotBlank() && shouldPlay && (isBuffering || !hasRenderedFirstFrame)) {
-            kotlinx.coroutines.delay(6_000L)
-            if (!hasError && shouldPlay && (isBuffering || !hasRenderedFirstFrame)) {
+    LaunchedEffect(cleanUrl, retryAttempt, shouldPlay, isBuffering, isPlayerReady, hasRenderedFirstFrame, hasError) {
+        if (!hasError && cleanUrl.isNotBlank() && shouldPlay && isBuffering && !isPlayerReady && !hasRenderedFirstFrame) {
+            kotlinx.coroutines.delay(10_000L)
+            if (!hasError && shouldPlay && isBuffering && !isPlayerReady && !hasRenderedFirstFrame) {
                 isStalled = true
             }
         } else {
@@ -1065,6 +1110,7 @@ fun InAppVideoPlayerBox(
 
     val triggerManualReload = {
         hasError = false
+        isPlayerReady = false
         isBuffering = true
         isStalled = false
         hasRenderedFirstFrame = false
@@ -1082,11 +1128,12 @@ fun InAppVideoPlayerBox(
         modifier = modifier.background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        // Real decoded video thumbnail backdrop so the preview box is NEVER blank/black
-        // while buffering, paused at 0s, or rebinding TextureView after lifecycle changes.
+        // Real decoded video thumbnail backdrop shown only until the video first frame renders
+        // (or on error) so scrolling never flashes a dark frame or static text card.
         if (cleanUrl.isNotBlank() && (!hasRenderedFirstFrame || hasError)) {
             VideoFrameThumbnailImage(
                 videoUrl = cleanUrl,
+                thumbnailUrl = thumbnailUrl,
                 contentDescription = null,
                 contentScale = if (resizeModeFit) ContentScale.Fit else ContentScale.Crop,
                 maxSizePx = 720,
@@ -1101,8 +1148,16 @@ fun InAppVideoPlayerBox(
                     val inflated = runCatching {
                         android.view.LayoutInflater.from(ctx)
                             .inflate(com.example.R.layout.view_reel_player_texture, null) as PlayerView
+                    }.onFailure { err ->
+                        Log.w("InAppVideoPlayerBox", "TextureView PlayerView inflate fallback: ${err.message}")
                     }.getOrElse {
-                        PlayerView(ctx)
+                        runCatching {
+                            val themedCtx = android.view.ContextThemeWrapper(ctx, com.example.R.style.Theme_MyApplication)
+                            android.view.LayoutInflater.from(themedCtx)
+                                .inflate(com.example.R.layout.view_reel_player_texture, null) as PlayerView
+                        }.getOrElse {
+                            PlayerView(ctx)
+                        }
                     }
                     inflated.apply {
                         layoutParams = android.view.ViewGroup.LayoutParams(
@@ -1141,12 +1196,11 @@ fun InAppVideoPlayerBox(
         }
 
         val showLoadingSpinner = !hasError && cleanUrl.isNotBlank() &&
-            shouldPlay && (isBuffering || !hasRenderedFirstFrame)
+            shouldPlay && isBuffering && !isPlayerReady && !hasRenderedFirstFrame
         if (showLoadingSpinner) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.20f))
                     .testTag("reel_loading_spinner"),
                 contentAlignment = Alignment.Center
             ) {

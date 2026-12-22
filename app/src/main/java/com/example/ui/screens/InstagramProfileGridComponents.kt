@@ -596,24 +596,36 @@ private fun _VerticalReelGridItem(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             val gridContext = LocalContext.current
-            val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-            val isVideoReel = remember(reel.mediaUrl, reel.mediaType, gridContext) {
-                isVideoMediaUrl(reel.mediaUrl, reel.mediaType, gridContext)
+            val effectiveReelMediaUrl = remember(reel.id, reel.videoUrl, reel.mediaUrl) {
+                reel.videoUrl.ifBlank { reel.mediaUrl }.trim()
+            }
+            val hasRealReelMedia = isRenderableMediaUrl(effectiveReelMediaUrl)
+            val hasThumbnailUrl = isRenderableMediaUrl(reel.thumbnailUrl)
+            val isVideoReel = remember(reel.id, effectiveReelMediaUrl, reel.videoUrl, reel.mediaType, gridContext) {
+                reel.videoUrl.isNotBlank() || isVideoMediaUrl(effectiveReelMediaUrl, reel.mediaType, gridContext)
             }
             if (hasRealReelMedia && !isVideoReel) {
                 RobustRemoteMediaImage(
-                    url = reel.mediaUrl,
+                    url = effectiveReelMediaUrl,
                     contentDescription = reel.reelTitleHindi,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (hasRealReelMedia && isVideoReel) {
                 com.example.ui.components.VideoFrameThumbnailImage(
-                    videoUrl = reel.mediaUrl,
+                    videoUrl = effectiveReelMediaUrl,
+                    thumbnailUrl = reel.thumbnailUrl,
                     contentDescription = reel.reelTitleHindi.ifBlank { "वीडियो रील" },
                     contentScale = ContentScale.Crop,
                     maxSizePx = 420,
                     showPlayIconOverlay = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (hasThumbnailUrl) {
+                RobustRemoteMediaImage(
+                    url = reel.thumbnailUrl,
+                    contentDescription = reel.reelTitleHindi.ifBlank { "वीडियो रील" },
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (reel.useMaaJasmaPhoto) {
@@ -1418,9 +1430,12 @@ private fun _SingleReelDetailDialog(
         ) {
             // Background Media / Video / Murti / Theme + Saved Filter, Overlays & Streaming Music
             val detailContext = LocalContext.current
-            val hasRealReelMedia = isRenderableMediaUrl(reel.mediaUrl)
-            val isReelVideo = remember(reel.mediaUrl, reel.mediaType, detailContext) {
-                isVideoMediaUrl(reel.mediaUrl, reel.mediaType, detailContext)
+            val effectiveReelMediaUrl = remember(reel.id, reel.videoUrl, reel.mediaUrl) {
+                reel.videoUrl.ifBlank { reel.mediaUrl }.trim()
+            }
+            val hasRealReelMedia = isRenderableMediaUrl(effectiveReelMediaUrl)
+            val isReelVideo = remember(reel.id, effectiveReelMediaUrl, reel.videoUrl, reel.mediaType, detailContext) {
+                reel.videoUrl.isNotBlank() || isVideoMediaUrl(effectiveReelMediaUrl, reel.mediaType, detailContext)
             }
             val hasReelMusic = reel.audioPreviewUrl.isNotBlank()
             var isProfileReelMusicMuted by remember(reel.id) { mutableStateOf(false) }
@@ -1437,9 +1452,10 @@ private fun _SingleReelDetailDialog(
                 )
             }
             if (hasRealReelMedia && isReelVideo) {
-                androidx.compose.runtime.key(reel.id, reel.mediaUrl) {
+                androidx.compose.runtime.key(reel.id, effectiveReelMediaUrl) {
                     InAppVideoPlayerBox(
-                        videoUrl = reel.mediaUrl,
+                        videoUrl = effectiveReelMediaUrl,
+                        thumbnailUrl = reel.thumbnailUrl,
                         autoPlay = true,
                         loop = true,
                         showControls = true,
@@ -1460,7 +1476,7 @@ private fun _SingleReelDetailDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     RobustRemoteMediaImage(
-                        url = reel.mediaUrl,
+                        url = effectiveReelMediaUrl,
                         contentDescription = reel.reelTitleHindi,
                         contentScale = ContentScale.Fit,
                         colorFilter = reelFilter.toColorFilter(),
@@ -1714,7 +1730,7 @@ private fun _SingleReelDetailDialog(
                 editedMediaUri = uri.toString()
             }
         }
-        val previewMediaUrl = editedMediaUri ?: reel.mediaUrl
+        val previewMediaUrl = editedMediaUri ?: reel.videoUrl.ifBlank { reel.mediaUrl }
 
         Dialog(onDismissRequest = { showEditReelDialog = false }) {
             Surface(
@@ -1737,29 +1753,50 @@ private fun _SingleReelDetailDialog(
                     )
                     if (isRenderableMediaUrl(previewMediaUrl)) {
                         val reelPreviewCtx = LocalContext.current
-                        val reelPreviewReq = remember(previewMediaUrl) {
-                            com.example.ui.components.buildBoundedImageRequest(
-                                context = reelPreviewCtx,
-                                url = previewMediaUrl,
-                                maxWidthPx = 720,
-                                maxHeightPx = 720
+                        val previewIsVideo = remember(previewMediaUrl, reel.mediaType, reelPreviewCtx) {
+                            isVideoMediaUrl(previewMediaUrl, if (editedMediaUri == null) reel.mediaType else null, reelPreviewCtx)
+                        }
+                        if (previewIsVideo) {
+                            com.example.ui.components.VideoFrameThumbnailImage(
+                                videoUrl = previewMediaUrl,
+                                thumbnailUrl = if (editedMediaUri == null) reel.thumbnailUrl else "",
+                                contentDescription = "रील प्रीव्यू",
+                                contentScale = ContentScale.Fit,
+                                maxSizePx = 720,
+                                showPlayIconOverlay = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black)
+                                    .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
+                            )
+                        } else {
+                            val reelPreviewReq = remember(previewMediaUrl) {
+                                com.example.ui.components.buildBoundedImageRequest(
+                                    context = reelPreviewCtx,
+                                    url = previewMediaUrl,
+                                    maxWidthPx = 720,
+                                    maxHeightPx = 720
+                                )
+                            }
+                            AsyncImage(
+                                model = reelPreviewReq,
+                                contentDescription = "रील प्रीव्यू",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black)
+                                    .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
                             )
                         }
-                        AsyncImage(
-                            model = reelPreviewReq,
-                            contentDescription = "रील प्रीव्यू",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(130.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
-                        )
                     }
                     OutlinedButton(
                         onClick = {
                             imagePickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -1769,7 +1806,7 @@ private fun _SingleReelDetailDialog(
                         Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (editedMediaUri != null) "नई इमेज चुनी गई (बदलें)" else "रील इमेज/कवर बदलें",
+                            text = if (editedMediaUri != null) "नया मीडिया चुना गया (बदलें)" else "रील फोटो / वीडियो बदलें",
                             fontWeight = FontWeight.Bold,
                             color = RoyalMaroon,
                             fontSize = 12.5.sp

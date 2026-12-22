@@ -4,6 +4,7 @@ import android.app.Activity
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import com.example.BuildConfig
+import com.example.utils.LiveGpsLocationHelper
 import java.util.concurrent.ConcurrentHashMap
 import com.example.model.AdminAuditLogEntry
 import com.example.model.AdminDataExportReport
@@ -1528,11 +1529,11 @@ class SamajViewModel : ViewModel() {
             }
         }
         activeListenerJobs += launchSafeSync {
-            repo.observeAdControlConfig().collect { cfg ->
+            appContextRef?.let { ctx ->
+                com.example.ui.components.AdConfigManager.startListening(ctx)
+            }
+            com.example.ui.components.AdConfigManager.configFlow.collect { cfg ->
                 _uiState.update { it.copy(adControlConfig = cfg) }
-                appContextRef?.let { ctx ->
-                    com.example.ui.components.SafeAdManager.applyRemoteConfig(ctx, cfg)
-                }
             }
         }
         activeListenerJobs += launchSafeSync {
@@ -5425,41 +5426,70 @@ class SamajViewModel : ViewModel() {
             viewModelScope.launch {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = initialReelMediaType
-                if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
-                    val uri = runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
-                    if (uri != null) {
-                        repo.uploadSocialMedia(uri, "reels_media", uid).onSuccess { (uploadedUrl, detectedType) ->
-                            finalMediaUrl = uploadedUrl
-                            finalMediaType = detectedType
-                        }.onFailure { err ->
-                            finalMediaUrl = ""
-                            finalMediaType = "TEXT"
-                            _uiState.update {
-                                it.copy(statusBannerMessage = "⚠️ रील मीडिया अपलोड त्रुटि: ${err.localizedMessage ?: "नेटवर्क जाँचें"}")
-                            }
-                        }
+                var finalThumbnailUrl = ""
+                var uploadFailedError: String? = null
+                val localUri = if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
+                    runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
+                } else null
+
+                if (localUri != null) {
+                    repo.uploadSocialMedia(localUri, "reels_media", uid).onSuccess { (uploadedUrl, detectedType) ->
+                        finalMediaUrl = uploadedUrl
+                        finalMediaType = detectedType
+                    }.onFailure { err ->
+                        uploadFailedError = err.localizedMessage ?: "नेटवर्क या स्टोरेज अनुमति जाँचें"
+                    }
+                    if (uploadFailedError == null && finalMediaType.equals("VIDEO", ignoreCase = true)) {
+                        finalThumbnailUrl = runCatching {
+                            repo.extractAndUploadVideoThumbnail(localUri, "reels_media", uid)
+                        }.getOrDefault("")
                     }
                 }
+
+                if (uploadFailedError != null) {
+                    // Never save a broken empty-media reel to Firestore when upload fails!
+                    _uiState.update { state ->
+                        state.copy(
+                            reels = state.reels.filterNot { it.id == reelId },
+                            statusBannerMessage = "⚠️ रील मीडिया अपलोड नहीं हो सका: $uploadFailedError"
+                        )
+                    }
+                    return@launch
+                }
+
+                val finalVideoUrl = if (finalMediaType.equals("VIDEO", ignoreCase = true)) finalMediaUrl else ""
                 val finalReel = newReel.copy(
                     mediaUrl = finalMediaUrl,
                     mediaType = finalMediaType,
+                    videoUrl = finalVideoUrl,
+                    thumbnailUrl = finalThumbnailUrl,
                     useMaaJasmaPhoto = useMaaJasmaPhoto && finalMediaUrl.isBlank()
                 )
-                repo.createReel(uid, finalReel, finalMediaUrl, finalMediaType)
-                webSocketManager.publishEvent(
-                    RealtimeSyncEvent(
-                        type = RealtimeEventType.REEL_UPDATED,
-                        entityId = reelId,
-                        senderUid = uid,
-                        summaryHindi = "नई समाज रील प्रकाशित"
-                    )
-                )
-                _uiState.update { state ->
-                    state.copy(
-                        reels = state.reels.map { r -> if (r.id == reelId) finalReel else r },
-                        statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
-                    )
-                }
+                repo.createReel(uid, finalReel, finalMediaUrl, finalMediaType, finalThumbnailUrl)
+                    .onSuccess {
+                        webSocketManager.publishEvent(
+                            RealtimeSyncEvent(
+                                type = RealtimeEventType.REEL_UPDATED,
+                                entityId = reelId,
+                                senderUid = uid,
+                                summaryHindi = "नई समाज रील प्रकाशित"
+                            )
+                        )
+                        _uiState.update { state ->
+                            state.copy(
+                                reels = state.reels.map { r -> if (r.id == reelId) finalReel else r },
+                                statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { state ->
+                            state.copy(
+                                reels = state.reels.filterNot { it.id == reelId },
+                                statusBannerMessage = "⚠️ रील सेव करने में त्रुटि: ${err.localizedMessage ?: "पुनः प्रयास करें"}"
+                            )
+                        }
+                    }
             }
         }
     }
@@ -5480,6 +5510,8 @@ class SamajViewModel : ViewModel() {
         val cleanCap = sanitizeProfanity(com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(caption))
         val cleanAudio = audioTrack.trim()
         val cleanNewMedia = newMediaUri?.trim()
+        val optimisticIsVideo = !cleanNewMedia.isNullOrBlank() &&
+            com.example.ui.components.isVideoMediaUrl(cleanNewMedia, null, appContextRef)
         _uiState.update { state ->
             state.copy(
                 reels = state.reels.map { reel ->
@@ -5489,6 +5521,16 @@ class SamajViewModel : ViewModel() {
                             captionHindi = cleanCap.ifBlank { reel.captionHindi },
                             audioTrackName = cleanAudio.ifBlank { reel.audioTrackName },
                             mediaUrl = cleanNewMedia ?: reel.mediaUrl,
+                            videoUrl = when {
+                                cleanNewMedia.isNullOrBlank() -> reel.videoUrl
+                                optimisticIsVideo -> cleanNewMedia
+                                else -> ""
+                            },
+                            mediaType = when {
+                                cleanNewMedia.isNullOrBlank() -> reel.mediaType
+                                optimisticIsVideo -> "VIDEO"
+                                else -> "IMAGE"
+                            },
                             useMaaJasmaPhoto = if (!cleanNewMedia.isNullOrBlank()) false else reel.useMaaJasmaPhoto
                         )
                     } else reel
@@ -5506,14 +5548,24 @@ class SamajViewModel : ViewModel() {
             viewModelScope.launch {
                 var finalMediaUrl: String? = cleanNewMedia
                 var finalMediaType: String? = null
+                var finalThumbnailUrl: String? = null
                 if (!cleanNewMedia.isNullOrBlank() && (cleanNewMedia.startsWith("content://") || cleanNewMedia.startsWith("file://"))) {
                     val uri = runCatching { android.net.Uri.parse(cleanNewMedia) }.getOrNull()
                     if (uri != null) {
                         repo.uploadSocialMedia(uri, "reels_media", uid).onSuccess { (uploadedUrl, detectedType) ->
                             finalMediaUrl = uploadedUrl
                             finalMediaType = detectedType
-                        }.onFailure {
+                        }.onFailure { err ->
                             finalMediaUrl = null
+                            _uiState.update {
+                                it.copy(statusBannerMessage = "⚠️ रील मीडिया अपलोड त्रुटि: ${err.localizedMessage ?: "नेटवर्क जाँचें"}")
+                            }
+                            return@launch
+                        }
+                        if (finalMediaType.equals("VIDEO", ignoreCase = true)) {
+                            finalThumbnailUrl = runCatching {
+                                repo.extractAndUploadVideoThumbnail(uri, "reels_media", uid)
+                            }.getOrNull()?.takeIf { it.isNotBlank() }
                         }
                     }
                 }
@@ -5523,20 +5575,26 @@ class SamajViewModel : ViewModel() {
                     captionHindi = cleanCap,
                     audioTrackName = cleanAudio,
                     mediaUrl = finalMediaUrl,
-                    mediaType = finalMediaType
+                    mediaType = finalMediaType,
+                    thumbnailUrl = finalThumbnailUrl
                 ).onSuccess {
-                    if (finalMediaUrl != null) {
-                        _uiState.update { state ->
-                            state.copy(
-                                reels = state.reels.map { r ->
-                                    if (r.id == reelId) r.copy(
-                                        mediaUrl = finalMediaUrl ?: r.mediaUrl,
-                                        mediaType = finalMediaType ?: r.mediaType
-                                    ) else r
-                                },
-                                statusBannerMessage = "✅ रील सफलतापूर्वक अपडेट हो गई!"
-                            )
-                        }
+                    _uiState.update { state ->
+                        state.copy(
+                            reels = state.reels.map { r ->
+                                if (r.id == reelId) {
+                                    val updatedUrl = finalMediaUrl ?: r.mediaUrl
+                                    val updatedType = finalMediaType ?: r.mediaType
+                                    val updatedVideoUrl = if (updatedType.equals("VIDEO", ignoreCase = true)) updatedUrl else r.videoUrl
+                                    r.copy(
+                                        mediaUrl = updatedUrl,
+                                        videoUrl = updatedVideoUrl,
+                                        mediaType = updatedType,
+                                        thumbnailUrl = finalThumbnailUrl ?: r.thumbnailUrl
+                                    )
+                                } else r
+                            },
+                            statusBannerMessage = "✅ रील सफलतापूर्वक अपडेट हो गई!"
+                        )
                     }
                 }.onFailure { err ->
                     _uiState.update {
@@ -5840,7 +5898,17 @@ class SamajViewModel : ViewModel() {
         val uid = _uiState.value.firebaseAuthUid ?: currentUser.uid
         val ownRecord = updatedDonors.firstOrNull { it.isCurrentUser || it.memberId == currentUser.uid }
         if (repo != null && uid.isNotBlank() && ownRecord != null) {
-            viewModelScope.launch { repo.upsertBloodDonor(uid, ownRecord.copy(memberId = uid)) }
+            val validCoords = LiveGpsLocationHelper.isValidNonZeroCoord(
+                currentUser.latitude,
+                currentUser.longitude
+            )
+            val syncedRecord = ownRecord.copy(
+                memberId = uid,
+                latitude = if (validCoords) currentUser.latitude else null,
+                longitude = if (validCoords) currentUser.longitude else null,
+                locationUpdatedAtMillis = if (validCoords) currentUser.locationUpdatedAtMillis else 0L
+            )
+            viewModelScope.launch { repo.upsertBloodDonor(uid, syncedRecord) }
         }
     }
 
@@ -7910,6 +7978,7 @@ class SamajViewModel : ViewModel() {
     }
 
     fun updateLiveUserGpsLocation(latitude: Double, longitude: Double, landmarkHindi: String) {
+        if (!LiveGpsLocationHelper.isValidNonZeroCoord(latitude, longitude)) return
         val resolvedLabel = landmarkHindi.ifBlank {
             val u = _uiState.value.currentUser
             listOf(u.villageOrWard, u.tehsilOrCity, u.district)
@@ -8704,26 +8773,35 @@ class SamajViewModel : ViewModel() {
     // =========================================================================
     // ADMOB REMOTE CONTROL & CIRCUIT BREAKER ACTIONS (admin_config/ad_control)
     // =========================================================================
-    fun saveRemoteAdControlConfig(config: RemoteAdControlConfig) {
-        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
+    fun saveRemoteAdControlConfig(
+        config: RemoteAdControlConfig,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: run {
+            onResult?.invoke(Result.failure(IllegalStateException("सर्वर से कनेक्शन उपलब्ध नहीं है।")))
+            return
+        }
         val adminUid = currentAdminOrSuperUid()
         viewModelScope.launch {
-            repo.saveAdControlConfig(config, adminUid).onSuccess {
+            val result = repo.saveAdControlConfig(config, adminUid)
+            result.onSuccess {
                 val safeCfg = config.copy(
                     bannerAdUnitId = config.bannerAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
                     interstitialAdUnitId = config.interstitialAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
                     nativeAdUnitId = config.nativeAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
                     autoRecoveryCooldownMinutes = config.safeCooldownMinutes(),
+                    interstitialCooldownSeconds = config.safeInterstitialCooldownSeconds(),
+                    interstitialClickThreshold = config.safeInterstitialClickThreshold(),
+                    nativeAdEveryNPosts = config.safeNativeAdEveryNPosts(),
+                    bannerRefreshSeconds = config.safeBannerRefreshSeconds(),
                     lastUpdatedByUid = adminUid,
                     lastUpdatedAtMillis = System.currentTimeMillis()
                 )
-                appContextRef?.let { ctx ->
-                    com.example.ui.components.SafeAdManager.applyRemoteConfig(ctx, safeCfg)
-                }
+                com.example.ui.components.AdConfigManager.publishConfig(appContextRef, safeCfg)
                 _uiState.update {
                     it.copy(
                         adControlConfig = safeCfg,
-                        statusBannerMessage = "✅ AdMob रिमोट सेटिंग्स Firestore ('admin_config/ad_control') में सहेजी गईं!"
+                        statusBannerMessage = "✅ सेटिंग्स सफलतापूर्वक सेव हो गईं!"
                     )
                 }
             }.onFailure { err ->
@@ -8731,6 +8809,7 @@ class SamajViewModel : ViewModel() {
                     it.copy(statusBannerMessage = "❌ AdMob सेटिंग्स सहेजने में त्रुटि: ${err.message}")
                 }
             }
+            onResult?.invoke(result)
         }
     }
 
@@ -8912,17 +8991,59 @@ class SamajViewModel : ViewModel() {
         }
     }
 
-    fun saveAnalyticsManualRecord(record: AnalyticsManualRecord) {
+    private var todayAnalyticsObserverJob: Job? = null
+
+    fun startLiveTodayAnalyticsObserver() {
         val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: return
+        todayAnalyticsObserverJob?.cancel()
+        todayAnalyticsObserverJob = viewModelScope.launch {
+            repo.observeTodayDailyAnalytics().collect { todayEntry ->
+                if (todayEntry == null) return@collect
+                _uiState.update { state ->
+                    val snap = state.analyticsSnapshot
+                    val others = snap.dailyTrend.filterNot { it.dateKey == todayEntry.dateKey }
+                    val updatedTrend = (listOf(todayEntry) + others).sortedByDescending { it.dateKey }.take(7)
+                    val previousToday = snap.dailyTrend.firstOrNull { it.dateKey == todayEntry.dateKey }
+                    val bannerDelta = todayEntry.bannerImpressions - (previousToday?.bannerImpressions ?: 0L)
+                    val interstitialDelta = todayEntry.interstitialImpressions - (previousToday?.interstitialImpressions ?: 0L)
+                    val nativeDelta = todayEntry.nativeImpressions - (previousToday?.nativeImpressions ?: 0L)
+                    state.copy(
+                        analyticsSnapshot = snap.copy(
+                            bannerImpressions = (snap.bannerImpressions + bannerDelta).coerceAtLeast(todayEntry.bannerImpressions),
+                            interstitialImpressions = (snap.interstitialImpressions + interstitialDelta).coerceAtLeast(todayEntry.interstitialImpressions),
+                            nativeImpressions = (snap.nativeImpressions + nativeDelta).coerceAtLeast(todayEntry.nativeImpressions),
+                            dailyTrend = updatedTrend,
+                            lastRefreshedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopLiveTodayAnalyticsObserver() {
+        todayAnalyticsObserverJob?.cancel()
+        todayAnalyticsObserverJob = null
+    }
+
+    fun saveAnalyticsManualRecord(
+        record: AnalyticsManualRecord,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
+        val repo = firebaseRepo ?: appContextRef?.let { runCatching { ensureRepo(it) }.getOrNull() } ?: run {
+            onResult?.invoke(Result.failure(IllegalStateException("सर्वर से कनेक्शन उपलब्ध नहीं है।")))
+            return
+        }
         val adminUid = currentAdminOrSuperUid()
         viewModelScope.launch {
-            repo.saveAnalyticsManualRecord(record, adminUid).onSuccess {
+            val result = repo.saveAnalyticsManualRecord(record, adminUid)
+            result.onSuccess {
                 _uiState.update { state ->
                     state.copy(
                         analyticsSnapshot = state.analyticsSnapshot.copy(
                             manualRecord = record.copy(lastUpdatedAtMillis = System.currentTimeMillis())
                         ),
-                        statusBannerMessage = "✅ eCPM, Play Store इंस्टॉल व AdMob भुगतान रिकॉर्ड सहेजे गए!"
+                        statusBannerMessage = "✅ सेटिंग्स सफलतापूर्वक सेव हो गईं!"
                     )
                 }
             }.onFailure { err ->
@@ -8930,6 +9051,7 @@ class SamajViewModel : ViewModel() {
                     it.copy(statusBannerMessage = "❌ रिकॉर्ड सहेजने में त्रुटि: ${err.message}")
                 }
             }
+            onResult?.invoke(result)
         }
     }
 

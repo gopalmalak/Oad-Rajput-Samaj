@@ -727,7 +727,8 @@ fun SamajServiceModuleHostScreen(
                         onDispatchLiveEmergencyToDonor = samajViewModel::dispatchEmergencySignalToBloodDonor,
                         onOpenEmergencyRadar = {
                             samajViewModel.openServiceModule(SamajServiceModule.EMERGENCY_RADAR)
-                        }
+                        },
+                        onLiveLocationUpdated = samajViewModel::updateLiveUserGpsLocation
                     )
                 }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.R
+import com.example.utils.LiveGpsLocationHelper
 import com.example.model.AdminAuditLogEntry
 import com.example.model.AdminRole
 import com.example.model.AppErrorLogEntry
@@ -388,13 +389,8 @@ class FirebaseSamajRepository(context: Context) {
         }
         val isVideo = mimeType.startsWith("video/", ignoreCase = true) ||
             hasVideoTrack ||
-            uriStr.contains("/video/") ||
-            uriStr.endsWith(".mp4") ||
-            uriStr.endsWith(".m4v") ||
-            uriStr.endsWith(".mov") ||
-            uriStr.endsWith(".webm") ||
-            uriStr.endsWith(".3gp") ||
-            uriStr.endsWith(".mkv")
+            lowerContainsVideoHint(uriStr) ||
+            (!mimeType.startsWith("image/", ignoreCase = true) && hasVideoTrackFallback(localUri))
 
         if (isVideo) {
             return try {
@@ -425,6 +421,104 @@ class FirebaseSamajRepository(context: Context) {
         }
 
         return uploadMediaToStorage(localUri, folder, safeUid).map { url -> url to "IMAGE" }
+    }
+
+    private fun lowerContainsVideoHint(uriStr: String): Boolean =
+        uriStr.contains("/video/") ||
+            uriStr.contains("%2fvideo%2f") ||
+            uriStr.contains(".mp4") ||
+            uriStr.contains(".m4v") ||
+            uriStr.contains(".mov") ||
+            uriStr.contains(".webm") ||
+            uriStr.contains(".3gp") ||
+            uriStr.contains(".mkv") ||
+            uriStr.contains(".m3u8")
+
+    private fun hasVideoTrackFallback(localUri: Uri): Boolean = runCatching {
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(appContext, localUri)
+            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Extracts a compact JPEG thumbnail frame from a local video URI and uploads it to Firebase Storage
+     * (falling back to a small JPEG data URI if Storage upload fails) so Reels grids show instant thumbnails.
+     */
+    suspend fun extractAndUploadVideoThumbnail(
+        localUri: Uri,
+        folder: String,
+        uid: String
+    ): String {
+        val safeUid = uid.ifBlank { "member" }
+        val jpegBytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(appContext, localUri)
+                val maxPx = 480
+                fun grab(timeUs: Long): android.graphics.Bitmap? =
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            timeUs,
+                            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            maxPx,
+                            maxPx
+                        )
+                    } else {
+                        retriever.getFrameAtTime(
+                            timeUs,
+                            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        )
+                    }
+                val raw = runCatching { grab(500_000L) }.getOrNull()
+                    ?: runCatching { grab(0L) }.getOrNull()
+                    ?: runCatching { retriever.getFrameAtTime(-1L) }.getOrNull()
+                    ?: return@withContext null
+                val scaled = if (raw.width > maxPx || raw.height > maxPx) {
+                    val scale = maxPx.toFloat() / maxOf(raw.width, raw.height).toFloat()
+                    val tw = (raw.width * scale).toInt().coerceAtLeast(1)
+                    val th = (raw.height * scale).toInt().coerceAtLeast(1)
+                    android.graphics.Bitmap.createScaledBitmap(raw, tw, th, true).also {
+                        if (it !== raw && !raw.isRecycled) raw.recycle()
+                    }
+                } else {
+                    raw
+                }
+                val out = java.io.ByteArrayOutputStream()
+                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
+                if (!scaled.isRecycled) scaled.recycle()
+                out.toByteArray().takeIf { it.isNotEmpty() }
+            } catch (t: Throwable) {
+                Log.w("FirebaseSamajRepo", "Video thumbnail extraction skipped: ${t.message}")
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } ?: return ""
+
+        try {
+            val thumbRef = FirebaseStorage.getInstance().reference
+                .child("$folder/$safeUid/thumb_${UUID.randomUUID()}.jpg")
+            val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                .setContentType("image/jpeg")
+                .build()
+            thumbRef.putBytes(jpegBytes, metadata).await()
+            val url = thumbRef.downloadUrl.await().toString()
+            if (url.isNotBlank()) return url
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "Video thumbnail Storage upload fallback: ${e.message}")
+        }
+
+        return if (jpegBytes.size <= 90_000) {
+            "data:image/jpeg;base64," + android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
+        } else {
+            ""
+        }
     }
 
     private fun encodeCompressedImageDataUri(localUri: Uri): String? {
@@ -956,13 +1050,14 @@ class FirebaseSamajRepository(context: Context) {
         longitude: Double,
         locationLabel: String = ""
     ): Result<Unit> = try {
-        if (uid.isBlank()) {
+        if (uid.isBlank() || !LiveGpsLocationHelper.isValidNonZeroCoord(latitude, longitude)) {
             Result.success(Unit)
         } else {
             val nowMs = System.currentTimeMillis()
             val locUpdates = mutableMapOf<String, Any>(
                 "latitude" to latitude,
                 "longitude" to longitude,
+                "locationUpdatedAt" to FieldValue.serverTimestamp(),
                 "locationUpdatedAtMillis" to nowMs,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -978,6 +1073,21 @@ class FirebaseSamajRepository(context: Context) {
             val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
             if (memberSnap != null && memberSnap.exists()) {
                 runCatching { memberRef.update(locUpdates).await() }
+            }
+            val donorRef = db.collection("blood_donors").document(uid)
+            val donorSnap = runCatching { donorRef.get().await() }.getOrNull()
+            if (donorSnap != null && donorSnap.exists()) {
+                runCatching {
+                    donorRef.update(
+                        mapOf(
+                            "latitude" to latitude,
+                            "longitude" to longitude,
+                            "locationUpdatedAt" to FieldValue.serverTimestamp(),
+                            "locationUpdatedAtMillis" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         }
@@ -1036,8 +1146,8 @@ class FirebaseSamajRepository(context: Context) {
             adminRole = resolvedAdminRole,
             gender = parsedGender,
             genderLocked = parsedGenderLocked,
-            latitude = latVal?.takeIf { it != 0.0 },
-            longitude = lngVal?.takeIf { it != 0.0 },
+            latitude = if (LiveGpsLocationHelper.isValidNonZeroCoord(latVal, lngVal)) latVal else null,
+            longitude = if (LiveGpsLocationHelper.isValidNonZeroCoord(latVal, lngVal)) lngVal else null,
             locationUpdatedAtMillis = locUpdatedAt,
             hasBlueTick = boolVal("hasBlueTick", false),
             blueTickPlanId = str("blueTickPlanId"),
@@ -1247,9 +1357,37 @@ class FirebaseSamajRepository(context: Context) {
                     val views = doc.intVal("viewsCount", 0)
                     val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     val sortKey = ts?.toDate()?.time ?: 0L
+                    val rawMediaUrl = doc.str("mediaUrl")
+                        .ifBlank { doc.str("videoUrl") }
+                        .ifBlank { doc.str("reelVideoUrl") }
+                        .ifBlank { doc.str("mediaUri") }
+                        .ifBlank { doc.str("url") }
+                        .trim()
+                    val rawVideoUrl = doc.str("videoUrl")
+                        .ifBlank { doc.str("reelVideoUrl") }
+                        .trim()
+                    val rawThumbnailUrl = doc.str("thumbnailUrl")
+                        .ifBlank { doc.str("thumbUrl") }
+                        .ifBlank { doc.str("coverUrl") }
+                        .ifBlank { doc.str("posterUrl") }
+                        .trim()
+                    val rawMediaType = doc.str("mediaType").trim()
+                    val resolvedMediaType = when {
+                        rawMediaType.equals("VIDEO", ignoreCase = true) -> "VIDEO"
+                        rawVideoUrl.isNotBlank() -> "VIDEO"
+                        com.example.ui.components.isVideoMediaUrl(rawMediaUrl) -> "VIDEO"
+                        rawMediaType.isNotBlank() -> rawMediaType.uppercase(Locale.ROOT)
+                        rawMediaUrl.isNotBlank() -> "IMAGE"
+                        else -> "TEXT"
+                    }
+                    val resolvedVideoUrl = when {
+                        rawVideoUrl.isNotBlank() -> rawVideoUrl
+                        resolvedMediaType == "VIDEO" -> rawMediaUrl
+                        else -> ""
+                    }
                     sortKey to SocialReel(
                         id = doc.id,
-                        authorId = doc.str("ownerUid"),
+                        authorId = doc.str("ownerUid").ifBlank { doc.str("authorId") },
                         authorName = doc.str("authorName", "सदस्य"),
                         authorLocation = doc.str("authorLocation"),
                         avatarStyleId = doc.intVal("avatarStyleId", 0),
@@ -1262,16 +1400,11 @@ class FirebaseSamajRepository(context: Context) {
                         isLiked = currentUid in likedBy,
                         sharesCount = doc.intVal("sharesCount", 0),
                         visualThemeId = doc.intVal("visualThemeId", 0),
-                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
-                        mediaUrl = doc.str("mediaUrl"),
-                        mediaType = doc.str("mediaType").ifBlank {
-                            val rawUrl = doc.str("mediaUrl")
-                            when {
-                                com.example.ui.components.isVideoMediaUrl(rawUrl) -> "VIDEO"
-                                rawUrl.isNotBlank() -> "IMAGE"
-                                else -> "TEXT"
-                            }
-                        },
+                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false) && rawMediaUrl.isBlank(),
+                        mediaUrl = rawMediaUrl,
+                        mediaType = resolvedMediaType,
+                        videoUrl = resolvedVideoUrl,
+                        thumbnailUrl = rawThumbnailUrl,
                         mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
                         overlayText = doc.str("overlayText"),
                         overlayEmoji = doc.str("overlayEmoji"),
@@ -1295,13 +1428,21 @@ class FirebaseSamajRepository(context: Context) {
         uid: String,
         reel: SocialReel,
         mediaUrl: String = "",
-        mediaType: String = ""
+        mediaType: String = "",
+        thumbnailUrl: String = ""
     ): Result<Unit> = try {
         val docId = reel.id.ifBlank { "reel_${System.currentTimeMillis()}" }
-        val resolvedMediaUrl = mediaUrl.ifBlank { reel.mediaUrl }
-        val resolvedMediaType = mediaType.ifBlank { reel.mediaType }.ifBlank {
-            if (resolvedMediaUrl.isNotBlank()) "IMAGE" else "TEXT"
+        val resolvedMediaUrl = mediaUrl.ifBlank { reel.videoUrl }.ifBlank { reel.mediaUrl }.trim()
+        val rawType = mediaType.ifBlank { reel.mediaType }.trim()
+        val resolvedMediaType = when {
+            rawType.equals("VIDEO", ignoreCase = true) -> "VIDEO"
+            com.example.ui.components.isVideoMediaUrl(resolvedMediaUrl) -> "VIDEO"
+            rawType.isNotBlank() && !rawType.equals("TEXT", ignoreCase = true) -> rawType.uppercase(Locale.ROOT)
+            resolvedMediaUrl.isNotBlank() -> "IMAGE"
+            else -> "TEXT"
         }
+        val resolvedVideoUrl = if (resolvedMediaType == "VIDEO") resolvedMediaUrl else reel.videoUrl.trim()
+        val resolvedThumbUrl = thumbnailUrl.ifBlank { reel.thumbnailUrl }.trim()
         val data = mapOf(
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
@@ -1312,12 +1453,14 @@ class FirebaseSamajRepository(context: Context) {
             "captionHindi" to reel.captionHindi,
             "audioTrackName" to reel.audioTrackName,
             "mediaUrl" to resolvedMediaUrl,
+            "videoUrl" to resolvedVideoUrl,
+            "thumbnailUrl" to resolvedThumbUrl,
             "mediaType" to resolvedMediaType,
             "likesCount" to 0,
             "viewsCount" to 1,
             "sharesCount" to 0,
             "visualThemeId" to reel.visualThemeId,
-            "useMaaJasmaPhoto" to reel.useMaaJasmaPhoto,
+            "useMaaJasmaPhoto" to (reel.useMaaJasmaPhoto && resolvedMediaUrl.isBlank()),
             "mediaFilterId" to reel.mediaFilterId,
             "overlayText" to reel.overlayText,
             "overlayEmoji" to reel.overlayEmoji,
@@ -1346,7 +1489,8 @@ class FirebaseSamajRepository(context: Context) {
         captionHindi: String,
         audioTrackName: String,
         mediaUrl: String? = null,
-        mediaType: String? = null
+        mediaType: String? = null,
+        thumbnailUrl: String? = null
     ): Result<Unit> = try {
         val updates = mutableMapOf<String, Any>(
             "reelTitleHindi" to titleHindi.trim(),
@@ -1355,13 +1499,20 @@ class FirebaseSamajRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (mediaUrl != null) {
-            updates["mediaUrl"] = mediaUrl.trim()
-            if (mediaUrl.isNotBlank()) {
+            val cleanMedia = mediaUrl.trim()
+            updates["mediaUrl"] = cleanMedia
+            if (cleanMedia.isNotBlank()) {
                 updates["useMaaJasmaPhoto"] = false
+                if (mediaType.equals("VIDEO", ignoreCase = true) || com.example.ui.components.isVideoMediaUrl(cleanMedia)) {
+                    updates["videoUrl"] = cleanMedia
+                }
             }
         }
         if (!mediaType.isNullOrBlank()) {
-            updates["mediaType"] = mediaType.trim()
+            updates["mediaType"] = mediaType.trim().uppercase(Locale.ROOT)
+        }
+        if (thumbnailUrl != null) {
+            updates["thumbnailUrl"] = thumbnailUrl.trim()
         }
         db.collection("reels").document(reelId).update(updates).await()
         Result.success(Unit)
@@ -1945,6 +2096,9 @@ class FirebaseSamajRepository(context: Context) {
             .snapshots()
             .map { snap ->
                 snap.documents.map { doc ->
+                    val latVal = (doc.get("latitude") as? Number)?.toDouble()
+                    val lngVal = (doc.get("longitude") as? Number)?.toDouble()
+                    val validCoords = LiveGpsLocationHelper.isValidNonZeroCoord(latVal, lngVal)
                     BloodDonorRecord(
                         id = doc.id,
                         donorName = doc.str("donorName"),
@@ -1960,7 +2114,10 @@ class FirebaseSamajRepository(context: Context) {
                         isCurrentUser = doc.str("ownerUid") == currentUid,
                         memberId = doc.str("ownerUid"),
                         tehsil = doc.str("tehsil"),
-                        allowCall = doc.boolVal("allowCall", true)
+                        allowCall = doc.boolVal("allowCall", true),
+                        latitude = if (validCoords) latVal else null,
+                        longitude = if (validCoords) lngVal else null,
+                        locationUpdatedAtMillis = doc.longVal("locationUpdatedAtMillis", 0L)
                     )
                 }
             }
@@ -1974,26 +2131,35 @@ class FirebaseSamajRepository(context: Context) {
         val ref = db.collection("blood_donors").document(uid)
         val existing = runCatching { ref.get().await() }.getOrNull()
         val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
-        ref.set(
-            mapOf(
-                "ownerUid" to uid,
-                "visibility" to "PUBLIC",
-                "donorName" to donor.donorName,
-                "bloodGroup" to donor.bloodGroup.label,
-                "age" to donor.age,
-                "state" to donor.state,
-                "district" to donor.district,
-                "cityOrVillage" to donor.cityOrVillage,
-                "isAvailableNow" to donor.isAvailableNow,
-                "lastDonatedLabel" to donor.lastDonatedLabel,
-                "emergencyPhone" to if (donor.allowCall) donor.emergencyPhone else "",
-                "totalDonationsCount" to donor.totalDonationsCount,
-                "tehsil" to donor.tehsil,
-                "allowCall" to donor.allowCall,
-                "createdAt" to createdAtVal,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val data = mutableMapOf<String, Any>(
+            "ownerUid" to uid,
+            "visibility" to "PUBLIC",
+            "donorName" to donor.donorName,
+            "bloodGroup" to donor.bloodGroup.label,
+            "age" to donor.age,
+            "state" to donor.state,
+            "district" to donor.district,
+            "cityOrVillage" to donor.cityOrVillage,
+            "isAvailableNow" to donor.isAvailableNow,
+            "lastDonatedLabel" to donor.lastDonatedLabel,
+            "emergencyPhone" to if (donor.allowCall) donor.emergencyPhone else "",
+            "totalDonationsCount" to donor.totalDonationsCount,
+            "tehsil" to donor.tehsil,
+            "allowCall" to donor.allowCall,
+            "createdAt" to createdAtVal,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (LiveGpsLocationHelper.isValidNonZeroCoord(donor.latitude, donor.longitude)) {
+            data["latitude"] = donor.latitude!!
+            data["longitude"] = donor.longitude!!
+            data["locationUpdatedAt"] = FieldValue.serverTimestamp()
+            data["locationUpdatedAtMillis"] = if (donor.locationUpdatedAtMillis > 0L) {
+                donor.locationUpdatedAtMillis
+            } else {
+                System.currentTimeMillis()
+            }
+        }
+        ref.set(data).await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -4384,6 +4550,10 @@ class FirebaseSamajRepository(context: Context) {
                         nativeEnabled = doc.boolVal("nativeEnabled", true),
                         nativeAdUnitId = doc.str("nativeAdUnitId").takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
                         autoRecoveryCooldownMinutes = doc.longVal("autoRecoveryCooldownMinutes", 30L).toInt().coerceIn(5, 1440),
+                        interstitialCooldownSeconds = doc.longVal("interstitialCooldownSeconds", 60L).toInt().coerceIn(10, 7200),
+                        interstitialClickThreshold = doc.longVal("interstitialClickThreshold", 3L).toInt().coerceIn(1, 50),
+                        nativeAdEveryNPosts = doc.longVal("nativeAdEveryNPosts", 5L).toInt().coerceIn(1, 50),
+                        bannerRefreshSeconds = doc.longVal("bannerRefreshSeconds", 60L).toInt().coerceIn(15, 3600),
                         circuitResetNonce = doc.longVal("circuitResetNonce", 0L),
                         lastUpdatedByUid = doc.str("lastUpdatedByUid"),
                         lastUpdatedAtMillis = doc.longVal("lastUpdatedAtMillis", 0L)
@@ -4416,6 +4586,10 @@ class FirebaseSamajRepository(context: Context) {
                 "nativeEnabled" to config.nativeEnabled,
                 "nativeAdUnitId" to safeNativeId,
                 "autoRecoveryCooldownMinutes" to config.safeCooldownMinutes(),
+                "interstitialCooldownSeconds" to config.safeInterstitialCooldownSeconds(),
+                "interstitialClickThreshold" to config.safeInterstitialClickThreshold(),
+                "nativeAdEveryNPosts" to config.safeNativeAdEveryNPosts(),
+                "bannerRefreshSeconds" to config.safeBannerRefreshSeconds(),
                 "lastUpdatedByUid" to adminUid,
                 "lastUpdatedAtMillis" to now,
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -4524,6 +4698,32 @@ class FirebaseSamajRepository(context: Context) {
     // =========================================================================
     // APP HEALTH & REVENUE ANALYTICS (analytics_daily, revenue_logs, analytics_manual)
     // =========================================================================
+    fun observeTodayDailyAnalytics(): Flow<DailyAnalyticsEntry?> {
+        val todayKey = com.example.utils.AppAnalyticsTracker.todayDateKey()
+        return db.collection("analytics_daily").document(todayKey).snapshots()
+            .map { doc ->
+                if (!doc.exists()) {
+                    null
+                } else {
+                    DailyAnalyticsEntry(
+                        dateKey = doc.str("dateKey").ifBlank { doc.id },
+                        activeUsers = doc.longVal("activeUsers", 0L),
+                        bannerImpressions = doc.longVal("bannerImpressions", 0L),
+                        interstitialImpressions = doc.longVal("interstitialImpressions", 0L),
+                        nativeImpressions = doc.longVal("nativeImpressions", 0L),
+                        newSignups = doc.longVal("newSignups", 0L),
+                        crashCount = doc.longVal("crashCount", 0L),
+                        updatedAtMillis = doc.longVal("updatedAtMillis", 0L)
+                    )
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                Log.w("FirebaseSamajRepo", "observeTodayDailyAnalytics warning: ${e.message}")
+                emit(null)
+            }
+    }
+
     suspend fun fetchAppHealthRevenueSnapshot(
         fallbackUsersCount: Long = 0L,
         fallbackActiveSubscribersCount: Long = 0L
