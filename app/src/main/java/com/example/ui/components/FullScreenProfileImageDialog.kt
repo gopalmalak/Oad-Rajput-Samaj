@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -69,8 +70,7 @@ data class ProfileImageViewerPayload(
 )
 
 /**
- * Safely opens the full-screen profile image viewer when [imageUrl] is a valid renderable URL.
- * Otherwise shows a brief Hindi toast without opening an empty screen or crashing.
+ * Safely opens the full-screen profile image viewer when [imageUrl] is a valid renderable URL or Base64 image.
  */
 fun openProfileImageViewer(
     context: Context,
@@ -79,7 +79,7 @@ fun openProfileImageViewer(
     onOpen: (ProfileImageViewerPayload) -> Unit
 ) {
     val cleanUrl = imageUrl?.trim().orEmpty()
-    if (cleanUrl.isNotBlank() && isRenderableMediaUrl(cleanUrl)) {
+    if (cleanUrl.isNotBlank() && (isRenderableMediaUrl(cleanUrl) || isLikelyBase64Image(cleanUrl))) {
         onOpen(
             ProfileImageViewerPayload(
                 imageUrl = cleanUrl,
@@ -91,13 +91,43 @@ fun openProfileImageViewer(
     }
 }
 
-/**
- * Reusable full-screen zoomable profile image viewer dialog.
- * - Full-screen black backdrop (`Color.Black.copy(alpha = 0.95f)`).
- * - Loads via Coil (`AsyncImage` with `ContentScale.Fit`) with loading spinner & error fallback.
- * - Supports pinch-to-zoom (`1f..4f`), drag/pan while zoomed, and double-tap to zoom/reset.
- * - Top bar shows the user's name (when available) and a 48.dp Close (`X`) button; dismisses on Back press.
- */
+private fun isLikelyBase64Image(raw: String): Boolean {
+    if (raw.startsWith("data:image", ignoreCase = true) && raw.contains("base64,", ignoreCase = true)) {
+        return true
+    }
+    return raw.length > 100 && !raw.contains("://")
+}
+
+private fun resolveProfileImageData(raw: String): Any {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("content://", ignoreCase = true) ||
+        trimmed.startsWith("file://", ignoreCase = true) ||
+        trimmed.startsWith("android.resource://", ignoreCase = true)
+    ) {
+        return trimmed
+    }
+
+    val base64Part = when {
+        trimmed.startsWith("data:image", ignoreCase = true) && trimmed.contains("base64,", ignoreCase = true) ->
+            trimmed.substringAfter("base64,")
+        trimmed.length > 100 && !trimmed.contains("://") ->
+            trimmed
+        else -> null
+    }
+
+    if (base64Part != null) {
+        val cleaned = base64Part.replace("\\s".toRegex(), "")
+        val decoded = runCatching { Base64.decode(cleaned, Base64.DEFAULT) }.getOrNull()
+        if (decoded != null && decoded.isNotEmpty()) {
+            return decoded
+        }
+    }
+
+    return trimmed
+}
+
 @Composable
 fun FullScreenProfileImageDialog(
     imageUrl: String?,
@@ -105,7 +135,7 @@ fun FullScreenProfileImageDialog(
     onDismiss: () -> Unit
 ) {
     val cleanUrl = imageUrl?.trim().orEmpty()
-    if (cleanUrl.isBlank() || !isRenderableMediaUrl(cleanUrl)) {
+    if (cleanUrl.isBlank() || (!isRenderableMediaUrl(cleanUrl) && !isLikelyBase64Image(cleanUrl))) {
         onDismiss()
         return
     }
@@ -117,9 +147,10 @@ fun FullScreenProfileImageDialog(
     var isLoading by remember(cleanUrl) { mutableStateOf(true) }
     var isError by remember(cleanUrl) { mutableStateOf(false) }
 
-    val imageRequest = remember(cleanUrl, context) {
+    val imageData = remember(cleanUrl) { resolveProfileImageData(cleanUrl) }
+    val imageRequest = remember(imageData, context) {
         ImageRequest.Builder(context)
-            .data(cleanUrl)
+            .data(imageData)
             .crossfade(true)
             .build()
     }
@@ -152,7 +183,6 @@ fun FullScreenProfileImageDialog(
                 .onSizeChanged { containerSize = it }
                 .testTag("fullscreen_profile_image_dialog")
         ) {
-            // Zoomable & pannable image canvas
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -201,12 +231,12 @@ fun FullScreenProfileImageDialog(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
                             translationY = offset.y
-                        }
+                        )
                         .testTag("fullscreen_profile_image_view")
                 )
 
@@ -245,7 +275,6 @@ fun FullScreenProfileImageDialog(
                 }
             }
 
-            // Top bar with subtle gradient scrim, user name, zoom badge & Close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -258,74 +287,4 @@ fun FullScreenProfileImageDialog(
                             )
                         )
                     )
-                    .statusBarsPadding()
-                    .displayCutoutPadding()
-                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    if (!userName.isNullOrBlank()) {
-                        Text(
-                            text = userName.trim(),
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("fullscreen_profile_image_username")
-                        )
-                    }
-                    if (scale > 1.05f) {
-                        Text(
-                            text = "${(scale * 100f).roundToInt()}% ज़ूम",
-                            color = BrightGold,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .padding(start = 8.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .testTag("fullscreen_profile_image_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "फ़ोटो बंद करें",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-
-            // Subtle bottom gesture hint while unzoomed
-            if (!isError && scale <= 1.05f) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.52f),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 20.dp)
-                        .clickable {
-                            scale = 2.5f
-                            offset = Offset.Zero
-                        }
-                ) {
-                    Text(
-                        text = "ज़ूम करने के लिए डबल-टैप या पिंच करें",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
-                }
-            }
-        }
-    }
-}
+                    .statusBars
