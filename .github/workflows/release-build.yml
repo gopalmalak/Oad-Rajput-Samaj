@@ -46,8 +46,8 @@ jobs:
 
       - name: Build and Sign AAB
         env:
-          VERSION_CODE: 30
-          VERSION_NAME: "1.0.30"
+          VERSION_CODE: 31
+          VERSION_NAME: "1.0.31"
         run: |
           ./gradlew :app:bundleRelease --stacktrace
 
@@ -56,7 +56,7 @@ jobs:
         with:
           tag_name: latest-aab
           name: "Latest Signed Production AAB (v1.0.28)"
-          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.30, Code 30)."
+          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.31, Code 31)."
           files: app/build/outputs/bundle/release/*.aab
           draft: false
           prerelease: true

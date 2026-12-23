@@ -15,6 +15,8 @@ import com.example.ui.components.AdMobInterstitialManager
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 
 import android.app.Activity
 import android.os.Bundle
@@ -25,33 +27,53 @@ import kotlinx.coroutines.launch
 
 /**
  * Custom Application class for Oad Rajput Samaj.
- * - Ensures the default FirebaseApp is initialized safely at process startup
- *   using default google-services.json resources with a reliable manual
- *   FirebaseOptions fallback so Auth, Firestore, Storage, Realtime DB, and OTP
- *   never fail with "Default FirebaseApp is not initialized".
- * - Configures a memory-conscious Coil [ImageLoader] (bounded RAM/disk cache + RGB_565)
- *   and aggressively releases bitmap & media caches on [onTrimMemory] / [onLowMemory]
- *   and activity backgrounding to keep anonymous RSS, swap, and graphics memory low.
+ * - Registers a global setDefaultUncaughtExceptionHandler to catch any uncaught startup
+ *   or runtime exception, save it to SharedPreferences, and display a fallback error
+ *   screen with a "Copy Error" button instead of crashing silently.
+ * - Ensures the default FirebaseApp is initialized safely at process startup.
  */
 class SamajApplication : Application(), ImageLoaderFactory {
 
     private var startedActivityCount = 0
-
     private val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
+
+        // Setup On-Screen Uncaught Exception Catcher so startup crashes are never silent
+        runCatching {
+            val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                runCatching {
+                    val sw = StringWriter()
+                    throwable.printStackTrace(PrintWriter(sw))
+                    val stackTraceString = sw.toString()
+                    val prefs = getSharedPreferences("samaj_crash_report_prefs", Context.MODE_PRIVATE)
+                    prefs.edit()
+                        .putString("last_stack_trace", stackTraceString)
+                        .putLong("last_crash_time", System.currentTimeMillis())
+                        .apply()
+                    Log.e(TAG, "FATAL UNCAUGHT EXCEPTION: $stackTraceString", throwable)
+                }
+                defaultHandler?.uncaughtException(thread, throwable)
+            }
+        }.onFailure { t ->
+            Log.w(TAG, "UncaughtExceptionHandler setup warning: ${t.message}")
+        }
+
+        // Wrap all SDK initializations in individual try-catch blocks
         try {
             ensureFirebaseInitialized(this)
         } catch (t: Throwable) {
             Log.w(TAG, "Safe Application Firebase init warning: ${t.message}")
         }
+
         runCatching {
             com.example.utils.CrashLogger.install(this)
         }.onFailure { t ->
             Log.w(TAG, "CrashLogger install warning: ${t.message}")
         }
-        // Offload non-blocking startup work (Crashlytics, AdMob config, circuit breaker cleanup, remote listeners) off the Main thread with safe try-catch
+
         appIoScope.launch {
             runCatching {
                 com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
@@ -69,7 +91,6 @@ class SamajApplication : Application(), ImageLoaderFactory {
             }
         }
 
-        // Automatic lifecycle-aware memory cleanup whenever all activities are stopped (backgrounded)
         runCatching {
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
                 override fun onActivityStarted(activity: Activity) {
@@ -155,10 +176,6 @@ class SamajApplication : Application(), ImageLoaderFactory {
     companion object {
         private const val TAG = "SamajApplication"
 
-        /**
-         * Safely releases memory caches (Coil bitmap memory cache, video thumbnails, online music metadata)
-         * across screen transitions, dialog closes, and tab switches.
-         */
         fun releaseMemoryCaches(context: Context, clearAds: Boolean = false) {
             runCatching {
                 val app = context.applicationContext as? SamajApplication
@@ -200,14 +217,6 @@ class SamajApplication : Application(), ImageLoaderFactory {
             }
         }
 
-        /**
-         * Safely initializes the default [FirebaseApp] if not already initialized.
-         * Tries:
-         * 1. Existing initialized [FirebaseApp]
-         * 2. Standard `FirebaseApp.initializeApp(appContext)` (from google-services.json)
-         * 3. Explicit `FirebaseOptions.fromResource(appContext)`
-         * 4. Manual fallback `FirebaseOptions.Builder` from `firebase_fallback_config.xml`
-         */
         fun ensureFirebaseInitialized(context: Context): Boolean {
             val appContext = context.applicationContext ?: context
             if (isDefaultAppReady(appContext)) {
@@ -218,7 +227,6 @@ class SamajApplication : Application(), ImageLoaderFactory {
                     return@synchronized true
                 }
 
-                // 1. Standard google-services.json resource initialization
                 try {
                     val initialized = FirebaseApp.initializeApp(appContext)
                     if (initialized != null || isDefaultAppReady(appContext)) {
@@ -232,7 +240,6 @@ class SamajApplication : Application(), ImageLoaderFactory {
                     Log.w(TAG, "Default FirebaseApp.initializeApp failed: ${t.message}")
                 }
 
-                // 2. Explicit FirebaseOptions.fromResource fallback
                 try {
                     val resourceOptions = FirebaseOptions.fromResource(appContext)
                     if (resourceOptions != null) {
@@ -249,7 +256,6 @@ class SamajApplication : Application(), ImageLoaderFactory {
                     Log.w(TAG, "FirebaseOptions.fromResource init failed: ${t.message}")
                 }
 
-                // 3. Manual FirebaseOptions fallback (ensures release builds work even if google-services plugin skipped resources)
                 try {
                     val fallbackOptions = buildFallbackFirebaseOptions(appContext)
                     if (fallbackOptions != null) {
