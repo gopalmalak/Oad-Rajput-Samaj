@@ -37,23 +37,14 @@
 -keep class com.example.call.SamajCallForegroundService { *; }
 -keep class com.example.call.SamajFirebaseMessagingService { *; }
 
-# Keep data models used for Firestore / JSON / UI state mapping
--keep class com.example.model.** { *; }
--keepclassmembers class com.example.model.** {
+# Keep all app data models and classes
+-keep class com.example.** { *; }
+-dontwarn com.example.**
+-keepclassmembers class com.example.** {
     public <init>(...);
     <fields>;
     <methods>;
 }
--keepclassmembers class com.example.** {
-    <fields>;
-}
--keep class com.example.data.** { *; }
--keep class com.example.call.** { *; }
--keep class com.example.notifications.** { *; }
--keep class com.example.viewmodel.SamajViewModel { *; }
--keep class com.example.ui.components.AdMobConfig { *; }
--keep class com.example.ui.components.AdMobInterstitialManager { *; }
--keep class com.example.ui.components.MediaCreativeOverlayConfig { *; }
 
 -keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers class * {
