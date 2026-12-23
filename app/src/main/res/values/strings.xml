@@ -12,8 +12,7 @@
     <string name="default_web_client_id" translatable="false">507532524254-npgbspjbggliashida914qinn5r21vbs.apps.googleusercontent.com</string>
 
     <!-- Public Google AdMob Configuration (Oad Rajput Samaj) -->
-    <!-- TODO: Replace admob_app_id with your real AdMob App ID (format: ca-app-pub-4698236314295289~XXXXXXXXXX). Do NOT put placeholder text like YAHAN_APNA_REAL_APP_ID_DALEIN here or MobileAds SDK crashes at launch. -->
-    <string name="admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
+    <string name="admob_app_id" translatable="false">ca-app-pub-4698236314295289~8792021865</string>
     <!-- Permanent Production Banner Ad Unit ID -->
     <string name="admob_banner_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/3477657995</string>
     <!-- Secondary Banner Ad Unit ID (aligned to permanent Banner unit) -->
