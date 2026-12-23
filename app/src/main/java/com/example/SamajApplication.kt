@@ -51,7 +51,7 @@ class SamajApplication : Application(), ImageLoaderFactory {
         }.onFailure { t ->
             Log.w(TAG, "CrashLogger install warning: ${t.message}")
         }
-        // Offload non-blocking startup work (Crashlytics, AdMob config, circuit breaker cleanup, remote listeners) off the Main thread
+        // Offload non-blocking startup work (Crashlytics, AdMob config, circuit breaker cleanup, remote listeners) off the Main thread with safe try-catch
         appIoScope.launch {
             runCatching {
                 com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()

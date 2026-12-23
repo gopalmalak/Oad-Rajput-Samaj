@@ -37,7 +37,7 @@
 -keep class com.example.call.SamajCallForegroundService { *; }
 -keep class com.example.call.SamajFirebaseMessagingService { *; }
 
-# Keep all app data models and classes
+# Keep all app classes and data models
 -keep class com.example.** { *; }
 -dontwarn com.example.**
 -keepclassmembers class com.example.** {
@@ -45,6 +45,11 @@
     <fields>;
     <methods>;
 }
+
+# gRPC ServiceLoader & Channel Providers required for Firestore startup
+-keep class io.grpc.** { *; }
+-keepclassmembers class io.grpc.** { *; }
+-dontwarn io.grpc.**
 
 -keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers class * {
