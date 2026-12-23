@@ -134,6 +134,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -440,7 +441,14 @@ data class SamajUiState(
     val showBlueTickSubscriptionDialog: Boolean = false,
     val isProcessingBlueTickPurchase: Boolean = false,
     val blueTickStatusMessage: String? = null,
-    val billingSnapshot: BlueTickBillingSnapshot = BlueTickBillingSnapshot()
+    val billingSnapshot: BlueTickBillingSnapshot = BlueTickBillingSnapshot(),
+
+    // Pagination & Off-Main Filtering State
+    val isLoadingMorePosts: Boolean = false,
+    val hasMorePosts: Boolean = true,
+    val isLoadingMoreDirectory: Boolean = false,
+    val hasMoreDirectory: Boolean = true,
+    val precomputedFilteredMembers: List<SamajMember>? = null
 ) {
     val activeBlueTickMemberUids: Set<String>
         get() = buildSet {
@@ -557,35 +565,40 @@ data class SamajUiState(
 
     val filteredMembers: List<SamajMember>
         get() {
-            // Strict Bio-Data Gender Privacy Rule:
-            // - Unspecified gender -> show NO bio-data until user selects Male or Female in profile
-            // - Male logged-in user -> ONLY Male bio-data
-            // - Female logged-in user -> ONLY Female bio-data
-            val viewerGender = currentUser.gender
-            if (viewerGender == MemberGender.UNSPECIFIED) return emptyList()
-
-            return allMembers.filter { member ->
-                val notBlocked = member.uid !in blockedMemberIds && member.fullName !in blockedAuthorNames
-                val matchesGenderPrivacy = member.gender == viewerGender
-                val matchesArea = filterAreaType == null || member.areaType == filterAreaType
-                val matchesState = filterState == null || member.state == filterState
-                val matchesDistrict = filterDistrict == null || member.district == filterDistrict
-                val matchesTehsil = filterTehsilOrCity == null || member.tehsilOrCity == filterTehsilOrCity
-                val matchesVillage = filterVillage == null || member.villageOrWard == filterVillage
-                val q = searchQuery.trim().lowercase()
-                val matchesQuery = q.isEmpty() ||
-                    member.fullName.lowercase().contains(q) ||
-                    member.designation.lowercase().contains(q) ||
-                    member.workLocation.lowercase().contains(q) ||
-                    member.state.lowercase().contains(q) ||
-                    member.district.lowercase().contains(q) ||
-                    member.tehsilOrCity.lowercase().contains(q) ||
-                    member.villageOrWard.lowercase().contains(q) ||
-                    member.gotraOrLineage.lowercase().contains(q)
-
-                notBlocked && matchesGenderPrivacy && matchesArea && matchesState && matchesDistrict && matchesTehsil && matchesVillage && matchesQuery
-            }
+            precomputedFilteredMembers?.let { return it }
+            return computeFilteredMembers()
         }
+
+    fun computeFilteredMembers(): List<SamajMember> {
+        // Strict Bio-Data Gender Privacy Rule:
+        // - Unspecified gender -> show NO bio-data until user selects Male or Female in profile
+        // - Male logged-in user -> ONLY Male bio-data
+        // - Female logged-in user -> ONLY Female bio-data
+        val viewerGender = currentUser.gender
+        if (viewerGender == MemberGender.UNSPECIFIED) return emptyList()
+        val q = searchQuery.trim().lowercase()
+
+        return allMembers.filter { member ->
+            val notBlocked = member.uid !in blockedMemberIds && member.fullName !in blockedAuthorNames
+            val matchesGenderPrivacy = member.gender == viewerGender
+            val matchesArea = filterAreaType == null || member.areaType == filterAreaType
+            val matchesState = filterState == null || member.state == filterState
+            val matchesDistrict = filterDistrict == null || member.district == filterDistrict
+            val matchesTehsil = filterTehsilOrCity == null || member.tehsilOrCity == filterTehsilOrCity
+            val matchesVillage = filterVillage == null || member.villageOrWard == filterVillage
+            val matchesQuery = q.isEmpty() ||
+                member.fullName.lowercase().contains(q) ||
+                member.designation.lowercase().contains(q) ||
+                member.workLocation.lowercase().contains(q) ||
+                member.state.lowercase().contains(q) ||
+                member.district.lowercase().contains(q) ||
+                member.tehsilOrCity.lowercase().contains(q) ||
+                member.villageOrWard.lowercase().contains(q) ||
+                member.gotraOrLineage.lowercase().contains(q)
+
+            notBlocked && matchesGenderPrivacy && matchesArea && matchesState && matchesDistrict && matchesTehsil && matchesVillage && matchesQuery
+        }
+    }
 
     val activeRegionStatsTitle: String
         get() = when {
@@ -653,10 +666,178 @@ class SamajViewModel : ViewModel() {
     private var pendingOpenAdminDashboardAfterAuth: Boolean = false
 
     @Transient
+    private var hasExitedAdminDashboardToUserApp: Boolean = false
+
+    private fun adminExitPrefs(context: android.content.Context?) =
+        context?.applicationContext?.getSharedPreferences("admin_dashboard_prefs", android.content.Context.MODE_PRIVATE)
+
+    private fun adminExitPrefKey(uid: String?): String =
+        "super_admin_exited_to_user_app_${uid?.takeIf { it.isNotBlank() } ?: AUTHORIZED_SUPER_ADMIN_UID}"
+
+    private fun setAdminExitedToUserApp(
+        exited: Boolean,
+        context: android.content.Context? = appContextRef,
+        uid: String? = null
+    ) {
+        hasExitedAdminDashboardToUserApp = exited
+        val resolvedUid = uid?.takeIf { it.isNotBlank() }
+            ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.firebaseAuthUid?.takeIf { it.isNotBlank() }
+        runCatching {
+            val prefs = adminExitPrefs(context) ?: return@runCatching
+            val editor = prefs.edit()
+            if (exited) {
+                editor.putBoolean(adminExitPrefKey(resolvedUid), true)
+            } else {
+                editor.remove(adminExitPrefKey(resolvedUid))
+                editor.remove(adminExitPrefKey(AUTHORIZED_SUPER_ADMIN_UID))
+            }
+            editor.apply()
+        }
+    }
+
+    private fun hasAdminExitedToUserApp(
+        context: android.content.Context? = appContextRef,
+        uid: String? = null
+    ): Boolean {
+        if (hasExitedAdminDashboardToUserApp) return true
+        val resolvedUid = uid?.takeIf { it.isNotBlank() }
+            ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.firebaseAuthUid?.takeIf { it.isNotBlank() }
+        val persisted = runCatching {
+            adminExitPrefs(context)?.getBoolean(adminExitPrefKey(resolvedUid), false) ?: false
+        }.getOrDefault(false)
+        if (persisted) {
+            hasExitedAdminDashboardToUserApp = true
+        }
+        return persisted
+    }
+
+    @Transient
     private var firebaseRepo: FirebaseSamajRepository? = null
 
     @Transient
     private val activeListenerJobs = mutableListOf<Job>()
+
+    @Transient
+    private var postsListenerJob: Job? = null
+
+    @Transient
+    private var directoryListenerJob: Job? = null
+
+    @Transient
+    private var directoryFilterJob: Job? = null
+
+    @Transient
+    private var postsPageLimit: Long = FirebaseSamajRepository.DEFAULT_PAGE_SIZE
+
+    @Transient
+    private var directoryPageLimit: Long = FirebaseSamajRepository.DEFAULT_PAGE_SIZE
+
+    private fun profileCachePrefs(context: android.content.Context?) =
+        context?.applicationContext?.getSharedPreferences("samaj_local_profile_cache", android.content.Context.MODE_PRIVATE)
+
+    private fun saveCachedUserProfileSummary(context: android.content.Context?, member: SamajMember) {
+        val prefs = profileCachePrefs(context) ?: return
+        if (member.uid.isBlank()) return
+        runCatching {
+            val safePhoto = member.photoStatusLabel?.takeIf { it.length <= 32_768 }.orEmpty()
+            prefs.edit()
+                .putString("uid", member.uid)
+                .putString("fullName", member.fullName)
+                .putString("gotraOrLineage", member.gotraOrLineage)
+                .putInt("age", member.age)
+                .putString("education", member.education)
+                .putString("areaType", member.areaType.name)
+                .putString("state", member.state)
+                .putString("district", member.district)
+                .putString("tehsilOrCity", member.tehsilOrCity)
+                .putString("villageOrWard", member.villageOrWard)
+                .putString("workType", member.workType.name)
+                .putString("designation", member.designation)
+                .putString("workLocation", member.workLocation)
+                .putBoolean("allowDirectCall", member.allowDirectCall)
+                .putBoolean("allowWhatsApp", member.allowWhatsApp)
+                .putString("maskedPhoneHint", member.maskedPhoneHint)
+                .putString("publicPhoneIfAllowed", member.publicPhoneIfAllowed)
+                .putString("referralCode", member.referralCode)
+                .putBoolean("isVerifiedMember", member.isVerifiedMember)
+                .putInt("avatarStyleId", member.avatarStyleId)
+                .putString("photoStatusLabel", safePhoto)
+                .putString("gender", member.gender.name)
+                .putBoolean("genderLocked", member.genderLocked)
+                .putBoolean("hasBlueTick", member.hasBlueTick)
+                .putString("blueTickPlanId", member.blueTickPlanId)
+                .putString("blueTickPlanName", member.blueTickPlanName)
+                .putLong("blueTickExpiryAtMillis", member.blueTickExpiryAtMillis)
+                .putBoolean("profileCompleted", member.profileCompleted)
+                .apply()
+        }
+    }
+
+    private fun loadCachedUserProfileSummary(context: android.content.Context?, uid: String): SamajMember? {
+        if (uid.isBlank()) return null
+        val prefs = profileCachePrefs(context) ?: return null
+        return runCatching {
+            val cachedUid = prefs.getString("uid", "").orEmpty()
+            if (cachedUid != uid) return@runCatching null
+            val cachedName = prefs.getString("fullName", "").orEmpty()
+            if (cachedName.isBlank()) return@runCatching null
+            val cachedPhoto = prefs.getString("photoStatusLabel", "").orEmpty().takeIf { it.isNotBlank() }
+            SamajMember(
+                uid = cachedUid,
+                fullName = cachedName,
+                gotraOrLineage = prefs.getString("gotraOrLineage", "").orEmpty(),
+                age = prefs.getInt("age", 0),
+                education = prefs.getString("education", "").orEmpty(),
+                areaType = runCatching {
+                    AreaType.valueOf(prefs.getString("areaType", AreaType.RURAL.name).orEmpty())
+                }.getOrDefault(AreaType.RURAL),
+                state = prefs.getString("state", "").orEmpty(),
+                district = prefs.getString("district", "").orEmpty(),
+                tehsilOrCity = prefs.getString("tehsilOrCity", "").orEmpty(),
+                villageOrWard = prefs.getString("villageOrWard", "").orEmpty(),
+                workType = runCatching {
+                    WorkType.valueOf(prefs.getString("workType", WorkType.OTHER.name).orEmpty())
+                }.getOrDefault(WorkType.OTHER),
+                designation = prefs.getString("designation", "").orEmpty(),
+                workLocation = prefs.getString("workLocation", "").orEmpty(),
+                allowDirectCall = prefs.getBoolean("allowDirectCall", false),
+                allowWhatsApp = prefs.getBoolean("allowWhatsApp", false),
+                maskedPhoneHint = prefs.getString("maskedPhoneHint", "").orEmpty(),
+                publicPhoneIfAllowed = prefs.getString("publicPhoneIfAllowed", "").orEmpty(),
+                referralCode = prefs.getString("referralCode", "OAD-${uid.take(6).uppercase()}").orEmpty(),
+                isVerifiedMember = prefs.getBoolean("isVerifiedMember", false),
+                avatarStyleId = prefs.getInt("avatarStyleId", 0),
+                photoStatusLabel = cachedPhoto,
+                gender = runCatching {
+                    MemberGender.valueOf(prefs.getString("gender", MemberGender.UNSPECIFIED.name).orEmpty())
+                }.getOrDefault(MemberGender.UNSPECIFIED),
+                genderLocked = prefs.getBoolean("genderLocked", false),
+                hasBlueTick = prefs.getBoolean("hasBlueTick", false),
+                blueTickPlanId = prefs.getString("blueTickPlanId", "").orEmpty(),
+                blueTickPlanName = prefs.getString("blueTickPlanName", "").orEmpty(),
+                blueTickExpiryAtMillis = prefs.getLong("blueTickExpiryAtMillis", 0L),
+                profileCompleted = prefs.getBoolean("profileCompleted", false)
+            )
+        }.getOrNull()
+    }
+
+    private fun clearCachedUserProfileSummary(context: android.content.Context?) {
+        runCatching { profileCachePrefs(context)?.edit()?.clear()?.apply() }
+    }
+
+    private fun scheduleDebouncedDirectoryFilter(debounceMs: Long = 250L) {
+        directoryFilterJob?.cancel()
+        directoryFilterJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val snapshot = _uiState.value
+            val filtered = withContext(Dispatchers.Default) {
+                snapshot.computeFilteredMembers()
+            }
+            _uiState.update { it.copy(precomputedFilteredMembers = filtered) }
+        }
+    }
 
     private fun activeSignedInUid(): String {
         val liveUid = runCatching { Firebase.auth.currentUser?.uid?.trim() }.getOrNull().orEmpty()
@@ -832,40 +1013,56 @@ class SamajViewModel : ViewModel() {
     }
 
     fun syncWithRepository(context: android.content.Context) {
-        appContextRef = context.applicationContext
-        try {
-            val savedLang = SamajLocalization.loadSavedLanguage(context)
-            _uiState.update { it.copy(selectedLanguage = savedLang) }
-        } catch (t: Throwable) {
-            Log.w("SamajViewModel", "Language load warning: ${t.message}")
-        }
-        try {
-            ensureRepo(context)
-        } catch (t: Throwable) {
-            Log.w("SamajViewModel", "ensureRepo startup warning: ${t.message}")
-        }
-        try {
-            val bm = ensureBillingManager(context)
-            val productIds = _uiState.value.blueTickPlans
-                .filter { it.isActive }
-                .map { it.googlePlayProductId }
-            bm.connectAndQuery(productIds)
-        } catch (t: Throwable) {
-            Log.w("SamajViewModel", "ensureBillingManager startup warning: ${t.message}")
-        }
-        try {
-            SamajRepository.initPersistence(context)
-        } catch (t: Throwable) {
-            Log.w("SamajViewModel", "Local persistence init warning: ${t.message}")
-        }
+        val appCtx = context.applicationContext ?: context
+        appContextRef = appCtx
         val currentFirebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-        if (currentFirebaseUser != null && currentFirebaseUser.uid.isNotBlank()) {
-            startLiveFirestoreSync(
-                context = context,
-                uid = currentFirebaseUser.uid,
-                displayName = currentFirebaseUser.displayName,
-                email = currentFirebaseUser.email
-            )
+
+        viewModelScope.launch {
+            val (savedLang, cachedProfile) = withContext(Dispatchers.IO) {
+                val lang = runCatching { SamajLocalization.loadSavedLanguage(appCtx) }
+                    .onFailure { t -> Log.w("SamajViewModel", "Language load warning: ${t.message}") }
+                    .getOrDefault(AppLanguage.HINDI)
+                runCatching { ensureRepo(appCtx) }
+                    .onFailure { t -> Log.w("SamajViewModel", "ensureRepo startup warning: ${t.message}") }
+                runCatching { SamajRepository.initPersistence(appCtx) }
+                    .onFailure { t -> Log.w("SamajViewModel", "Local persistence init warning: ${t.message}") }
+                val cached = currentFirebaseUser?.uid?.takeIf { it.isNotBlank() }?.let { uid ->
+                    loadCachedUserProfileSummary(appCtx, uid)
+                }
+                lang to cached
+            }
+
+            _uiState.update { state ->
+                val withLang = state.copy(selectedLanguage = savedLang)
+                if (cachedProfile != null && (withLang.currentUser.uid != cachedProfile.uid || withLang.currentUser.fullName.isBlank())) {
+                    withLang.copy(
+                        currentUser = cachedProfile,
+                        firebaseAuthUid = cachedProfile.uid,
+                        isLoadingProfile = false
+                    )
+                } else {
+                    withLang
+                }
+            }
+
+            runCatching {
+                val bm = ensureBillingManager(appCtx)
+                val productIds = _uiState.value.blueTickPlans
+                    .filter { it.isActive }
+                    .map { it.googlePlayProductId }
+                bm.connectAndQuery(productIds)
+            }.onFailure { t ->
+                Log.w("SamajViewModel", "ensureBillingManager startup warning: ${t.message}")
+            }
+
+            if (currentFirebaseUser != null && currentFirebaseUser.uid.isNotBlank()) {
+                startLiveFirestoreSync(
+                    context = appCtx,
+                    uid = currentFirebaseUser.uid,
+                    displayName = currentFirebaseUser.displayName,
+                    email = currentFirebaseUser.email
+                )
+            }
         }
     }
 
@@ -1113,6 +1310,7 @@ class SamajViewModel : ViewModel() {
                             state.isShowingLoginScreen || state.isShowingAdminDashboard -> false
                             else -> false
                         }
+                        saveCachedUserProfileSummary(appContextRef, hydratedMember)
                         state.copy(
                             currentUser = if (state.isSavingBioData) state.currentUser else hydratedMember,
                             isLoadingProfile = false,
@@ -1125,6 +1323,7 @@ class SamajViewModel : ViewModel() {
                         )
                     }
                 }
+                scheduleDebouncedDirectoryFilter(debounceMs = 0L)
                 if (profile != null && profile.publicPhoneIfAllowed.isBlank() && normalizedAuthPhone.isNotBlank()) {
                     repo.syncAuthPhoneNumberIfPresent(
                         uid = uid,
@@ -1144,92 +1343,11 @@ class SamajViewModel : ViewModel() {
             }
         }
 
-        // 2. Public Directory Members
-        activeListenerJobs += launchSafeSync {
-            repo.observeDirectoryMembers().collect { members ->
-                val stateCounts = members.groupBy { it.state.ifBlank { "अन्य राज्य" } }
-                    .map { (st, list) ->
-                        StateDemographicMetric(
-                            stateNameHindi = st,
-                            totalMembers = list.size,
-                            youthCount = list.count { it.age in 18..35 },
-                            govtOfficersCount = list.count { it.workType == WorkType.GOVERNMENT_JOB },
-                            businessOwnersCount = list.count { it.workType == WorkType.BUSINESS },
-                            matrimonyProfilesCount = 0,
-                            bloodDonorsCount = 0,
-                            percentageOfTotal = if (members.isEmpty()) 0f else (list.size * 100f / members.size)
-                        )
-                    }
-                if (_uiState.value.isCurrentUserVerifiedSuperAdmin) {
-                    members.forEach { dirMember ->
-                        if (dirMember.isBlueTickExpired() && autoExpiredBlueTickClearedUids.add(dirMember.uid)) {
-                            launchSafeSync { repo.clearExpiredBlueTick(dirMember.uid) }
-                        }
-                    }
-                }
-                _uiState.update { state ->
-                    val mergedMembers = members.map { dirMember ->
-                        val adminUser = state.adminUsersByUid[dirMember.uid]
-                        val cleanExpired = if (dirMember.isBlueTickExpired()) {
-                            dirMember.copy(hasBlueTick = false)
-                        } else {
-                            dirMember
-                        }
-                        if (adminUser != null) {
-                            val adminExpired = adminUser.isBlueTickExpired()
-                            cleanExpired.copy(
-                                publicPhoneIfAllowed = adminUser.publicPhoneIfAllowed.ifBlank { cleanExpired.publicPhoneIfAllowed },
-                                maskedPhoneHint = adminUser.maskedPhoneHint.ifBlank { cleanExpired.maskedPhoneHint },
-                                hasBlueTick = if (adminExpired) false else (adminUser.hasBlueTick || cleanExpired.hasBlueTick),
-                                blueTickPlanId = adminUser.blueTickPlanId.ifBlank { cleanExpired.blueTickPlanId },
-                                blueTickPlanName = adminUser.blueTickPlanName.ifBlank { cleanExpired.blueTickPlanName },
-                                blueTickDurationDays = if (adminUser.blueTickDurationDays > 0) adminUser.blueTickDurationDays else cleanExpired.blueTickDurationDays,
-                                blueTickStartAtMillis = if (adminUser.blueTickStartAtMillis > 0L) adminUser.blueTickStartAtMillis else cleanExpired.blueTickStartAtMillis,
-                                blueTickExpiryAtMillis = if (adminUser.blueTickExpiryAtMillis > 0L) adminUser.blueTickExpiryAtMillis else cleanExpired.blueTickExpiryAtMillis,
-                                blueTickGrantedBy = adminUser.blueTickGrantedBy.ifBlank { cleanExpired.blueTickGrantedBy },
-                                blueTickVerificationId = adminUser.blueTickVerificationId.ifBlank { cleanExpired.blueTickVerificationId }
-                            )
-                        } else {
-                            cleanExpired
-                        }
-                    }
-                    state.copy(
-                        allMembers = mergedMembers,
-                        stateDemographics = stateCounts,
-                        isLoadingDirectory = false
-                    )
-                }
-                webSocketManager.markFirestoreLivePulse("सदस्य डायरेक्टरी लाइव अपडेट (${members.size})")
-            }
-        }
+        // 2. Public Directory Members (Paginated with offline-first cache + Dispatchers.Default merging)
+        attachDirectoryListener(repo, uid)
 
-        // 3. Posts, Reels, Stories & Announcements (News)
-        activeListenerJobs += launchSafeSync {
-            repo.observePosts(uid).collect { posts ->
-                val ctx = appContextRef
-                if (!hasInitializedPostsForNotification) {
-                    knownPostIdsForNotification.clear()
-                    knownPostIdsForNotification.addAll(posts.map { it.id })
-                    hasInitializedPostsForNotification = true
-                } else {
-                    val freshPosts = posts.filter { it.id.isNotBlank() && it.id !in knownPostIdsForNotification }
-                    freshPosts.forEach { newPost ->
-                        knownPostIdsForNotification.add(newPost.id)
-                        if (ctx != null && newPost.authorId.isNotBlank() && newPost.authorId != uid) {
-                            SamajNotificationHelper.showNewPostNotification(
-                                context = ctx,
-                                postId = newPost.id,
-                                authorName = newPost.authorName,
-                                postTitle = newPost.bannerTitleHindi,
-                                captionPreview = newPost.captionHindi
-                            )
-                        }
-                    }
-                }
-                _uiState.update { it.copy(posts = posts, isLoadingFeed = false) }
-                webSocketManager.markFirestoreLivePulse("पोस्ट फ़ीड लाइव सिंक (${posts.size})")
-            }
-        }
+        // 3. Posts (Paginated with offline-first cache), Reels, Stories & Announcements (News)
+        attachPostsListener(repo, uid)
         activeListenerJobs += launchSafeSync {
             repo.observeReels(uid).collect { reels ->
                 val ctx = appContextRef
@@ -1601,7 +1719,11 @@ class SamajViewModel : ViewModel() {
             when (val checkResult = repo.checkAdminPrivilegeDetailed(uid, email)) {
                 is AdminPrivilegeCheckResult.Authorized -> {
                     val isSuperAdmin = checkResult.role == AdminRole.SUPER_ADMIN
-                    val shouldOpenDashboard = isSuperAdmin || pendingOpenAdminDashboardAfterAuth
+                    val exitedToUserApp = hasAdminExitedToUserApp(context, uid)
+                    val shouldOpenDashboard = (isSuperAdmin && !exitedToUserApp) || pendingOpenAdminDashboardAfterAuth
+                    if (pendingOpenAdminDashboardAfterAuth) {
+                        setAdminExitedToUserApp(exited = false, context = context, uid = uid)
+                    }
                     pendingOpenAdminDashboardAfterAuth = false
                     val resolvedSuperUid = if (isSuperAdmin && checkResult.verifiedUid.isNotBlank()) {
                         checkResult.verifiedUid
@@ -1611,7 +1733,11 @@ class SamajViewModel : ViewModel() {
                     _uiState.update { state ->
                         state.copy(
                             isAdminLoggedIn = true,
-                            isShowingAdminDashboard = state.isShowingAdminDashboard || shouldOpenDashboard,
+                            isShowingAdminDashboard = when {
+                                shouldOpenDashboard -> true
+                                exitedToUserApp -> false
+                                else -> state.isShowingAdminDashboard
+                            },
                             showAdminEmailLoginDialog = if (shouldOpenDashboard) false else state.showAdminEmailLoginDialog,
                             adminEmailAuthError = null,
                             adminRole = checkResult.role,
@@ -1623,7 +1749,7 @@ class SamajViewModel : ViewModel() {
                                 adminState = checkResult.stateHindi,
                                 adminDistrict = checkResult.districtHindi
                             ),
-                            statusBannerMessage = if (isSuperAdmin) {
+                            statusBannerMessage = if (isSuperAdmin && shouldOpenDashboard) {
                                 "🛡️ सुपर एडमिन प्रमाणित! कंट्रोल पैनल सक्रिय है।"
                             } else {
                                 state.statusBannerMessage
@@ -1721,10 +1847,148 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    private fun attachDirectoryListener(repo: FirebaseSamajRepository, uid: String) {
+        directoryListenerJob?.cancel()
+        val currentLimit = directoryPageLimit
+        directoryListenerJob = launchSafeSync {
+            repo.observeDirectoryMembers(limit = currentLimit).collect { members ->
+                val stateCounts = withContext(Dispatchers.Default) {
+                    members.groupBy { it.state.ifBlank { "अन्य राज्य" } }
+                        .map { (st, list) ->
+                            StateDemographicMetric(
+                                stateNameHindi = st,
+                                totalMembers = list.size,
+                                youthCount = list.count { it.age in 18..35 },
+                                govtOfficersCount = list.count { it.workType == WorkType.GOVERNMENT_JOB },
+                                businessOwnersCount = list.count { it.workType == WorkType.BUSINESS },
+                                matrimonyProfilesCount = 0,
+                                bloodDonorsCount = 0,
+                                percentageOfTotal = if (members.isEmpty()) 0f else (list.size * 100f / members.size)
+                            )
+                        }
+                }
+                if (_uiState.value.isCurrentUserVerifiedSuperAdmin) {
+                    members.forEach { dirMember ->
+                        if (dirMember.isBlueTickExpired() && autoExpiredBlueTickClearedUids.add(dirMember.uid)) {
+                            launchSafeSync { repo.clearExpiredBlueTick(dirMember.uid) }
+                        }
+                    }
+                }
+                val adminUsersSnapshot = _uiState.value.adminUsersByUid
+                val mergedMembers = withContext(Dispatchers.Default) {
+                    members.map { dirMember ->
+                        val adminUser = adminUsersSnapshot[dirMember.uid]
+                        val cleanExpired = if (dirMember.isBlueTickExpired()) {
+                            dirMember.copy(hasBlueTick = false)
+                        } else {
+                            dirMember
+                        }
+                        if (adminUser != null) {
+                            val adminExpired = adminUser.isBlueTickExpired()
+                            cleanExpired.copy(
+                                publicPhoneIfAllowed = adminUser.publicPhoneIfAllowed.ifBlank { cleanExpired.publicPhoneIfAllowed },
+                                maskedPhoneHint = adminUser.maskedPhoneHint.ifBlank { cleanExpired.maskedPhoneHint },
+                                hasBlueTick = if (adminExpired) false else (adminUser.hasBlueTick || cleanExpired.hasBlueTick),
+                                blueTickPlanId = adminUser.blueTickPlanId.ifBlank { cleanExpired.blueTickPlanId },
+                                blueTickPlanName = adminUser.blueTickPlanName.ifBlank { cleanExpired.blueTickPlanName },
+                                blueTickDurationDays = if (adminUser.blueTickDurationDays > 0) adminUser.blueTickDurationDays else cleanExpired.blueTickDurationDays,
+                                blueTickStartAtMillis = if (adminUser.blueTickStartAtMillis > 0L) adminUser.blueTickStartAtMillis else cleanExpired.blueTickStartAtMillis,
+                                blueTickExpiryAtMillis = if (adminUser.blueTickExpiryAtMillis > 0L) adminUser.blueTickExpiryAtMillis else cleanExpired.blueTickExpiryAtMillis,
+                                blueTickGrantedBy = adminUser.blueTickGrantedBy.ifBlank { cleanExpired.blueTickGrantedBy },
+                                blueTickVerificationId = adminUser.blueTickVerificationId.ifBlank { cleanExpired.blueTickVerificationId }
+                            )
+                        } else {
+                            cleanExpired
+                        }
+                    }
+                }
+                val hasMore = members.size >= currentLimit
+                _uiState.update { state ->
+                    state.copy(
+                        allMembers = mergedMembers,
+                        stateDemographics = stateCounts,
+                        isLoadingDirectory = false,
+                        isLoadingMoreDirectory = false,
+                        hasMoreDirectory = hasMore
+                    )
+                }
+                scheduleDebouncedDirectoryFilter(debounceMs = 0L)
+                webSocketManager.markFirestoreLivePulse("सदस्य डायरेक्टरी लाइव अपडेट (${members.size})")
+            }
+        }
+    }
+
+    private fun attachPostsListener(repo: FirebaseSamajRepository, uid: String) {
+        postsListenerJob?.cancel()
+        val currentLimit = postsPageLimit
+        postsListenerJob = launchSafeSync {
+            repo.observePosts(uid, limit = currentLimit).collect { posts ->
+                val ctx = appContextRef
+                if (!hasInitializedPostsForNotification) {
+                    knownPostIdsForNotification.clear()
+                    knownPostIdsForNotification.addAll(posts.map { it.id })
+                    hasInitializedPostsForNotification = true
+                } else {
+                    val freshPosts = posts.filter { it.id.isNotBlank() && it.id !in knownPostIdsForNotification }
+                    freshPosts.forEach { newPost ->
+                        knownPostIdsForNotification.add(newPost.id)
+                        if (ctx != null && newPost.authorId.isNotBlank() && newPost.authorId != uid) {
+                            SamajNotificationHelper.showNewPostNotification(
+                                context = ctx,
+                                postId = newPost.id,
+                                authorName = newPost.authorName,
+                                postTitle = newPost.bannerTitleHindi,
+                                captionPreview = newPost.captionHindi
+                            )
+                        }
+                    }
+                }
+                val hasMore = posts.size >= currentLimit
+                _uiState.update {
+                    it.copy(
+                        posts = posts,
+                        isLoadingFeed = false,
+                        isLoadingMorePosts = false,
+                        hasMorePosts = hasMore
+                    )
+                }
+                webSocketManager.markFirestoreLivePulse("पोस्ट फ़ीड लाइव सिंक (${posts.size})")
+            }
+        }
+    }
+
+    fun loadMorePosts() {
+        val state = _uiState.value
+        val uid = activeSyncedUid ?: return
+        val repo = firebaseRepo ?: return
+        if (state.isLoadingFeed || state.isLoadingMorePosts || !state.hasMorePosts) return
+        postsPageLimit += FirebaseSamajRepository.DEFAULT_PAGE_SIZE
+        _uiState.update { it.copy(isLoadingMorePosts = true) }
+        attachPostsListener(repo, uid)
+    }
+
+    fun loadMoreDirectoryMembers() {
+        val state = _uiState.value
+        val uid = activeSyncedUid ?: return
+        val repo = firebaseRepo ?: return
+        if (state.isLoadingDirectory || state.isLoadingMoreDirectory || !state.hasMoreDirectory) return
+        directoryPageLimit += FirebaseSamajRepository.DEFAULT_PAGE_SIZE
+        _uiState.update { it.copy(isLoadingMoreDirectory = true) }
+        attachDirectoryListener(repo, uid)
+    }
+
     fun stopLiveFirestoreSync() {
         webSocketManager.disconnect()
         activeListenerJobs.forEach { it.cancel() }
         activeListenerJobs.clear()
+        postsListenerJob?.cancel()
+        postsListenerJob = null
+        directoryListenerJob?.cancel()
+        directoryListenerJob = null
+        directoryFilterJob?.cancel()
+        directoryFilterJob = null
+        postsPageLimit = FirebaseSamajRepository.DEFAULT_PAGE_SIZE
+        directoryPageLimit = FirebaseSamajRepository.DEFAULT_PAGE_SIZE
         activeChatMessagesJob?.cancel()
         activeChatMessagesJob = null
         activeCallJob?.cancel()
@@ -1752,6 +2016,8 @@ class SamajViewModel : ViewModel() {
         val currentLang = _uiState.value.selectedLanguage
         cancelOtpResendTimer(clearLastPhone = true)
         pendingOpenAdminDashboardAfterAuth = false
+        setAdminExitedToUserApp(exited = false)
+        clearCachedUserProfileSummary(appContextRef)
         viewModelScope.launch {
             withContext(NonCancellable) {
                 stopLiveFirestoreSync()
@@ -2315,10 +2581,19 @@ class SamajViewModel : ViewModel() {
     ) {
         if (uid.isBlank()) return
         appContextRef = context.applicationContext
-        // Do not block Super Admin portal access
+        // Do not block Super Admin portal access, and never force Admin dashboard back open after exiting to user app
         if (uid == AUTHORIZED_SUPER_ADMIN_UID || _uiState.value.isShowingAdminDashboard) {
             bioDataGateCheckedUid = uid
             com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
+            if (hasAdminExitedToUserApp(context, uid)) {
+                _uiState.update { state ->
+                    if (state.isShowingAdminDashboard) {
+                        state.copy(isShowingAdminDashboard = false)
+                    } else {
+                        state
+                    }
+                }
+            }
             return
         }
         if (bioDataGateCheckedUid == uid || _uiState.value.isFetchingUserProfileAfterAuth) return
@@ -2331,8 +2606,10 @@ class SamajViewModel : ViewModel() {
         if (uid == AUTHORIZED_SUPER_ADMIN_UID || _uiState.value.isShowingAdminDashboard) {
             bioDataGateCheckedUid = uid
             com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
+            val keepDashboardHidden = hasAdminExitedToUserApp(appContextRef, uid)
             _uiState.update {
                 it.copy(
+                    isShowingAdminDashboard = if (keepDashboardHidden) false else it.isShowingAdminDashboard,
                     isFetchingUserProfileAfterAuth = false,
                     userProfileFetchFailed = false,
                     userProfileFetchErrorHindi = null,
@@ -2594,6 +2871,7 @@ class SamajViewModel : ViewModel() {
      */
     fun markPendingAdminDashboardOpen() {
         pendingOpenAdminDashboardAfterAuth = true
+        setAdminExitedToUserApp(exited = false)
     }
 
     /**
@@ -2989,6 +3267,7 @@ class SamajViewModel : ViewModel() {
         val resolvedState = stateHindi.ifBlank { "संपूर्ण भारत (All India)" }
         val resolvedDistrict = districtHindi.ifBlank { "समस्त जिले (All Districts)" }
         val currentUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        setAdminExitedToUserApp(exited = false, uid = currentUid)
         _uiState.update {
             it.copy(
                 isAuthenticatingAdminEmail = false,
@@ -3061,35 +3340,42 @@ class SamajViewModel : ViewModel() {
     }
 
     fun setShowAdminDashboard(show: Boolean) {
-        _uiState.update { state ->
-            if (show) {
-                val currentAuthUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
-                val currentAuthEmail = runCatching { Firebase.auth.currentUser?.email?.trim()?.lowercase() }.getOrNull()
-                val isAuthorized = state.isAdminLoggedIn &&
-                        state.adminRole != AdminRole.NONE &&
-                        currentAuthUid != null &&
-                        (state.adminRole != AdminRole.SUPER_ADMIN || (currentAuthUid == AUTHORIZED_SUPER_ADMIN_UID && currentAuthEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)))
+        val currentAuthUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        val currentAuthEmail = runCatching { Firebase.auth.currentUser?.email?.trim()?.lowercase() }.getOrNull()
+        if (!show) {
+            setAdminExitedToUserApp(exited = true, uid = currentAuthUid)
+            _uiState.update { state -> state.copy(isShowingAdminDashboard = false) }
+            return
+        }
 
-                if (!isAuthorized) {
-                    // Keep normal member login unobstructed; verify admin privileges via Admin Portal dialog
-                    state.copy(
-                        isShowingAdminDashboard = false,
-                        showAdminEmailLoginDialog = true,
-                        isAdminLoginModeOnOtpScreen = false,
-                        adminLoginEmailInput = "",
-                        adminLoginPasswordInput = "",
-                        adminEmailAuthError = null
-                    )
-                } else {
-                    state.copy(isShowingAdminDashboard = true)
-                }
+        val currentState = _uiState.value
+        val isAuthorized = currentState.isAdminLoggedIn &&
+                currentState.adminRole != AdminRole.NONE &&
+                currentAuthUid != null &&
+                (currentState.adminRole != AdminRole.SUPER_ADMIN || (currentAuthUid == AUTHORIZED_SUPER_ADMIN_UID && currentAuthEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)))
+
+        if (isAuthorized) {
+            setAdminExitedToUserApp(exited = false, uid = currentAuthUid)
+        }
+        _uiState.update { state ->
+            if (!isAuthorized) {
+                // Keep normal member login unobstructed; verify admin privileges via Admin Portal dialog
+                state.copy(
+                    isShowingAdminDashboard = false,
+                    showAdminEmailLoginDialog = true,
+                    isAdminLoginModeOnOtpScreen = false,
+                    adminLoginEmailInput = "",
+                    adminLoginPasswordInput = "",
+                    adminEmailAuthError = null
+                )
             } else {
-                state.copy(isShowingAdminDashboard = false)
+                state.copy(isShowingAdminDashboard = true)
             }
         }
     }
 
     fun logoutSuperAdmin() {
+        setAdminExitedToUserApp(exited = false)
         _uiState.update {
             it.copy(
                 isAdminLoggedIn = false,
@@ -3202,6 +3488,7 @@ class SamajViewModel : ViewModel() {
                 filterVillage = null
             )
         }
+        scheduleDebouncedDirectoryFilter(debounceMs = 0L)
     }
 
     fun setDirectoryStateFilter(state: String?) {
@@ -3213,6 +3500,7 @@ class SamajViewModel : ViewModel() {
                 filterVillage = null
             )
         }
+        scheduleDebouncedDirectoryFilter(debounceMs = 0L)
     }
 
     fun setDirectoryDistrictFilter(district: String?) {
@@ -3223,6 +3511,7 @@ class SamajViewModel : ViewModel() {
                 filterVillage = null
             )
         }
+        scheduleDebouncedDirectoryFilter(debounceMs = 0L)
     }
 
     fun setDirectoryTehsilFilter(tehsilOrCity: String?) {
@@ -3232,14 +3521,17 @@ class SamajViewModel : ViewModel() {
                 filterVillage = null
             )
         }
+        scheduleDebouncedDirectoryFilter(debounceMs = 0L)
     }
 
     fun setDirectoryVillageFilter(village: String?) {
         _uiState.update { it.copy(filterVillage = village) }
+        scheduleDebouncedDirectoryFilter(debounceMs = 0L)
     }
 
     fun setDirectorySearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
+        scheduleDebouncedDirectoryFilter(debounceMs = 250L)
     }
 
     fun clearDirectoryFilters() {
@@ -3253,6 +3545,7 @@ class SamajViewModel : ViewModel() {
                 searchQuery = ""
             )
         }
+        scheduleDebouncedDirectoryFilter(debounceMs = 0L)
     }
 
     fun showMemberBioModal(member: SamajMember?) {
@@ -8831,7 +9124,18 @@ class SamajViewModel : ViewModel() {
         val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: return
         val adminUid = currentAdminOrSuperUid()
         appContextRef?.let { ctx ->
-            com.example.ui.components.SafeAdManager.resetCircuitBreaker(ctx, adType)
+            if (adType == null) {
+                com.example.ui.components.SafeAdManager.resetAllAndTestLoadAds(ctx) { statusMsg ->
+                    _uiState.update { it.copy(statusBannerMessage = statusMsg) }
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        runCatching {
+                            android.widget.Toast.makeText(ctx, statusMsg, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } else {
+                com.example.ui.components.SafeAdManager.resetCircuitBreaker(ctx, adType)
+            }
         }
         viewModelScope.launch {
             repo.triggerAdCircuitBreakerReset(adminUid).onSuccess { nonce ->
@@ -8843,7 +9147,7 @@ class SamajViewModel : ViewModel() {
                             lastUpdatedAtMillis = nonce
                         ),
                         statusBannerMessage = if (adType == null) {
-                            "🔄 सभी Ad सर्किट ब्रेकर रीसेट हो गए! विज्ञापन सुरक्षित रूप से टेस्ट-लोड हो रहे हैं।"
+                            "🔄 सभी Ad सर्किट ब्रेकर रीसेट हो गए! Banner, Interstitial व Native टेस्ट-लोड हो रहे हैं।"
                         } else {
                             "🔄 ${adType.labelHindi} सर्किट ब्रेकर रीसेट कर दिया गया।"
                         }
@@ -8970,7 +9274,9 @@ class SamajViewModel : ViewModel() {
             val stateNow = _uiState.value
             val result = repo.fetchAppHealthRevenueSnapshot(
                 fallbackUsersCount = stateNow.allMembers.size.toLong(),
-                fallbackActiveSubscribersCount = stateNow.activeBlueTickMemberUids.size.toLong()
+                fallbackActiveSubscribersCount = stateNow.activeBlueTickMemberUids.size.toLong(),
+                fallbackMembers = stateNow.allMembers,
+                fallbackPlans = stateNow.blueTickPlans
             )
             result.onSuccess { snapshot ->
                 _uiState.update {

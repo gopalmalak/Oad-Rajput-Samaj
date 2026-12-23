@@ -80,8 +80,7 @@ object AdConfigManager {
     private fun attachSnapshotListener(appContext: Context) {
         try {
             if (!SamajApplication.ensureFirebaseInitialized(appContext)) return
-            listenerRegistration?.remove()
-            listenerRegistration = null
+            if (listenerRegistration != null) return
 
             val db = FirebaseSamajRepository.getFirestoreInstance(appContext)
             listenerRegistration = db

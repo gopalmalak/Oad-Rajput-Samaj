@@ -611,9 +611,36 @@ fun VideoFrameThumbnailImage(
     }
 }
 
+/**
+ * Memory-bounded LRU cache for decoded Base64 image byte arrays (max 8 MB) so scrolling
+ * Profile, Directory, and Chat lists never re-decodes Base64 images on the Main thread.
+ */
+object Base64ImageBytesCache {
+    private const val MAX_CACHE_BYTES = 8 * 1024 * 1024
+
+    private val cache = object : android.util.LruCache<String, ByteArray>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size.coerceAtLeast(1)
+    }
+
+    fun keyFor(trimmed: String): String = "b64_${trimmed.hashCode()}_${trimmed.length}"
+
+    fun get(key: String): ByteArray? = synchronized(cache) { cache.get(key) }
+
+    fun put(key: String, bytes: ByteArray) {
+        if (bytes.isEmpty() || bytes.size > MAX_CACHE_BYTES / 2) return
+        synchronized(cache) { cache.put(key, bytes) }
+    }
+
+    fun clear() {
+        synchronized(cache) { cache.evictAll() }
+    }
+}
+
 fun toCoilImageModel(url: String): Any {
     val trimmed = url.trim()
     if (trimmed.startsWith("data:image/", ignoreCase = true)) {
+        val cacheKey = Base64ImageBytesCache.keyFor(trimmed)
+        Base64ImageBytesCache.get(cacheKey)?.let { return it }
         val commaIndex = trimmed.indexOf(',')
         if (commaIndex > 0 && commaIndex < trimmed.length - 1) {
             val base64Part = trimmed.substring(commaIndex + 1)
@@ -621,11 +648,74 @@ fun toCoilImageModel(url: String): Any {
                 android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
             }.getOrNull()
             if (decoded != null && decoded.isNotEmpty()) {
+                Base64ImageBytesCache.put(cacheKey, decoded)
                 return decoded
             }
         }
     }
     return trimmed
+}
+
+/**
+ * Decodes Base64 data:image URIs on [kotlinx.coroutines.Dispatchers.Default] with LRU caching.
+ * Network/content URLs return immediately without background work.
+ */
+suspend fun resolveCoilImageModelAsync(url: String): Any {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("data:image/", ignoreCase = true)) {
+        return trimmed
+    }
+    val cacheKey = Base64ImageBytesCache.keyFor(trimmed)
+    Base64ImageBytesCache.get(cacheKey)?.let { return it }
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        Base64ImageBytesCache.get(cacheKey)?.let { return@withContext it }
+        val commaIndex = trimmed.indexOf(',')
+        if (commaIndex > 0 && commaIndex < trimmed.length - 1) {
+            val base64Part = trimmed.substring(commaIndex + 1)
+            val decoded = runCatching {
+                android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
+            }.getOrNull()
+            if (decoded != null && decoded.isNotEmpty()) {
+                Base64ImageBytesCache.put(cacheKey, decoded)
+                return@withContext decoded
+            }
+        }
+        trimmed
+    }
+}
+
+/**
+ * Builds a memory-safe, bounded Coil [coil.request.ImageRequest] using an already-resolved
+ * data model (e.g., cached ByteArray from [resolveCoilImageModelAsync] or URL string).
+ */
+fun buildBoundedImageRequestWithModel(
+    context: android.content.Context,
+    rawUrl: String,
+    dataModel: Any,
+    maxWidthPx: Int = 1080,
+    maxHeightPx: Int = 1080,
+    preferRgb565: Boolean = true
+): coil.request.ImageRequest {
+    val trimmed = rawUrl.trim()
+    val safeWidth = maxWidthPx.coerceIn(48, 1080)
+    val safeHeight = maxHeightPx.coerceIn(48, 1080)
+    val builder = coil.request.ImageRequest.Builder(context.applicationContext)
+        .data(dataModel)
+        .size(safeWidth, safeHeight)
+        .precision(coil.size.Precision.INEXACT)
+        .scale(coil.size.Scale.FIT)
+        .allowRgb565(preferRgb565)
+        .bitmapConfig(
+            if (preferRgb565) android.graphics.Bitmap.Config.RGB_565
+            else android.graphics.Bitmap.Config.ARGB_8888
+        )
+        .crossfade(150)
+
+    if (trimmed.startsWith("data:image/", ignoreCase = true)) {
+        val cacheKey = "data_img_${trimmed.hashCode()}_${trimmed.length}_${safeWidth}x${safeHeight}"
+        builder.memoryCacheKey(cacheKey)
+    }
+    return builder.build()
 }
 
 /**
@@ -643,25 +733,14 @@ fun buildBoundedImageRequest(
 ): coil.request.ImageRequest {
     val trimmed = url.trim()
     val dataModel = toCoilImageModel(trimmed)
-    val safeWidth = maxWidthPx.coerceIn(48, 1080)
-    val safeHeight = maxHeightPx.coerceIn(48, 1080)
-    val builder = coil.request.ImageRequest.Builder(context.applicationContext)
-        .data(dataModel)
-        .size(safeWidth, safeHeight)
-        .precision(coil.size.Precision.INEXACT)
-        .scale(coil.size.Scale.FIT)
-        .allowRgb565(preferRgb565)
-        .bitmapConfig(
-            if (preferRgb565) android.graphics.Bitmap.Config.RGB_565
-            else android.graphics.Bitmap.Config.ARGB_8888
-        )
-        .crossfade(false)
-
-    if (trimmed.startsWith("data:image/", ignoreCase = true)) {
-        val cacheKey = "data_img_${trimmed.hashCode()}_${trimmed.length}_${safeWidth}x${safeHeight}"
-        builder.memoryCacheKey(cacheKey)
-    }
-    return builder.build()
+    return buildBoundedImageRequestWithModel(
+        context = context,
+        rawUrl = trimmed,
+        dataModel = dataModel,
+        maxWidthPx = maxWidthPx,
+        maxHeightPx = maxHeightPx,
+        preferRgb565 = preferRgb565
+    )
 }
 
 @Composable
@@ -676,14 +755,25 @@ fun RobustRemoteMediaImage(
 ) {
     val context = LocalContext.current
     val currentOnAspectRatioResolved by rememberUpdatedState(onAspectRatioResolved)
-    val request = androidx.compose.runtime.remember(url, maxImagePx) {
-        buildBoundedImageRequest(
-            context = context,
-            url = url,
-            maxWidthPx = maxImagePx,
-            maxHeightPx = maxImagePx,
-            preferRgb565 = true
-        )
+    val trimmedUrl = remember(url) { url.trim() }
+    val isDataUri = remember(trimmedUrl) { trimmedUrl.startsWith("data:image/", ignoreCase = true) }
+    val resolvedModel by androidx.compose.runtime.produceState<Any?>(
+        initialValue = if (isDataUri) Base64ImageBytesCache.get(Base64ImageBytesCache.keyFor(trimmedUrl)) else trimmedUrl,
+        key1 = trimmedUrl
+    ) {
+        value = resolveCoilImageModelAsync(trimmedUrl)
+    }
+    val request = androidx.compose.runtime.remember(trimmedUrl, resolvedModel, maxImagePx) {
+        resolvedModel?.let { model ->
+            buildBoundedImageRequestWithModel(
+                context = context,
+                rawUrl = trimmedUrl,
+                dataModel = model,
+                maxWidthPx = maxImagePx,
+                maxHeightPx = maxImagePx,
+                preferRgb565 = true
+            )
+        }
     }
     coil.compose.SubcomposeAsyncImage(
         model = request,
@@ -1450,23 +1540,35 @@ fun RoyalMemberAvatar(
         ) {
             if (validPhotoUrl != null) {
                 val context = LocalContext.current
-                val avatarRequest = remember(validPhotoUrl) {
-                    buildBoundedImageRequest(
-                        context = context,
-                        url = validPhotoUrl,
-                        maxWidthPx = 256,
-                        maxHeightPx = 256,
-                        preferRgb565 = true
+                val isDataUri = remember(validPhotoUrl) { validPhotoUrl.startsWith("data:image/", ignoreCase = true) }
+                val resolvedAvatarModel by androidx.compose.runtime.produceState<Any?>(
+                    initialValue = if (isDataUri) Base64ImageBytesCache.get(Base64ImageBytesCache.keyFor(validPhotoUrl)) else validPhotoUrl,
+                    key1 = validPhotoUrl
+                ) {
+                    value = resolveCoilImageModelAsync(validPhotoUrl)
+                }
+                val avatarRequest = remember(validPhotoUrl, resolvedAvatarModel) {
+                    resolvedAvatarModel?.let { model ->
+                        buildBoundedImageRequestWithModel(
+                            context = context,
+                            rawUrl = validPhotoUrl,
+                            dataModel = model,
+                            maxWidthPx = 256,
+                            maxHeightPx = 256,
+                            preferRgb565 = true
+                        )
+                    }
+                }
+                if (avatarRequest != null) {
+                    AsyncImage(
+                        model = avatarRequest,
+                        contentDescription = "सदस्य प्रोफ़ाइल फोटो",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
                     )
                 }
-                AsyncImage(
-                    model = avatarRequest,
-                    contentDescription = "सदस्य प्रोफ़ाइल फोटो",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                )
             } else if (avatarStyleId in 1..4) {
                 // Draw a stylized royal portrait silhouette + turban/crest inside the avatar
                 Canvas(modifier = Modifier.fillMaxSize()) {

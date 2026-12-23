@@ -90,7 +90,9 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.storage.FirebaseStorage
 import java.text.SimpleDateFormat
@@ -101,6 +103,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -130,17 +133,44 @@ class FirebaseSamajRepository(context: Context) {
 
     companion object {
         const val NAMED_FIRESTORE_DATABASE_ID = "(default)"
+        const val DEFAULT_PAGE_SIZE = 20L
         const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
         const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
+
+        @Volatile
+        private var persistentCacheConfigured = false
+
+        private val cacheConfigLock = Any()
+
+        private fun configurePersistentCache(instance: FirebaseFirestore): FirebaseFirestore {
+            if (persistentCacheConfigured) return instance
+            synchronized(cacheConfigLock) {
+                if (!persistentCacheConfigured) {
+                    runCatching {
+                        val settings = firestoreSettings {
+                            setLocalCacheSettings(
+                                PersistentCacheSettings.newBuilder()
+                                    .setSizeBytes(100L * 1024L * 1024L)
+                                    .build()
+                            )
+                        }
+                        instance.firestoreSettings = settings
+                    }.onFailure { t ->
+                        Log.w(
+                            "FirebaseSamajRepo",
+                            "PersistentCacheSettings skipped (already started or unsupported): ${t.message}"
+                        )
+                    }
+                    persistentCacheConfigured = true
+                }
+            }
+            return instance
+        }
 
         fun getFirestoreInstance(context: Context): FirebaseFirestore {
             val appCtx = context.applicationContext
             com.example.SamajApplication.ensureFirebaseInitialized(appCtx)
-            return try {
-                FirebaseFirestore.getInstance()
-            } catch (_: Throwable) {
-                FirebaseFirestore.getInstance()
-            }
+            return configurePersistentCache(FirebaseFirestore.getInstance())
         }
     }
 
@@ -154,7 +184,7 @@ class FirebaseSamajRepository(context: Context) {
     private val db: FirebaseFirestore by lazy {
         ensureFirebaseInitialized()
         try {
-            FirebaseFirestore.getInstance()
+            configurePersistentCache(FirebaseFirestore.getInstance())
         } catch (t: Throwable) {
             Log.w("FirebaseSamajRepo", "Firestore init failed, falling back: ${t.message}")
             FirebaseFirestore.getInstance()
@@ -996,9 +1026,11 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
-    fun observeDirectoryMembers(): Flow<List<SamajMember>> =
-        db.collection("members")
+    fun observeDirectoryMembers(limit: Long = DEFAULT_PAGE_SIZE): Flow<List<SamajMember>> {
+        val baseQuery = db.collection("members")
             .whereEqualTo("visibility", "PUBLIC")
+        val query = if (limit > 0L) baseQuery.limit(limit) else baseQuery
+        return query
             .snapshots()
             .map { snapshot ->
                 snapshot.documents.map { it.toSamajMember(fallbackUid = it.id) }
@@ -1008,6 +1040,7 @@ class FirebaseSamajRepository(context: Context) {
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "members")
                 emit(emptyList())
             }
+    }
 
     fun observeAllUsersForAdmin(): Flow<List<SamajMember>> =
         db.collection("users")
@@ -1164,52 +1197,77 @@ class FirebaseSamajRepository(context: Context) {
     // =========================================================================
     // SOCIAL POSTS, GALLERY, REELS & STORIES
     // =========================================================================
-    fun observePosts(currentUid: String): Flow<List<SocialPost>> =
-        db.collection("posts")
+    private fun mapPostsSnapshot(
+        snap: com.google.firebase.firestore.QuerySnapshot,
+        currentUid: String
+    ): List<SocialPost> {
+        return snap.documents.map { doc ->
+            val likedBy = doc.strList("likedByUids")
+            val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val sortKey = ts?.toDate()?.time ?: 0L
+            sortKey to SocialPost(
+                id = doc.id,
+                authorId = doc.str("ownerUid"),
+                authorName = doc.str("authorName", "सदस्य"),
+                authorLocation = doc.str("authorLocation"),
+                authorDesignation = doc.str("authorDesignation"),
+                avatarStyleId = doc.intVal("avatarStyleId", 0),
+                timeAgo = formatTimestamp(ts),
+                categoryTag = doc.str("categoryTag", "समाज पोस्ट"),
+                bannerTitleHindi = doc.str("bannerTitleHindi"),
+                bannerSubtitleHindi = doc.str("bannerSubtitleHindi"),
+                captionHindi = doc.str("captionHindi"),
+                likesCount = doc.intVal("likesCount", likedBy.size),
+                isLiked = currentUid in likedBy,
+                sharesCount = doc.intVal("sharesCount", 0),
+                viewsCount = doc.intVal("viewsCount", 0),
+                visualThemeId = doc.intVal("visualThemeId", 0),
+                useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
+                mediaUrl = doc.str("mediaUrl"),
+                mediaType = doc.str("mediaType").ifBlank {
+                    if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
+                },
+                mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
+                overlayText = doc.str("overlayText"),
+                overlayEmoji = doc.str("overlayEmoji"),
+                overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
+                overlayPosition = doc.str("overlayPosition", "CENTER"),
+                comments = doc.parseComments()
+            )
+        }.sortedWith(compareByDescending<Pair<Long, SocialPost>> { it.first }.thenByDescending { it.second.id })
+            .map { it.second }
+    }
+
+    fun observePosts(currentUid: String, limit: Long = DEFAULT_PAGE_SIZE): Flow<List<SocialPost>> {
+        val baseQuery = db.collection("posts")
             .whereEqualTo("visibility", "PUBLIC")
+        val indexedQuery = baseQuery.orderBy("createdAt", Query.Direction.DESCENDING)
+            .let { q -> if (limit > 0L) q.limit(limit) else q }
+        val fallbackQuery = if (limit > 0L) baseQuery.limit(limit) else baseQuery
+
+        return indexedQuery
             .snapshots()
-            .map { snap ->
-                snap.documents.map { doc ->
-                    val likedBy = doc.strList("likedByUids")
-                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    val sortKey = ts?.toDate()?.time ?: 0L
-                    sortKey to SocialPost(
-                        id = doc.id,
-                        authorId = doc.str("ownerUid"),
-                        authorName = doc.str("authorName", "सदस्य"),
-                        authorLocation = doc.str("authorLocation"),
-                        authorDesignation = doc.str("authorDesignation"),
-                        avatarStyleId = doc.intVal("avatarStyleId", 0),
-                        timeAgo = formatTimestamp(ts),
-                        categoryTag = doc.str("categoryTag", "समाज पोस्ट"),
-                        bannerTitleHindi = doc.str("bannerTitleHindi"),
-                        bannerSubtitleHindi = doc.str("bannerSubtitleHindi"),
-                        captionHindi = doc.str("captionHindi"),
-                        likesCount = doc.intVal("likesCount", likedBy.size),
-                        isLiked = currentUid in likedBy,
-                        sharesCount = doc.intVal("sharesCount", 0),
-                        viewsCount = doc.intVal("viewsCount", 0),
-                        visualThemeId = doc.intVal("visualThemeId", 0),
-                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false),
-                        mediaUrl = doc.str("mediaUrl"),
-                        mediaType = doc.str("mediaType").ifBlank {
-                            if (doc.str("mediaUrl").isNotBlank()) "IMAGE" else "TEXT"
-                        },
-                        mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
-                        overlayText = doc.str("overlayText"),
-                        overlayEmoji = doc.str("overlayEmoji"),
-                        overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
-                        overlayPosition = doc.str("overlayPosition", "CENTER"),
-                        comments = doc.parseComments()
-                    )
-                }.sortedWith(compareByDescending<Pair<Long, SocialPost>> { it.first }.thenByDescending { it.second.id })
-                    .map { it.second }
-            }
+            .map { snap -> mapPostsSnapshot(snap, currentUid) }
             .catch { e ->
                 if (e is CancellationException) throw e
-                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "posts")
-                emit(emptyList())
+                val fsEx = e as? com.google.firebase.firestore.FirebaseFirestoreException
+                if (fsEx?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                    Log.w("FirebaseSamajRepo", "Posts composite index missing; using index-free fallback query.")
+                    emitAll(
+                        fallbackQuery.snapshots()
+                            .map { snap -> mapPostsSnapshot(snap, currentUid) }
+                            .catch { inner ->
+                                if (inner is CancellationException) throw inner
+                                FirestoreErrorHandler.handleFirestoreError(inner, OperationType.LIST, "posts")
+                                emit(emptyList())
+                            }
+                    )
+                } else {
+                    FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "posts")
+                    emit(emptyList())
+                }
             }
+    }
 
     suspend fun createPost(
         uid: String,
@@ -4726,18 +4784,19 @@ class FirebaseSamajRepository(context: Context) {
 
     suspend fun fetchAppHealthRevenueSnapshot(
         fallbackUsersCount: Long = 0L,
-        fallbackActiveSubscribersCount: Long = 0L
+        fallbackActiveSubscribersCount: Long = 0L,
+        fallbackMembers: List<SamajMember> = emptyList(),
+        fallbackPlans: List<BlueTickPlan> = emptyList()
     ): Result<AppHealthRevenueSnapshot> = try {
         val nowMs = System.currentTimeMillis()
         val last24hMs = nowMs - 86_400_000L
         val last7dMs = nowMs - 7L * 86_400_000L
         val warnings = mutableListOf<String>()
 
-        // 1. Server-side aggregate counts (zero document downloads)
+        // 1. Server-side aggregate counts with safe fallbacks
         val totalUsers = runCatching {
             db.collection("users").count().get(AggregateSource.SERVER).await().count
         }.getOrElse {
-            warnings.add("कुल यूज़र काउंट फॉलबैक उपयोग किया गया")
             fallbackUsersCount
         }
 
@@ -4759,43 +4818,77 @@ class FirebaseSamajRepository(context: Context) {
                 .count
         }.getOrNull()
 
-        val activeSubscribers = runCatching {
+        // Single-field query (no composite index required); filter active expiry in Kotlin
+        val activeBlueTickUsersFromDb = runCatching {
             db.collection("users")
                 .whereEqualTo("hasBlueTick", true)
-                .whereGreaterThan("blueTickExpiryAtMillis", nowMs)
-                .count()
-                .get(AggregateSource.SERVER)
-                .await()
-                .count
-        }.getOrElse {
-            fallbackActiveSubscribersCount
-        }
-
-        // 2. Bounded last 30 days of analytics_daily
-        val dailyEntries = runCatching {
-            db.collection("analytics_daily")
-                .orderBy("dateKey", Query.Direction.DESCENDING)
-                .limit(30)
+                .limit(500)
                 .get()
                 .await()
                 .documents
-                .map { doc ->
-                    DailyAnalyticsEntry(
-                        dateKey = doc.str("dateKey").ifBlank { doc.id },
-                        activeUsers = doc.longVal("activeUsers", 0L),
-                        bannerImpressions = doc.longVal("bannerImpressions", 0L),
-                        interstitialImpressions = doc.longVal("interstitialImpressions", 0L),
-                        nativeImpressions = doc.longVal("nativeImpressions", 0L),
-                        newSignups = doc.longVal("newSignups", 0L),
-                        crashCount = doc.longVal("crashCount", 0L),
-                        updatedAtMillis = doc.longVal("updatedAtMillis", 0L)
+                .mapNotNull { doc ->
+                    val expiry = doc.longVal("blueTickExpiryAtMillis", 0L)
+                    val isActive = expiry <= 0L || expiry > nowMs
+                    if (!isActive) null else Triple(
+                        doc.id,
+                        doc.str("blueTickPlanId"),
+                        doc.str("blueTickPlanName")
                     )
                 }
+        }.getOrElse { emptyList() }
+
+        val activeBlueTickMembersFallback = fallbackMembers
+            .filter { it.isBlueTickActive(nowMs) }
+            .map { Triple(it.uid, it.blueTickPlanId, it.blueTickPlanName) }
+
+        val activeBlueTickMap = linkedMapOf<String, Triple<String, String, String>>()
+        activeBlueTickUsersFromDb.forEach { activeBlueTickMap[it.first] = it }
+        activeBlueTickMembersFallback.forEach { if (it.first.isNotBlank() && !activeBlueTickMap.containsKey(it.first)) activeBlueTickMap[it.first] = it }
+
+        val activeSubscribers = maxOf(
+            activeBlueTickMap.size.toLong(),
+            fallbackActiveSubscribersCount
+        )
+
+        // 2. Index-free read of analytics_daily (with fallback to daily_analytics); sort in Kotlin
+        fun mapDailyDoc(doc: DocumentSnapshot) = DailyAnalyticsEntry(
+            dateKey = doc.str("dateKey").ifBlank { doc.id },
+            activeUsers = doc.longVal("activeUsers", 0L),
+            bannerImpressions = doc.longVal("bannerImpressions", 0L),
+            interstitialImpressions = doc.longVal("interstitialImpressions", 0L),
+            nativeImpressions = doc.longVal("nativeImpressions", 0L),
+            newSignups = doc.longVal("newSignups", 0L),
+            crashCount = doc.longVal("crashCount", 0L),
+            updatedAtMillis = doc.longVal("updatedAtMillis", 0L)
+        )
+
+        val primaryDailyEntries = runCatching {
+            db.collection("analytics_daily")
+                .limit(60)
+                .get()
+                .await()
+                .documents
+                .map(::mapDailyDoc)
         }.getOrElse { err ->
-            Log.w("FirebaseSamajRepo", "analytics_daily query warning: ${err.message}")
-            warnings.add("दैनिक एनालिटिक्स पढ़ने में त्रुटि")
+            Log.w("FirebaseSamajRepo", "analytics_daily read fallback: ${err.message}")
             emptyList()
         }
+
+        val dailyEntries = if (primaryDailyEntries.isNotEmpty()) {
+            primaryDailyEntries
+        } else {
+            runCatching {
+                db.collection("daily_analytics")
+                    .limit(60)
+                    .get()
+                    .await()
+                    .documents
+                    .map(::mapDailyDoc)
+            }.getOrElse { err ->
+                Log.w("FirebaseSamajRepo", "daily_analytics read fallback: ${err.message}")
+                emptyList()
+            }
+        }.sortedByDescending { it.dateKey }.take(30)
 
         val todayKey = com.example.utils.AppAnalyticsTracker.todayDateKey()
         val dauFallback = dailyEntries.firstOrNull { it.dateKey == todayKey }?.activeUsers ?: 0L
@@ -4821,15 +4914,16 @@ class FirebaseSamajRepository(context: Context) {
             else -> AppHealthStatus.CRITICAL
         }
 
-        // 3. Bounded recent revenue_logs (up to 500 records)
+        // 3. Index-free read of revenue_logs; sort in Kotlin
         val revenueLogs = runCatching {
             db.collection("revenue_logs")
-                .orderBy("timestampMillis", Query.Direction.DESCENDING)
                 .limit(500)
                 .get()
                 .await()
                 .documents
                 .map { doc ->
+                    val tsMillis = doc.longVal("timestampMillis", 0L).takeIf { it > 0L }
+                        ?: runCatching { doc.getTimestamp("timestamp")?.toDate()?.time ?: 0L }.getOrDefault(0L)
                     RevenueLogEntry(
                         id = doc.id,
                         planId = doc.str("planId"),
@@ -4837,26 +4931,67 @@ class FirebaseSamajRepository(context: Context) {
                         amountInr = doc.getDouble("amountInr") ?: doc.longVal("amountInr", 0L).toDouble(),
                         uid = doc.str("uid"),
                         orderId = doc.str("orderId"),
-                        timestampMillis = doc.longVal("timestampMillis", 0L)
+                        timestampMillis = tsMillis
                     )
                 }
+                .sortedByDescending { it.timestampMillis }
         }.getOrElse { err ->
-            Log.w("FirebaseSamajRepo", "revenue_logs query warning: ${err.message}")
-            warnings.add("रेवेन्यू लॉग्स पढ़ने में त्रुटि")
+            Log.w("FirebaseSamajRepo", "revenue_logs read fallback: ${err.message}")
             emptyList()
         }
 
-        val totalRevenueInr = revenueLogs.sumOf { it.amountInr }
+        // Fallback: infer real plan revenue (₹49 / ₹499 / ₹999) for active Blue Tick members not yet in revenue_logs
+        val planCatalog = (fallbackPlans + BlueTickPlansCatalog.defaultPlans).distinctBy { it.id }
+        fun inferPlanAmountInr(planId: String, planName: String): Pair<String, Double> {
+            val pidLower = planId.lowercase()
+            val nameLower = planName.lowercase()
+            val matchedCatalog = planCatalog.firstOrNull { plan ->
+                (planId.isNotBlank() && (plan.id.equals(planId, true) || plan.googlePlayBasePlanId.equals(planId, true))) ||
+                    (planName.isNotBlank() && plan.name.equals(planName, true))
+            }
+            if (matchedCatalog != null && matchedCatalog.priceInr > 0) {
+                return matchedCatalog.name to matchedCatalog.priceInr.toDouble()
+            }
+            return when {
+                pidLower.contains("999") || pidLower.contains("year") || nameLower.contains("999") || nameLower.contains("year") || nameLower.contains("वार्षिक") ->
+                    (planName.ifBlank { "1 Year Blue Tick" }) to 999.0
+                pidLower.contains("499") || pidLower.contains("6_month") || pidLower.contains("6-month") || nameLower.contains("499") || nameLower.contains("6 month") || nameLower.contains("छमाही") ->
+                    (planName.ifBlank { "6 Months Blue Tick" }) to 499.0
+                else ->
+                    (planName.ifBlank { "1 Month Blue Tick" }) to 49.0
+            }
+        }
+
+        val loggedUids = revenueLogs.map { it.uid }.filter { it.isNotBlank() }.toSet()
+        val inferredActiveLogs = activeBlueTickMap.values
+            .filter { (uid, _, _) -> uid.isNotBlank() && uid !in loggedUids }
+            .map { (uid, planId, planName) ->
+                val (resolvedName, amount) = inferPlanAmountInr(planId, planName)
+                RevenueLogEntry(
+                    id = "active_$uid",
+                    planId = planId.ifBlank { "active_blue_tick" },
+                    planName = resolvedName,
+                    amountInr = amount,
+                    uid = uid,
+                    orderId = "active_subscription",
+                    timestampMillis = nowMs
+                )
+            }
+
+        val combinedRevenueLogs = (revenueLogs + inferredActiveLogs)
+            .sortedByDescending { it.timestampMillis }
+
+        val totalRevenueInr = combinedRevenueLogs.sumOf { it.amountInr }
         var c49 = 0; var t49 = 0.0
         var c499 = 0; var t499 = 0.0
         var c999 = 0; var t999 = 0.0
         var cOther = 0; var tOther = 0.0
 
-        revenueLogs.forEach { log ->
+        combinedRevenueLogs.forEach { log ->
             val rounded = log.amountInr.toInt()
             val pid = log.planId.lowercase()
             when {
-                rounded == 49 || pid.contains("49") && !pid.contains("499") -> {
+                rounded == 49 || (pid.contains("49") && !pid.contains("499")) -> {
                     c49++; t49 += log.amountInr
                 }
                 rounded == 499 || pid.contains("499") -> {
@@ -4913,7 +5048,7 @@ class FirebaseSamajRepository(context: Context) {
                 activeBlueTickSubscribers = activeSubscribers,
                 totalBlueTickRevenueInr = totalRevenueInr,
                 revenueBreakdownByPlan = breakdown,
-                recentRevenueLogs = revenueLogs.take(15),
+                recentRevenueLogs = combinedRevenueLogs.take(15),
                 bannerImpressions = bannerImp,
                 interstitialImpressions = interstitialImp,
                 nativeImpressions = nativeImp,

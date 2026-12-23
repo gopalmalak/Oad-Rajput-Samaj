@@ -161,7 +161,8 @@ fun HomeHistoryScreen(
     onConsumeFocusedPost: () -> Unit = {},
     onConsumeFocusedReel: () -> Unit = {},
     onOpenRemoteTarget: (String) -> Unit = {},
-    onOpenDynamicModule: (com.example.model.DynamicModule) -> Unit = {}
+    onOpenDynamicModule: (com.example.model.DynamicModule) -> Unit = {},
+    onLoadMorePosts: () -> Unit = {}
 ) {
     val screenContext = androidx.compose.ui.platform.LocalContext.current
     // Interactive local state for Stories, Upload Modal, Comments Bottom Sheet, and local block fallback
@@ -336,6 +337,23 @@ fun HomeHistoryScreen(
                     }
                 }
                 list
+            }
+            val shouldLoadMorePosts by remember(feedListState, uiState.homeFeedMode, uiState.hasMorePosts, uiState.isLoadingMorePosts) {
+                androidx.compose.runtime.derivedStateOf {
+                    if (uiState.homeFeedMode != 0 || !uiState.hasMorePosts || uiState.isLoadingMorePosts) {
+                        false
+                    } else {
+                        val layoutInfo = feedListState.layoutInfo
+                        val totalItems = layoutInfo.totalItemsCount
+                        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        totalItems > 0 && lastVisible >= totalItems - 4
+                    }
+                }
+            }
+            LaunchedEffect(shouldLoadMorePosts) {
+                if (shouldLoadMorePosts) {
+                    onLoadMorePosts()
+                }
             }
             LazyColumn(
                 state = feedListState,
@@ -767,13 +785,23 @@ fun HomeHistoryScreen(
                         }
                     } else {
 
-                        items(feedItems, key = { item ->
-                            when (item) {
-                                is SocialPost -> item.id
-                                is String -> item
-                                else -> item.hashCode()
+                        items(
+                            items = feedItems,
+                            key = { item ->
+                                when (item) {
+                                    is SocialPost -> item.id
+                                    is String -> item
+                                    else -> item.hashCode()
+                                }
+                            },
+                            contentType = { item ->
+                                when (item) {
+                                    is SocialPost -> "social_post"
+                                    is String -> "native_ad_slot"
+                                    else -> "other"
+                                }
                             }
-                        }) { item ->
+                        ) { item ->
                             when (item) {
                                 is SocialPost -> {
                                     val post = item
@@ -820,6 +848,22 @@ fun HomeHistoryScreen(
                                 }
                                 is String -> {
                                     PostNativeAdCard(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                                }
+                            }
+                        }
+                        if (uiState.isLoadingMorePosts) {
+                            item(key = "home_feed_load_more_footer", contentType = "load_more_footer") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        color = SaffronPrimary,
+                                        strokeWidth = 2.4.dp,
+                                        modifier = Modifier.size(24.dp)
+                                    )
                                 }
                             }
                         }
@@ -997,7 +1041,8 @@ fun HomeHistoryScreen(
                             if (isExpanded) {
                                 items(
                                     items = eraNodes,
-                                    key = { "gen_${it.generationNumber}" }
+                                    key = { "gen_${it.generationNumber}" },
+                                    contentType = { "lineage_node" }
                                 ) { kingNode ->
                                     _SuryavanshLineageTreeCard(
                                         node = kingNode,
@@ -1015,7 +1060,11 @@ fun HomeHistoryScreen(
                 // =============================================================
                 // SUB-TAB 1: SATI SHIROMANI MAA JASMA ODAN CHAPTERS
                 // =============================================================
-                items(maaJasmaChapters, key = { it.id }) { chapter ->
+                items(
+                    items = maaJasmaChapters,
+                    key = { it.id },
+                    contentType = { "history_chapter" }
+                ) { chapter ->
                     _MaaJasmaChapterCard(
                         chapter = chapter,
                         fontScale = uiState.readerFontScale,
@@ -1028,14 +1077,18 @@ fun HomeHistoryScreen(
                 // =============================================================
                 // SUB-TAB 2: YUGA HISTORY & GREAT KINGS OF OAD RAJPUT SAMAJ
                 // =============================================================
-                items(yugaHistoryList, key = { it.id }) { yugaRecord ->
+                items(
+                    items = yugaHistoryList,
+                    key = { it.id },
+                    contentType = { "yuga_history" }
+                ) { yugaRecord ->
                     _YugaHistoryCard(
                         record = yugaRecord,
                         fontScale = uiState.readerFontScale
                     )
                 }
 
-                item {
+                item(key = "royal_kings_header", contentType = "section_header") {
                     Text(
                         text = "ओड राजपूत समाज के प्रतापी राजा एवं गढ़-नायक",
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -1046,7 +1099,11 @@ fun HomeHistoryScreen(
                     )
                 }
 
-                items(royalKingsList, key = { it.id }) { kingRecord ->
+                items(
+                    items = royalKingsList,
+                    key = { it.id },
+                    contentType = { "royal_king" }
+                ) { kingRecord ->
                     _RoyalKingCard(
                         king = kingRecord,
                         fontScale = uiState.readerFontScale

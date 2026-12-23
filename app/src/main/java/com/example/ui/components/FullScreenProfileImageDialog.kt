@@ -69,8 +69,73 @@ data class ProfileImageViewerPayload(
     val userName: String = ""
 )
 
+private val RAW_BASE64_REGEX = Regex("^[A-Za-z0-9+/=\\r\\n\\s]+$")
+
+private fun decodeBase64ImageBytes(input: String): ByteArray? {
+    val trimmed = input.trim()
+    if (trimmed.isBlank()) return null
+
+    if (trimmed.startsWith("data:image", ignoreCase = true)) {
+        val commaIndex = trimmed.indexOf(',')
+        if (commaIndex <= 0 || commaIndex >= trimmed.length - 1) return null
+        val payload = trimmed.substring(commaIndex + 1).replace("\\s+".toRegex(), "")
+        return runCatching {
+            Base64.decode(payload, Base64.DEFAULT).takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("content://", ignoreCase = true) ||
+        trimmed.startsWith("file://", ignoreCase = true) ||
+        trimmed.startsWith("android.resource://", ignoreCase = true)
+    ) {
+        return null
+    }
+
+    val compact = trimmed.replace("\\s+".toRegex(), "")
+    if (compact.length < 32 || !RAW_BASE64_REGEX.matches(compact)) return null
+    val decoded = runCatching {
+        Base64.decode(compact, Base64.DEFAULT)
+    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+
+    return decoded.takeIf { hasKnownImageSignature(it) }
+}
+
+private fun hasKnownImageSignature(bytes: ByteArray): Boolean {
+    if (bytes.size < 4) return false
+    val b0 = bytes[0].toInt() and 0xFF
+    val b1 = bytes[1].toInt() and 0xFF
+    val b2 = bytes[2].toInt() and 0xFF
+    val b3 = bytes[3].toInt() and 0xFF
+    val isJpeg = b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF
+    val isPng = b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47
+    val isGif = b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38
+    val isWebp = bytes.size >= 12 &&
+        b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+        (bytes[8].toInt() and 0xFF) == 0x57 &&
+        (bytes[9].toInt() and 0xFF) == 0x45 &&
+        (bytes[10].toInt() and 0xFF) == 0x42 &&
+        (bytes[11].toInt() and 0xFF) == 0x50
+    val isBmp = b0 == 0x42 && b1 == 0x4D
+    val isHeicOrAvif = bytes.size >= 12 &&
+        (bytes[4].toInt() and 0xFF) == 0x66 &&
+        (bytes[5].toInt() and 0xFF) == 0x74 &&
+        (bytes[6].toInt() and 0xFF) == 0x79 &&
+        (bytes[7].toInt() and 0xFF) == 0x70
+    return isJpeg || isPng || isGif || isWebp || isBmp || isHeicOrAvif
+}
+
+private fun isDisplayableProfileImage(value: String): Boolean {
+    val clean = value.trim()
+    if (clean.isBlank()) return false
+    return isRenderableMediaUrl(clean) || decodeBase64ImageBytes(clean) != null
+}
+
 /**
- * Safely opens the full-screen profile image viewer when [imageUrl] is a valid renderable URL or Base64 image.
+ * Safely opens the full-screen profile image viewer when [imageUrl] is a valid renderable URL
+ * or Base64 image string (`data:image...;base64,...` or raw Base64).
+ * Otherwise shows a brief Hindi toast without opening an empty screen or crashing.
  */
 fun openProfileImageViewer(
     context: Context,
@@ -79,7 +144,7 @@ fun openProfileImageViewer(
     onOpen: (ProfileImageViewerPayload) -> Unit
 ) {
     val cleanUrl = imageUrl?.trim().orEmpty()
-    if (cleanUrl.isNotBlank() && (isRenderableMediaUrl(cleanUrl) || isLikelyBase64Image(cleanUrl))) {
+    if (cleanUrl.isNotBlank() && isDisplayableProfileImage(cleanUrl)) {
         onOpen(
             ProfileImageViewerPayload(
                 imageUrl = cleanUrl,
@@ -91,43 +156,14 @@ fun openProfileImageViewer(
     }
 }
 
-private fun isLikelyBase64Image(raw: String): Boolean {
-    if (raw.startsWith("data:image", ignoreCase = true) && raw.contains("base64,", ignoreCase = true)) {
-        return true
-    }
-    return raw.length > 100 && !raw.contains("://")
-}
-
-private fun resolveProfileImageData(raw: String): Any {
-    val trimmed = raw.trim()
-    if (trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("content://", ignoreCase = true) ||
-        trimmed.startsWith("file://", ignoreCase = true) ||
-        trimmed.startsWith("android.resource://", ignoreCase = true)
-    ) {
-        return trimmed
-    }
-
-    val base64Part = when {
-        trimmed.startsWith("data:image", ignoreCase = true) && trimmed.contains("base64,", ignoreCase = true) ->
-            trimmed.substringAfter("base64,")
-        trimmed.length > 100 && !trimmed.contains("://") ->
-            trimmed
-        else -> null
-    }
-
-    if (base64Part != null) {
-        val cleaned = base64Part.replace("\\s".toRegex(), "")
-        val decoded = runCatching { Base64.decode(cleaned, Base64.DEFAULT) }.getOrNull()
-        if (decoded != null && decoded.isNotEmpty()) {
-            return decoded
-        }
-    }
-
-    return trimmed
-}
-
+/**
+ * Reusable full-screen zoomable profile image viewer dialog.
+ * - Full-screen black backdrop (`Color.Black.copy(alpha = 0.95f)`).
+ * - Loads normal URLs and Base64 images (`data:image...;base64,...` or raw Base64) via Coil
+ *   (`AsyncImage` with `ContentScale.Fit`) with loading spinner & error fallback.
+ * - Supports pinch-to-zoom (`1f..4f`), drag/pan while zoomed, and double-tap to zoom/reset.
+ * - Top bar shows the user's name (when available) and a 48.dp Close (`X`) button; dismisses on Back press.
+ */
 @Composable
 fun FullScreenProfileImageDialog(
     imageUrl: String?,
@@ -135,7 +171,8 @@ fun FullScreenProfileImageDialog(
     onDismiss: () -> Unit
 ) {
     val cleanUrl = imageUrl?.trim().orEmpty()
-    if (cleanUrl.isBlank() || (!isRenderableMediaUrl(cleanUrl) && !isLikelyBase64Image(cleanUrl))) {
+    val decodedBase64Bytes = remember(cleanUrl) { decodeBase64ImageBytes(cleanUrl) }
+    if (cleanUrl.isBlank() || (!isRenderableMediaUrl(cleanUrl) && decodedBase64Bytes == null)) {
         onDismiss()
         return
     }
@@ -147,11 +184,18 @@ fun FullScreenProfileImageDialog(
     var isLoading by remember(cleanUrl) { mutableStateOf(true) }
     var isError by remember(cleanUrl) { mutableStateOf(false) }
 
-    val imageData = remember(cleanUrl) { resolveProfileImageData(cleanUrl) }
-    val imageRequest = remember(imageData, context) {
+    val imageModel = decodedBase64Bytes ?: cleanUrl
+    val imageRequest = remember(cleanUrl, decodedBase64Bytes, context) {
         ImageRequest.Builder(context)
-            .data(imageData)
+            .data(imageModel)
             .crossfade(true)
+            .apply {
+                if (decodedBase64Bytes != null) {
+                    val cacheKey = "profile_fullscreen_${cleanUrl.length}_${cleanUrl.hashCode()}"
+                    memoryCacheKey(cacheKey)
+                    diskCacheKey(cacheKey)
+                }
+            }
             .build()
     }
 
@@ -183,6 +227,7 @@ fun FullScreenProfileImageDialog(
                 .onSizeChanged { containerSize = it }
                 .testTag("fullscreen_profile_image_dialog")
         ) {
+            // Zoomable & pannable image canvas
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -231,12 +276,12 @@ fun FullScreenProfileImageDialog(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offset.x,
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
                             translationY = offset.y
-                        )
+                        }
                         .testTag("fullscreen_profile_image_view")
                 )
 
@@ -275,6 +320,7 @@ fun FullScreenProfileImageDialog(
                 }
             }
 
+            // Top bar with subtle gradient scrim, user name, zoom badge & Close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -287,4 +333,74 @@ fun FullScreenProfileImageDialog(
                             )
                         )
                     )
-                    .statusBars
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    if (!userName.isNullOrBlank()) {
+                        Text(
+                            text = userName.trim(),
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("fullscreen_profile_image_username")
+                        )
+                    }
+                    if (scale > 1.05f) {
+                        Text(
+                            text = "${(scale * 100f).roundToInt()}% ज़ूम",
+                            color = BrightGold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .testTag("fullscreen_profile_image_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "फ़ोटो बंद करें",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            // Subtle bottom gesture hint while unzoomed
+            if (!isError && scale <= 1.05f) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.52f),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 20.dp)
+                        .clickable {
+                            scale = 2.5f
+                            offset = Offset.Zero
+                        }
+                ) {
+                    Text(
+                        text = "ज़ूम करने के लिए डबल-टैप या पिंच करें",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+    }
+}

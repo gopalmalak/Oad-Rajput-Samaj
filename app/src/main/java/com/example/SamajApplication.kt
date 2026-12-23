@@ -18,6 +18,10 @@ import java.io.File
 
 import android.app.Activity
 import android.os.Bundle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Custom Application class for Oad Rajput Samaj.
@@ -33,6 +37,8 @@ class SamajApplication : Application(), ImageLoaderFactory {
 
     private var startedActivityCount = 0
 
+    private val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         try {
@@ -41,23 +47,26 @@ class SamajApplication : Application(), ImageLoaderFactory {
             Log.w(TAG, "Safe Application Firebase init warning: ${t.message}")
         }
         runCatching {
-            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                .setCrashlyticsCollectionEnabled(true)
-        }.onFailure { t ->
-            Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
-        }
-        runCatching {
             com.example.utils.CrashLogger.install(this)
         }.onFailure { t ->
             Log.w(TAG, "CrashLogger install warning: ${t.message}")
         }
-        runCatching {
-            com.example.ui.components.AdConfig.initFromResources(this)
-            com.example.ui.components.SafeAdManager.clearStaleCircuitBreakerFlags(this)
-            com.example.ui.components.SafeAdManager.initializeSdk(this)
-            com.example.ui.components.AdConfigManager.startListening(this)
-        }.onFailure { t ->
-            Log.w(TAG, "Safe AdMob startup init warning: ${t.message}")
+        // Offload non-blocking startup work (Crashlytics, AdMob config, circuit breaker cleanup, remote listeners) off the Main thread
+        appIoScope.launch {
+            runCatching {
+                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                    .setCrashlyticsCollectionEnabled(true)
+            }.onFailure { t ->
+                Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
+            }
+            runCatching {
+                com.example.ui.components.AdConfig.initFromResources(this@SamajApplication)
+                com.example.ui.components.SafeAdManager.clearStaleCircuitBreakerFlags(this@SamajApplication)
+                com.example.ui.components.SafeAdManager.initializeSdk(this@SamajApplication)
+                com.example.ui.components.AdConfigManager.startListening(this@SamajApplication)
+            }.onFailure { t ->
+                Log.w(TAG, "Safe AdMob startup init warning: ${t.message}")
+            }
         }
 
         // Automatic lifecycle-aware memory cleanup whenever all activities are stopped (backgrounded)
@@ -95,7 +104,7 @@ class SamajApplication : Application(), ImageLoaderFactory {
             ImageLoader.Builder(this)
                 .memoryCache {
                     MemoryCache.Builder(this)
-                        .maxSizePercent(0.10)
+                        .maxSizePercent(0.25)
                         .strongReferencesEnabled(true)
                         .weakReferencesEnabled(false)
                         .build()
@@ -103,13 +112,13 @@ class SamajApplication : Application(), ImageLoaderFactory {
                 .diskCache {
                     DiskCache.Builder()
                         .directory(File(cacheDir, "coil_image_cache"))
-                        .maxSizeBytes(20L * 1024L * 1024L)
+                        .maxSizeBytes(50L * 1024L * 1024L)
                         .build()
                 }
                 .allowRgb565(true)
                 .bitmapConfig(Bitmap.Config.RGB_565)
                 .respectCacheHeaders(false)
-                .crossfade(100)
+                .crossfade(150)
                 .build()
         }.getOrElse {
             ImageLoader(this)
@@ -135,6 +144,7 @@ class SamajApplication : Application(), ImageLoaderFactory {
 
     fun trimAppMemoryCaches(clearAds: Boolean) {
         runCatching { Coil.imageLoader(this).memoryCache?.clear() }
+        runCatching { com.example.ui.components.Base64ImageBytesCache.clear() }
         runCatching { com.example.ui.components.VideoThumbnailCache.clear() }
         runCatching { OnlineMusicRepository.clearCache() }
         if (clearAds) {

@@ -44,6 +44,9 @@
     <fields>;
     <methods>;
 }
+-keepclassmembers class com.example.** {
+    <fields>;
+}
 -keep class com.example.data.** { *; }
 -keep class com.example.call.** { *; }
 -keep class com.example.notifications.** { *; }
@@ -79,6 +82,9 @@
 -keep class * implements android.os.Parcelable {
     public static final android.os.Parcelable$Creator *;
 }
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final ** CREATOR;
+}
 -dontwarn androidx.compose.**
 
 # ------------------------------------------------------------------------------
@@ -112,6 +118,7 @@
 -dontwarn kotlinx.serialization.**
 
 # Kotlin Coroutines (ServiceLoader MainDispatcherFactory & AtomicFU/volatile fields)
+-keep class kotlinx.coroutines.** { *; }
 -keep class kotlinx.coroutines.android.AndroidDispatcherFactory { *; }
 -keep class * implements kotlinx.coroutines.internal.MainDispatcherFactory { *; }
 -keep class * implements kotlinx.coroutines.CoroutineExceptionHandler { *; }
@@ -141,6 +148,7 @@
 }
 -keep @com.google.firebase.firestore.IgnoreExtraProperties class * { *; }
 -keep class * extends com.google.firebase.messaging.FirebaseMessagingService { *; }
+-keep class com.google.firebase.** { *; }
 -keep class com.google.firebase.firestore.** { *; }
 -keep class com.google.firebase.auth.** { *; }
 -keep class com.google.firebase.storage.** { *; }
@@ -171,6 +179,7 @@
 # ------------------------------------------------------------------------------
 # 7. Google Play In-App Updates (app-update / app-update-ktx)
 # ------------------------------------------------------------------------------
+-keep class com.google.android.play.** { *; }
 -keep class com.google.android.play.core.appupdate.AppUpdateManagerFactory { *; }
 -keep class com.google.android.play.core.install.InstallStateUpdatedListener { *; }
 -dontwarn com.google.android.play.core.**
@@ -189,6 +198,8 @@
 # ------------------------------------------------------------------------------
 # 9. Google Mobile Ads (AdMob) & Play Services
 # ------------------------------------------------------------------------------
+-keep class com.google.android.gms.** { *; }
+-keep public class com.google.android.gms.ads.** { *; }
 -keep class com.google.android.gms.common.annotation.KeepName
 -keep @com.google.android.gms.common.annotation.KeepName class *
 -keepclassmembers class * {
@@ -201,6 +212,7 @@
 -keep class com.google.android.gms.ads.AdView { *; }
 -keep class com.google.android.gms.ads.interstitial.InterstitialAd { *; }
 -keep class com.google.android.gms.ads.initialization.** { *; }
+-dontwarn com.google.android.gms.**
 -dontwarn com.google.android.gms.ads.**
 -dontwarn com.google.ads.**
 -dontwarn com.google.android.gms.common.**
@@ -210,6 +222,7 @@
 # ------------------------------------------------------------------------------
 # 10. Networking (OkHttp / Okio), Coil & JSON
 # ------------------------------------------------------------------------------
+-keep class coil.** { *; }
 -keep class * implements coil.util.DecoderServiceLoaderTarget { *; }
 -keep class * implements coil.util.FetcherServiceLoaderTarget { *; }
 -keepclassmembers class * {
@@ -227,6 +240,7 @@
 # ------------------------------------------------------------------------------
 # 11. Media3 ExoPlayer UI (Media3 AARs bundle consumer rules for extractors/codecs)
 # ------------------------------------------------------------------------------
+-keep class androidx.media3.** { *; }
 -keep class androidx.media3.ui.PlayerView {
     public <init>(android.content.Context);
     public <init>(android.content.Context, android.util.AttributeSet);

@@ -2186,28 +2186,47 @@ fun NearbyEmergencyCommunityRadarSection(
         }
     }
 
-    val rankedAllMembers = remember(
+    val rankedAllMembers by androidx.compose.runtime.produceState(
+        initialValue = emptyList<RankedRadarMember>(),
         uiState.allMembers,
         effectiveUserLatLng,
         effectiveDistrictFilter,
         effectiveStateFilter,
         currentUid
     ) {
-        buildRankedRadarMembers(
-            allMembers = uiState.allMembers,
-            currentUid = currentUid,
-            userLatLng = effectiveUserLatLng,
-            userDistrict = effectiveDistrictFilter,
-            userState = effectiveStateFilter
-        )
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            buildRankedRadarMembers(
+                allMembers = uiState.allMembers,
+                currentUid = currentUid,
+                userLatLng = effectiveUserLatLng,
+                userDistrict = effectiveDistrictFilter,
+                userState = effectiveStateFilter
+            )
+        }
     }
 
-    val normalizedQuery = locationSearchQuery.trim().lowercase()
+    var debouncedLocationQuery by remember { mutableStateOf(locationSearchQuery) }
+    LaunchedEffect(locationSearchQuery) {
+        if (locationSearchQuery.isBlank()) {
+            debouncedLocationQuery = ""
+        } else {
+            kotlinx.coroutines.delay(250L)
+            debouncedLocationQuery = locationSearchQuery
+        }
+    }
+
+    val normalizedQuery = remember(debouncedLocationQuery) {
+        debouncedLocationQuery.trim().lowercase()
+    }
     val queryTokens = remember(normalizedQuery) {
-        normalizedQuery.split(" ", ",", "-", "/").map { it.trim() }.filter { it.isNotBlank() }
+        normalizedQuery
+            .split(" ", ",", "-", "/")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
     }
 
-    val visibleRadarMembers = remember(
+    val visibleRadarMembers by androidx.compose.runtime.produceState(
+        initialValue = emptyList<RankedRadarMember>(),
         rankedAllMembers,
         queryTokens,
         selectedRadarFilterMode,
@@ -2216,57 +2235,65 @@ fun NearbyEmergencyCommunityRadarSection(
         effectiveDistrictFilter,
         effectiveStateFilter
     ) {
-        val afterSearch = if (queryTokens.isEmpty()) {
-            rankedAllMembers
-        } else {
-            rankedAllMembers.filter { entry ->
-                val m = entry.member
-                val searchable = listOf(
-                    m.fullName,
-                    m.villageOrWard,
-                    m.tehsilOrCity,
-                    m.district,
-                    m.state,
-                    m.workLocation,
-                    m.gotraOrLineage,
-                    m.designation
-                ).joinToString(" ").lowercase()
-                queryTokens.all { token -> searchable.contains(token) }
-            }
-        }
-
-        val afterScope = if (queryTokens.isNotEmpty()) {
-            afterSearch
-        } else {
-            when (selectedRadarFilterMode) {
-                1 -> afterSearch.filter {
-                    it.matchTier <= 1 ||
-                        (effectiveDistrictFilter.isNotBlank() && it.member.district.equals(effectiveDistrictFilter, ignoreCase = true))
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val afterSearch = if (queryTokens.isEmpty()) {
+                rankedAllMembers
+            } else {
+                rankedAllMembers.filter { entry ->
+                    val m = entry.member
+                    val searchable = listOf(
+                        m.fullName,
+                        m.villageOrWard,
+                        m.tehsilOrCity,
+                        m.district,
+                        m.state,
+                        m.workLocation,
+                        m.gotraOrLineage,
+                        m.designation
+                    ).joinToString(" ").lowercase()
+                    queryTokens.all { token -> searchable.contains(token) }
                 }
-                2 -> afterSearch.filter {
-                    it.matchTier <= 2 ||
-                        (effectiveStateFilter.isNotBlank() && it.member.state.equals(effectiveStateFilter, ignoreCase = true))
-                }
-                else -> afterSearch
             }
-        }
 
-        if (selectedRadiusKm != null && effectiveUserLatLng != null) {
-            afterScope
-                .filter { it.distanceKm != null && it.distanceKm <= selectedRadiusKm!!.toDouble() }
-                .sortedBy { it.distanceKm }
-        } else {
-            afterScope
+            val afterScope = if (queryTokens.isNotEmpty()) {
+                afterSearch
+            } else {
+                when (selectedRadarFilterMode) {
+                    1 -> afterSearch.filter {
+                        it.matchTier <= 1 ||
+                            (effectiveDistrictFilter.isNotBlank() && it.member.district.equals(effectiveDistrictFilter, ignoreCase = true))
+                    }
+                    2 -> afterSearch.filter {
+                        it.matchTier <= 2 ||
+                            (effectiveStateFilter.isNotBlank() && it.member.state.equals(effectiveStateFilter, ignoreCase = true))
+                    }
+                    else -> afterSearch
+                }
+            }
+
+            if (selectedRadiusKm != null && effectiveUserLatLng != null) {
+                afterScope
+                    .filter { it.distanceKm != null && it.distanceKm <= selectedRadiusKm!!.toDouble() }
+                    .sortedBy { it.distanceKm }
+            } else {
+                afterScope
+            }
         }
     }
 
-    val filteredHelpers = remember(uiState.nearbyEmergencyHelpers, queryTokens) {
-        if (queryTokens.isEmpty()) {
-            uiState.nearbyEmergencyHelpers
-        } else {
-            uiState.nearbyEmergencyHelpers.filter { helper ->
-                val text = "${helper.helperNameHindi} ${helper.currentLandmarkHindi} ${helper.designationHindi} ${helper.bloodGroupLabel}".lowercase()
-                queryTokens.all { text.contains(it) }
+    val filteredHelpers by androidx.compose.runtime.produceState(
+        initialValue = uiState.nearbyEmergencyHelpers,
+        uiState.nearbyEmergencyHelpers,
+        queryTokens
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            if (queryTokens.isEmpty()) {
+                uiState.nearbyEmergencyHelpers
+            } else {
+                uiState.nearbyEmergencyHelpers.filter { helper ->
+                    val text = "${helper.helperNameHindi} ${helper.currentLandmarkHindi} ${helper.designationHindi} ${helper.bloodGroupLabel}".lowercase()
+                    queryTokens.all { text.contains(it) }
+                }
             }
         }
     }
@@ -2905,7 +2932,11 @@ fun NearbyEmergencyCommunityRadarSection(
                 }
             }
         } else {
-            items(visibleRadarMembers, key = { "radar_member_${it.member.uid}" }) { entry ->
+            items(
+                items = visibleRadarMembers,
+                key = { "radar_member_${it.member.uid}" },
+                contentType = { "radar_member" }
+            ) { entry ->
                 val member = entry.member
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -3057,7 +3088,11 @@ fun NearbyEmergencyCommunityRadarSection(
             }
 
             if (filteredHelpers.isNotEmpty()) {
-                items(filteredHelpers, key = { it.id }) { helper ->
+                items(
+                    items = filteredHelpers,
+                    key = { it.id },
+                    contentType = { "emergency_helper" }
+                ) { helper ->
                     val matchedMember = uiState.allMembers.firstOrNull {
                         it.uid == helper.id || it.fullName.equals(helper.helperNameHindi, ignoreCase = true)
                     }

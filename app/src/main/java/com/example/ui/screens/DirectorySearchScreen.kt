@@ -124,7 +124,8 @@ fun DirectorySearchScreen(
     onReportMember: (SamajMember, String) -> Unit = { _, _ -> },
     onBlockMember: (SamajMember) -> Unit = {},
     onRefreshData: () -> Unit = {},
-    onOpenProfileToSetGender: () -> Unit = {}
+    onOpenProfileToSetGender: () -> Unit = {},
+    onLoadMoreMembers: () -> Unit = {}
 ) {
     var locallyBlockedIds by remember { mutableStateOf(setOf<String>()) }
     var filtersExpanded by remember { mutableStateOf(false) }
@@ -145,7 +146,9 @@ fun DirectorySearchScreen(
         uiState.filterTehsilOrCity,
         uiState.filterVillage
     ).size
-    val members = uiState.filteredMembers.filterNot { it.uid in locallyBlockedIds }
+    val members = remember(uiState.filteredMembers, locallyBlockedIds) {
+        uiState.filteredMembers.filterNot { it.uid in locallyBlockedIds }
+    }
 
     Column(
         modifier = Modifier
@@ -381,7 +384,27 @@ fun DirectorySearchScreen(
         val strings = uiState.localizedStrings
         val viewerGender = uiState.currentUser.gender
 
+        val directoryListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val shouldLoadMoreMembers by remember(directoryListState, uiState.hasMoreDirectory, uiState.isLoadingMoreDirectory) {
+            androidx.compose.runtime.derivedStateOf {
+                if (!uiState.hasMoreDirectory || uiState.isLoadingMoreDirectory) {
+                    false
+                } else {
+                    val layoutInfo = directoryListState.layoutInfo
+                    val totalItems = layoutInfo.totalItemsCount
+                    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    totalItems > 0 && lastVisible >= totalItems - 4
+                }
+            }
+        }
+        androidx.compose.runtime.LaunchedEffect(shouldLoadMoreMembers) {
+            if (shouldLoadMoreMembers) {
+                onLoadMoreMembers()
+            }
+        }
+
         LazyColumn(
+            state = directoryListState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("directory_member_list"),
@@ -541,7 +564,11 @@ fun DirectorySearchScreen(
                         )
                     }
                 } else {
-                    items(members, key = { it.uid }) { member ->
+                    items(
+                        items = members,
+                        key = { it.uid },
+                        contentType = { "directory_member" }
+                    ) { member ->
                         _DirectoryMemberCard(
                             member = member,
                             isCurrentUser = member.uid == uiState.currentUser.uid,
@@ -566,7 +593,24 @@ fun DirectorySearchScreen(
                         )
                     }
 
-                    item {
+                    if (uiState.isLoadingMoreDirectory) {
+                        item(key = "directory_load_more_footer", contentType = "load_more_footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    color = SaffronPrimary,
+                                    strokeWidth = 2.4.dp,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "directory_bottom_spacer", contentType = "spacer") {
                         Spacer(modifier = Modifier.height(24.dp))
                     }
                 }

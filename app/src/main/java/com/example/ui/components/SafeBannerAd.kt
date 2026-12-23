@@ -95,6 +95,14 @@ fun SafeBannerAd(
         var retryTick by remember { mutableIntStateOf(0) }
         var adViewRef by remember { mutableStateOf<AdView?>(null) }
         var isLifecycleResumed by remember { mutableStateOf(true) }
+        val bannerReloadNonce by SafeAdManager.bannerReloadNonceFlow.collectAsState()
+
+        LaunchedEffect(bannerReloadNonce) {
+            if (bannerReloadNonce > 0L) {
+                hasFailedToLoad = false
+                retryTick++
+            }
+        }
 
         DisposableEffect(lifecycleOwner, resolvedAdUnitId) {
             val observer = LifecycleEventObserver { _, event ->
@@ -221,7 +229,7 @@ fun SafeBannerAd(
 
                                         override fun onAdImpression() {
                                             super.onAdImpression()
-                                            com.example.utils.AppAnalyticsTracker.trackAdImpression(ctx, AdType.BANNER)
+                                            SafeAdManager.recordAdImpression(ctx, AdType.BANNER)
                                         }
 
                                         override fun onAdFailedToLoad(loadAdError: LoadAdError) {

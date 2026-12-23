@@ -1841,7 +1841,7 @@ fun VerticalReelsPlayerSection(
                         reel = reel,
                         pageIndex = pageIndex,
                         totalReels = feedItems.size,
-                        isActivePage = pagerState.currentPage == pageIndex,
+                        isActivePage = pagerState.settledPage == pageIndex && !pagerState.isScrollInProgress,
                         isFollowing = reel.authorId in followedAuthorIds,
                         onToggleFollow = { onToggleFollow(reel.authorId) },
                         onToggleLike = { onToggleReelLike(reel.id) },

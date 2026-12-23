@@ -75,6 +75,7 @@ object AdMobConfig {
     const val SECONDARY_BANNER_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/3477657995"
     const val PRODUCTION_BANNER_AD_UNIT_ID: String = BANNER_AD_UNIT_ID
     const val INTERSTITIAL_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/6418780987"
+    const val NATIVE_AD_UNIT_ID: String = "ca-app-pub-4698236314295289/2550679006"
 
     private val AD_UNIT_ID_REGEX = Regex("^ca-app-pub-\\d{16}/\\d{10}$")
 
@@ -147,6 +148,21 @@ object AdMobConfig {
     }
 
     /**
+     * Resolves Native Ad Unit ID from `res/values/strings.xml` (`admob_native_ad_unit_id`),
+     * falling back to [NATIVE_AD_UNIT_ID].
+     */
+    fun resolveNativeAdUnitId(context: Context): String {
+        val fromResources = runCatching {
+            context.getString(R.string.admob_native_ad_unit_id).trim()
+        }.getOrDefault("")
+        return when {
+            isValidAdUnitId(fromResources) -> fromResources
+            isValidAdUnitId(NATIVE_AD_UNIT_ID) -> NATIVE_AD_UNIT_ID
+            else -> ""
+        }
+    }
+
+    /**
      * Pre-creates Chromium WebView HTTP/Code Cache directories with explicit owner
      * read/write/execute permissions before MobileAds boots WebView, preventing
      * `Simple Cache Backend: cache directory inaccessible right after creation` errors.
@@ -209,8 +225,13 @@ object AdMobConfig {
      * ready, and preloads an Interstitial Ad if configured.
      */
     fun initializeSdkSafely(context: Context) {
-        if (!initStarted.compareAndSet(false, true)) return
         val appContext = context.applicationContext ?: context
+        AdConfigManager.startListening(appContext)
+        if (SafeAdManager.isSdkInitializedFlow.value) {
+            markSdkInitializedExternally()
+            return
+        }
+        if (!initStarted.compareAndSet(false, true)) return
         prepareWebViewCacheDirectories(appContext)
         val runInit = Runnable {
             try {
@@ -247,11 +268,13 @@ object AdMobConfig {
  */
 object AdMobInterstitialManager {
     private const val MIN_INTERSTITIAL_INTERVAL_MS: Long = 180_000L
+    private const val RETRY_BACKOFF_MS: Long = 30_000L
 
     private val mainHandler: Handler? by lazy {
         runCatching { Looper.getMainLooper() }.getOrNull()?.let { Handler(it) }
     }
     private val isLoading = AtomicBoolean(false)
+    private val isRetryScheduled = AtomicBoolean(false)
 
     @Volatile
     private var loadedInterstitial: InterstitialAd? = null
@@ -264,6 +287,24 @@ object AdMobInterstitialManager {
         runCatching { loadedInterstitial?.fullScreenContentCallback = null }
         loadedInterstitial = null
         isLoading.set(false)
+        isRetryScheduled.set(false)
+    }
+
+    private fun scheduleRetry(appContext: Context) {
+        if (!AdConfigManager.getCurrentConfig().isTypeEnabled(com.example.model.AdType.INTERSTITIAL)) return
+        if (!isRetryScheduled.compareAndSet(false, true)) return
+        val handler = mainHandler ?: run {
+            isRetryScheduled.set(false)
+            return
+        }
+        handler.postDelayed({
+            isRetryScheduled.set(false)
+            if (AdConfigManager.getCurrentConfig().isTypeEnabled(com.example.model.AdType.INTERSTITIAL) &&
+                loadedInterstitial == null
+            ) {
+                preloadIfConfigured(appContext)
+            }
+        }, RETRY_BACKOFF_MS)
     }
 
     fun preloadIfConfigured(context: Context) {
@@ -271,8 +312,17 @@ object AdMobInterstitialManager {
         if (!AdConfigManager.getCurrentConfig().isTypeEnabled(com.example.model.AdType.INTERSTITIAL)) {
             return
         }
-        val adUnitId = AdMobConfig.resolveInterstitialAdUnitId(appContext)
-        if (!AdMobConfig.isSdkInitialized.value || !AdMobConfig.isValidAdUnitId(adUnitId)) {
+        if (!AdMobConfig.isSdkInitialized.value) {
+            AdMobConfig.initializeSdkSafely(appContext)
+            return
+        }
+        val remoteId = AdConfigManager.getCurrentConfig().interstitialAdUnitId.trim()
+        val adUnitId = if (AdMobConfig.isValidAdUnitId(remoteId)) {
+            remoteId
+        } else {
+            AdMobConfig.resolveInterstitialAdUnitId(appContext)
+        }
+        if (!AdMobConfig.isValidAdUnitId(adUnitId)) {
             return
         }
         if (loadedInterstitial != null || !isLoading.compareAndSet(false, true)) {
@@ -293,6 +343,7 @@ object AdMobInterstitialManager {
                         override fun onAdLoaded(ad: InterstitialAd) {
                             loadedInterstitial = ad
                             isLoading.set(false)
+                            isRetryScheduled.set(false)
                         }
 
                         override fun onAdFailedToLoad(loadAdError: LoadAdError) {
@@ -302,6 +353,7 @@ object AdMobInterstitialManager {
                                 "AdMobInterstitial",
                                 "Interstitial failed to load (code=${loadAdError.code}): ${loadAdError.message}"
                             )
+                            scheduleRetry(appContext)
                         }
                     }
                 )
@@ -309,6 +361,7 @@ object AdMobInterstitialManager {
                 loadedInterstitial = null
                 isLoading.set(false)
                 Log.w("AdMobInterstitial", "Interstitial load exception: ${t.message}")
+                scheduleRetry(appContext)
             }
         }
     }
@@ -320,9 +373,12 @@ object AdMobInterstitialManager {
     fun showIfReady(activity: Activity?, onContinue: () -> Unit) {
         val ad = loadedInterstitial
         val now = System.currentTimeMillis()
+        val config = AdConfigManager.getCurrentConfig()
+        val cooldownMs = config.safeInterstitialCooldownSeconds() * 1000L
+        val cooldownPassed = lastShownAtMs == 0L || (now - lastShownAtMs) >= cooldownMs
         if (activity == null || activity.isFinishing || activity.isDestroyed ||
-            !AdConfigManager.getCurrentConfig().isTypeEnabled(com.example.model.AdType.INTERSTITIAL) ||
-            ad == null || (now - lastShownAtMs) < MIN_INTERSTITIAL_INTERVAL_MS
+            !config.isTypeEnabled(com.example.model.AdType.INTERSTITIAL) ||
+            ad == null || !cooldownPassed
         ) {
             onContinue()
             if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
@@ -346,7 +402,7 @@ object AdMobInterstitialManager {
         try {
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdImpression() {
-                    com.example.utils.AppAnalyticsTracker.trackAdImpression(appContext, com.example.model.AdType.INTERSTITIAL)
+                    SafeAdManager.recordAdImpression(appContext, com.example.model.AdType.INTERSTITIAL)
                 }
 
                 override fun onAdDismissedFullScreenContent() {
@@ -417,6 +473,7 @@ fun BannerAdView(
 
     LaunchedEffect(Unit) {
         try {
+            AdConfigManager.startListening(context)
             AdMobConfig.initializeSdkSafely(context)
         } catch (t: Throwable) {
             Log.w("BannerAdView", "Failed to trigger AdMob init: ${t.message}")
@@ -434,6 +491,14 @@ fun BannerAdView(
         var isAdLoaded by remember { mutableStateOf(false) }
         var retryTick by remember { mutableIntStateOf(0) }
         var adViewRef by remember { mutableStateOf<AdView?>(null) }
+        val bannerReloadNonce by SafeAdManager.bannerReloadNonceFlow.collectAsStateWithLifecycle()
+
+        LaunchedEffect(bannerReloadNonce) {
+            if (bannerReloadNonce > 0L) {
+                hasFailedToLoad = false
+                retryTick++
+            }
+        }
 
         LaunchedEffect(hasFailedToLoad) {
             if (hasFailedToLoad) {
@@ -536,7 +601,7 @@ fun BannerAdView(
 
                                             override fun onAdImpression() {
                                                 super.onAdImpression()
-                                                com.example.utils.AppAnalyticsTracker.trackAdImpression(ctx, com.example.model.AdType.BANNER)
+                                                SafeAdManager.recordAdImpression(ctx, com.example.model.AdType.BANNER)
                                             }
 
                                             override fun onAdFailedToLoad(loadAdError: LoadAdError) {

@@ -87,6 +87,14 @@ fun SafeNativeAd(
     var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
     var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
+    val nativeReloadNonce by SafeAdManager.nativeReloadNonceFlow.collectAsState()
+
+    LaunchedEffect(nativeReloadNonce) {
+        if (nativeReloadNonce > 0L) {
+            hasFailedToLoad = false
+            retryTick++
+        }
+    }
 
     LaunchedEffect(hasFailedToLoad, isAllowed) {
         if (hasFailedToLoad && isAllowed) {
@@ -110,7 +118,7 @@ fun SafeNativeAd(
                 }
                 .withAdListener(object : com.google.android.gms.ads.AdListener() {
                     override fun onAdImpression() {
-                        com.example.utils.AppAnalyticsTracker.trackAdImpression(context, com.example.model.AdType.NATIVE)
+                        SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
@@ -274,6 +282,14 @@ fun FullScreenReelNativeAd(
     var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
     var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
+    val nativeReloadNonce by SafeAdManager.nativeReloadNonceFlow.collectAsState()
+
+    LaunchedEffect(nativeReloadNonce) {
+        if (nativeReloadNonce > 0L) {
+            hasFailedToLoad = false
+            retryTick++
+        }
+    }
 
     LaunchedEffect(hasFailedToLoad, isAllowed) {
         if (hasFailedToLoad && isAllowed) {
@@ -297,7 +313,7 @@ fun FullScreenReelNativeAd(
                 }
                 .withAdListener(object : com.google.android.gms.ads.AdListener() {
                     override fun onAdImpression() {
-                        com.example.utils.AppAnalyticsTracker.trackAdImpression(context, com.example.model.AdType.NATIVE)
+                        SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
@@ -459,6 +475,14 @@ fun PostNativeAdCard(
     var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
     var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
+    val nativeReloadNonce by SafeAdManager.nativeReloadNonceFlow.collectAsState()
+
+    LaunchedEffect(nativeReloadNonce) {
+        if (nativeReloadNonce > 0L) {
+            hasFailedToLoad = false
+            retryTick++
+        }
+    }
 
     LaunchedEffect(hasFailedToLoad, isAllowed) {
         if (hasFailedToLoad && isAllowed) {
@@ -482,7 +506,7 @@ fun PostNativeAdCard(
                 }
                 .withAdListener(object : com.google.android.gms.ads.AdListener() {
                     override fun onAdImpression() {
-                        com.example.utils.AppAnalyticsTracker.trackAdImpression(context, com.example.model.AdType.NATIVE)
+                        SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {

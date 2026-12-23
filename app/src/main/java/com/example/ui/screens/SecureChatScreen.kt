@@ -324,7 +324,11 @@ private fun _ChatInboxListView(
                     )
                 }
             } else {
-                items(displayedRooms, key = { it.chatId }) { room ->
+                items(
+                    items = displayedRooms,
+                    key = { it.chatId },
+                    contentType = { it.type.name }
+                ) { room ->
                     val liveGroupCall = uiState.liveGroupCallsByRoomId[room.chatId]
                     val currentUid = uiState.firebaseAuthUid?.takeIf { it.isNotBlank() } ?: uiState.currentUser.uid
                     _ChatRoomItemCard(
@@ -1204,7 +1208,11 @@ private fun _ActiveChatConversationView(
                     }
                 }
             } else {
-                items(room.messages, key = { it.id }) { msg ->
+                items(
+                    items = room.messages,
+                    key = { it.id },
+                    contentType = { msg -> "${msg.mediaType.name}_${msg.senderId == currentUserId}" }
+                ) { msg ->
                     _ChatMessageBubble(
                         message = msg,
                         isMe = msg.senderId == currentUserId,

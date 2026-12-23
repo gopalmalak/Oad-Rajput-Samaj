@@ -92,6 +92,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.example.utils.LiveGpsLocationHelper
 import kotlinx.coroutines.launch
@@ -210,7 +211,6 @@ class MainActivity : ComponentActivity() {
             android.util.Log.w("MainActivity", "FirebaseApp init warning: ${t.message}")
         }
 
-        runCatching { SamajNotificationHelper.ensureNotificationChannels(this) }
         runCatching { handleCallActionIntent(intent) }
         runCatching { handleNotificationDeepLinkIntent(intent) }
 
@@ -219,10 +219,11 @@ class MainActivity : ComponentActivity() {
             PlayInAppUpdateController(this, playUpdateResultLauncher)
         }.getOrNull()
         playInAppUpdateController = updateController
-        runCatching { updateController?.checkForFlexibleUpdate(isManualCheck = false) }
 
-        // Prepare WebView cache directories on IO thread, then initialize MobileAds & SafeAdManager safely on Main Looper
+        // Offload notification channels, Play update check, WebView cache prep, and AdMob init off the Main thread
         lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { SamajNotificationHelper.ensureNotificationChannels(applicationContext) }
+            runCatching { updateController?.checkForFlexibleUpdate(isManualCheck = false) }
             runCatching { AdMobConfig.prepareWebViewCacheDirectories(applicationContext) }
             runCatching { AdMobConfig.initializeSdkSafely(applicationContext) }
             runCatching { SafeAdManager.initializeSdk(applicationContext) }
@@ -340,9 +341,9 @@ fun OadRajputSamajAppRoot(
     val context = LocalContext.current
     var activeReelIdForCommentsTab by remember { mutableStateOf<String?>(null) }
     var activeReelsTabStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
-    var showReelsTabUploadStoryModal by remember { mutableStateOf(false) }
-    var showDedicatedStoriesInReelsTab by remember { mutableStateOf(false) }
-    var showCreateContentSheet by remember { mutableStateOf(false) }
+    var showReelsTabUploadStoryModal by rememberSaveable { mutableStateOf(false) }
+    var showDedicatedStoriesInReelsTab by rememberSaveable { mutableStateOf(false) }
+    var showCreateContentSheet by rememberSaveable { mutableStateOf(false) }
     var showSettingsPrivacyPolicyDialog by remember { mutableStateOf(false) }
 
     // Live Stream Room State (Real Host Session)
@@ -393,10 +394,12 @@ fun OadRajputSamajAppRoot(
     }
 
     LaunchedEffect(Unit) {
-        try {
-            KeystoreFingerprintExtractor.logFingerprintsInternally(context)
-        } catch (t: Throwable) {
-            android.util.Log.w("MainActivity", "Keystore fingerprint check skipped: ${t.message}")
+        launch(Dispatchers.IO) {
+            try {
+                KeystoreFingerprintExtractor.logFingerprintsInternally(context.applicationContext)
+            } catch (t: Throwable) {
+                android.util.Log.w("MainActivity", "Keystore fingerprint check skipped: ${t.message}")
+            }
         }
         try {
             samajViewModel.syncWithRepository(context)
@@ -899,6 +902,7 @@ fun OadRajputSamajAppRoot(
                                 },
                                 onConsumeFocusedPost = { samajViewModel.focusPostById(null) },
                                 onConsumeFocusedReel = { samajViewModel.focusReelById(null) },
+                                onLoadMorePosts = samajViewModel::loadMorePosts,
                                 onOpenRemoteTarget = { rawTarget ->
                                     val target = rawTarget.trim()
                                     if (com.example.model.RemoteUiRouteValidator.isExternalHttpUrl(target)) {
@@ -1102,7 +1106,8 @@ fun OadRajputSamajAppRoot(
                                 samajViewModel.blockUserAndHideContent(member.uid, member.fullName)
                             },
                             onRefreshData = { samajViewModel.forceRefreshAllData(context) },
-                            onOpenProfileToSetGender = samajViewModel::openProfileToSelectGender
+                            onOpenProfileToSetGender = samajViewModel::openProfileToSelectGender,
+                            onLoadMoreMembers = samajViewModel::loadMoreDirectoryMembers
                         )
                     }
 

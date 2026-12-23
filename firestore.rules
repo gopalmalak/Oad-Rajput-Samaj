@@ -819,28 +819,49 @@ service cloud.firestore {
     // =========================================================================
     match /analytics_daily/{dateKey} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(dateKey)
-        && isSignedIn()
-        && incoming().keys().hasOnly([
-          'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
-          'nativeImpressions', 'totalImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
-        ])
-        && (!('dateKey' in incoming()) || incoming().dateKey == dateKey)
-        && (!('activeUsers' in incoming()) || (incoming().activeUsers is int && incoming().activeUsers >= 0 && incoming().activeUsers <= 10))
-        && (!('bannerImpressions' in incoming()) || (incoming().bannerImpressions is int && incoming().bannerImpressions >= 0 && incoming().bannerImpressions <= 50))
-        && (!('interstitialImpressions' in incoming()) || (incoming().interstitialImpressions is int && incoming().interstitialImpressions >= 0 && incoming().interstitialImpressions <= 20))
-        && (!('nativeImpressions' in incoming()) || (incoming().nativeImpressions is int && incoming().nativeImpressions >= 0 && incoming().nativeImpressions <= 50))
-        && (!('totalImpressions' in incoming()) || (incoming().totalImpressions is int && incoming().totalImpressions >= 0 && incoming().totalImpressions <= 120))
-        && (!('newSignups' in incoming()) || (incoming().newSignups is int && incoming().newSignups >= 0 && incoming().newSignups <= 5))
-        && (!('crashCount' in incoming()) || (incoming().crashCount is int && incoming().crashCount >= 0 && incoming().crashCount <= 10))
-        && isValidTimestamp(incoming().updatedAt);
-      allow update: if isValidId(dateKey)
-        && isSignedIn()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
-          'nativeImpressions', 'totalImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
-        ])
-        && isValidTimestamp(incoming().updatedAt);
+      allow create: if isValidId(dateKey) && (
+        isSuperAdmin() || (
+          isSignedIn()
+          && incoming().keys().hasOnly([
+            'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
+            'nativeImpressions', 'totalImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
+          ])
+          && (!('dateKey' in incoming()) || incoming().dateKey == dateKey)
+          && (!('activeUsers' in incoming()) || (incoming().activeUsers is int && incoming().activeUsers >= 0 && incoming().activeUsers <= 10))
+          && (!('bannerImpressions' in incoming()) || (incoming().bannerImpressions is int && incoming().bannerImpressions >= 0 && incoming().bannerImpressions <= 50))
+          && (!('interstitialImpressions' in incoming()) || (incoming().interstitialImpressions is int && incoming().interstitialImpressions >= 0 && incoming().interstitialImpressions <= 20))
+          && (!('nativeImpressions' in incoming()) || (incoming().nativeImpressions is int && incoming().nativeImpressions >= 0 && incoming().nativeImpressions <= 50))
+          && (!('totalImpressions' in incoming()) || (incoming().totalImpressions is int && incoming().totalImpressions >= 0 && incoming().totalImpressions <= 120))
+          && (!('newSignups' in incoming()) || (incoming().newSignups is int && incoming().newSignups >= 0 && incoming().newSignups <= 5))
+          && (!('crashCount' in incoming()) || (incoming().crashCount is int && incoming().crashCount >= 0 && incoming().crashCount <= 10))
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
+      allow update: if isValidId(dateKey) && (
+        isSuperAdmin() || (
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
+            'nativeImpressions', 'totalImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
+          ])
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
+      allow delete: if isValidId(dateKey) && isSuperAdmin();
+    }
+
+    match /daily_analytics/{dateKey} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(dateKey) && (
+        isSuperAdmin() || (
+          isSignedIn()
+          && incoming().keys().hasOnly([
+            'dateKey', 'activeUsers', 'bannerImpressions', 'interstitialImpressions',
+            'nativeImpressions', 'totalImpressions', 'newSignups', 'crashCount', 'updatedAt', 'updatedAtMillis'
+          ])
+          && isValidTimestamp(incoming().updatedAt)
+        )
+      );
       allow delete: if isValidId(dateKey) && isSuperAdmin();
     }
 
@@ -849,16 +870,19 @@ service cloud.firestore {
     // =========================================================================
     match /revenue_logs/{logId} {
       allow get, list: if isSignedIn() && (isSuperAdmin() || existing().uid == request.auth.uid);
-      allow create: if isValidId(logId)
-        && isSignedIn()
-        && (incoming().uid == request.auth.uid || isSuperAdmin())
-        && isNonEmptyString(incoming().planId, 64)
-        && isOptionalString(incoming(), 'planName', 120)
-        && isOptionalString(incoming(), 'orderId', 160)
-        && incoming().amountInr is number
-        && incoming().amountInr > 0
-        && incoming().amountInr <= 100000
-        && isValidTimestamp(incoming().timestamp);
+      allow create: if isValidId(logId) && (
+        isSuperAdmin() || (
+          isSignedIn()
+          && incoming().uid == request.auth.uid
+          && isNonEmptyString(incoming().planId, 64)
+          && isOptionalString(incoming(), 'planName', 120)
+          && isOptionalString(incoming(), 'orderId', 160)
+          && incoming().amountInr is number
+          && incoming().amountInr > 0
+          && incoming().amountInr <= 100000
+          && isValidTimestamp(incoming().timestamp)
+        )
+      );
       allow update, delete: if isValidId(logId) && isSuperAdmin();
     }
 
