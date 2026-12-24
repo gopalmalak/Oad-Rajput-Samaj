@@ -421,7 +421,12 @@ fun OadRajputSamajAppRoot(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
-            Box(modifier = Modifier.padding(innerPadding)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+            ) {
                 LoginOtpScreen(
                     uiState = uiState,
                     onPhoneChange = samajViewModel::updateLoginPhone,
@@ -1584,17 +1589,14 @@ private fun _RoyalBottomNavigationBar(
     NavigationBar(
         containerColor = CardPureWhite,
         tonalElevation = 8.dp,
-        modifier = Modifier
-            .border(
-                width = 1.2.dp,
-                color = HeritageGold,
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-            )
-            .windowInsetsPadding(
-                WindowInsets.navigationBars
-                    .union(WindowInsets.displayCutout)
-                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
-            )
+        windowInsets = WindowInsets.navigationBars
+            .union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+        modifier = Modifier.border(
+            width = 1.2.dp,
+            color = HeritageGold,
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+        )
     ) {
         val items = buildList {
             add(

@@ -650,6 +650,43 @@ class SamajViewModel : ViewModel() {
         const val ADMIN_MAX_LOGIN_ATTEMPTS = 5
         const val ADMIN_LOCKOUT_MILLIS = 60_000L
         private val INDIAN_MOBILE_REGEX = Regex("^[6-9][0-9]{9}$")
+
+        const val PENDING_REELS_DIR_NAME = "pending_reels"
+        private const val PENDING_REEL_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+
+        @Volatile
+        var pendingLocalVideoFile: java.io.File? = null
+
+        @Volatile
+        var pendingOriginalVideoUri: String? = null
+
+        fun getPendingReelsDir(context: android.content.Context): java.io.File {
+            return java.io.File(context.filesDir, PENDING_REELS_DIR_NAME).apply {
+                if (!exists()) mkdirs()
+            }
+        }
+
+        fun clearPendingReelSelection(deleteFile: Boolean = false) {
+            val f = pendingLocalVideoFile
+            pendingLocalVideoFile = null
+            pendingOriginalVideoUri = null
+            if (deleteFile && f != null) {
+                runCatching { if (f.exists()) f.delete() }
+            }
+        }
+
+        fun cleanupOldPendingReels(context: android.content.Context) {
+            runCatching {
+                val dir = java.io.File(context.filesDir, PENDING_REELS_DIR_NAME)
+                if (!dir.exists() || !dir.isDirectory) return
+                val cutoff = System.currentTimeMillis() - PENDING_REEL_MAX_AGE_MS
+                dir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.lastModified() < cutoff) {
+                        runCatching { file.delete() }
+                    }
+                }
+            }
+        }
     }
 
     private val _uiState = MutableStateFlow(SamajUiState())
@@ -1037,6 +1074,8 @@ class SamajViewModel : ViewModel() {
                     .onFailure { t -> Log.w("SamajViewModel", "ensureRepo startup warning: ${t.message}") }
                 runCatching { SamajRepository.initPersistence(appCtx) }
                     .onFailure { t -> Log.w("SamajViewModel", "Local persistence init warning: ${t.message}") }
+                runCatching { cleanupOldPendingReels(appCtx) }
+                    .onFailure { t -> Log.w("SamajViewModel", "Pending reels cleanup warning: ${t.message}") }
                 val cached = currentFirebaseUser?.uid?.takeIf { it.isNotBlank() }?.let { uid ->
                     loadCachedUserProfileSummary(appCtx, uid)
                 }
@@ -5692,7 +5731,9 @@ class SamajViewModel : ViewModel() {
         ext: String
     ): java.io.File? {
         return try {
-            val outFile = java.io.File(context.cacheDir, "reel_${System.currentTimeMillis()}.$ext")
+            val pendingDir = getPendingReelsDir(context)
+            val safeExt = ext.ifBlank { "mp4" }
+            val outFile = java.io.File(pendingDir, "reel_${System.currentTimeMillis()}.$safeExt")
             val input = context.contentResolver.openInputStream(sourceUri) ?: return null
             input.use { inStream ->
                 java.io.FileOutputStream(outFile).use { outStream ->
@@ -5720,7 +5761,7 @@ class SamajViewModel : ViewModel() {
         } catch (e: IllegalArgumentException) {
             throw e
         } catch (t: Throwable) {
-            Log.w("SamajViewModel", "Temp video copy warning: ${t.message}")
+            Log.w("SamajViewModel", "Pending video copy warning: ${t.message}")
             null
         }
     }
@@ -5831,7 +5872,7 @@ class SamajViewModel : ViewModel() {
         }
 
         viewModelScope.launch {
-            var tempVideoFile: java.io.File? = null
+            var localVideoFileToDeleteOnSuccess: java.io.File? = null
             try {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = initialReelMediaType
@@ -5841,18 +5882,25 @@ class SamajViewModel : ViewModel() {
                 ) {
                     runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
                 } else null
+                val trackedPendingFile = pendingLocalVideoFile?.takeIf { it.exists() && it.length() > 0L }
+                val fallbackContentUriStr = pendingOriginalVideoUri?.takeIf {
+                    it.startsWith("content://", ignoreCase = true)
+                } ?: cleanLocalMedia.takeIf { it.startsWith("content://", ignoreCase = true) }
 
-                if (localUri != null) {
+                if (localUri != null || trackedPendingFile != null) {
                     val appCtx = appContextRef
                     val resolvedMime = appCtx?.let { ctx ->
-                        runCatching { ctx.contentResolver.getType(localUri) }.getOrNull()
+                        val probeUri = localUri ?: fallbackContentUriStr?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                        probeUri?.let { runCatching { ctx.contentResolver.getType(it) }.getOrNull() }
                     }.orEmpty()
-                    val isVideo = initialReelMediaType.equals("VIDEO", ignoreCase = true) ||
+                    val isVideo = trackedPendingFile != null ||
+                        initialReelMediaType.equals("VIDEO", ignoreCase = true) ||
                         resolvedMime.startsWith("video/", ignoreCase = true)
 
                     if (isVideo) {
                         finalMediaType = "VIDEO"
-                        val pathHint = localUri.path.orEmpty()
+                        val pathHint = trackedPendingFile?.absolutePath
+                            ?: localUri?.takeIf { it.scheme.equals("file", ignoreCase = true) }?.path.orEmpty()
                         val videoMime = resolvedMime.takeIf { it.startsWith("video/", ignoreCase = true) }
                             ?: when {
                                 pathHint.endsWith(".webm", ignoreCase = true) -> "video/webm"
@@ -5866,35 +5914,45 @@ class SamajViewModel : ViewModel() {
                             videoMime.contains("quicktime", ignoreCase = true) -> "mov"
                             else -> "mp4"
                         }
-                        val verifiedTempFile: java.io.File = if (localUri.scheme.equals("file", ignoreCase = true)) {
-                            val localFile = java.io.File(pathHint)
-                            if (!localFile.exists() || localFile.length() <= 0L) {
-                                throw IllegalStateException("वीडियो फ़ाइल उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।")
+                        val verifiedVideoFile: java.io.File = run {
+                            // 1. Prefer verified persistent file in pending_reels
+                            if (trackedPendingFile != null) {
+                                localVideoFileToDeleteOnSuccess = trackedPendingFile
+                                return@run trackedPendingFile
                             }
-                            if (appCtx != null && localFile.absolutePath.startsWith(appCtx.cacheDir.absolutePath)) {
-                                tempVideoFile = localFile
+                            // 2. If passed URI is explicitly file://, verify that real local file (never content://!)
+                            if (localUri != null && localUri.scheme.equals("file", ignoreCase = true)) {
+                                val filePath = localUri.path.orEmpty()
+                                val candidate = if (filePath.isNotBlank()) java.io.File(filePath) else null
+                                if (candidate != null && candidate.exists() && candidate.length() > 0L) {
+                                    localVideoFileToDeleteOnSuccess = candidate
+                                    pendingLocalVideoFile = candidate
+                                    return@run candidate
+                                }
                             }
-                            localFile
-                        } else {
-                            if (appCtx == null) {
-                                throw IllegalStateException("ऐप संदर्भ उपलब्ध नहीं है। कृपया पुनः प्रयास करें।")
+                            // 3. Fallback copy from original content:// URI via ContentResolver before showing any error
+                            val contentUri = fallbackContentUriStr?.let {
+                                runCatching { android.net.Uri.parse(it) }.getOrNull()
                             }
-                            val fileSize = runCatching {
-                                appCtx.contentResolver.openAssetFileDescriptor(localUri, "r")?.use { it.length } ?: -1L
-                            }.getOrDefault(-1L)
-                            if (fileSize > 150L * 1024L * 1024L) {
-                                throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                            if (appCtx != null && contentUri != null && contentUri.scheme.equals("content", ignoreCase = true)) {
+                                val fileSize = runCatching {
+                                    appCtx.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { it.length } ?: -1L
+                                }.getOrDefault(-1L)
+                                if (fileSize > 150L * 1024L * 1024L) {
+                                    throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                                }
+                                val copied = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    copyUriToTempVideoFile(appCtx, contentUri, ext)
+                                }
+                                if (copied != null && copied.exists() && copied.length() > 0L) {
+                                    pendingLocalVideoFile = copied
+                                    localVideoFileToDeleteOnSuccess = copied
+                                    return@run copied
+                                }
                             }
-                            val copied = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                copyUriToTempVideoFile(appCtx, localUri, ext)
-                            }
-                            if (copied == null || !copied.exists() || copied.length() <= 0L) {
-                                throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया गैलरी से वीडियो दोबारा चुनें।")
-                            }
-                            tempVideoFile = copied
-                            copied
+                            throw IllegalStateException("वीडियो फ़ाइल उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।")
                         }
-                        val uploadUri = android.net.Uri.fromFile(verifiedTempFile)
+                        val uploadUri = android.net.Uri.fromFile(verifiedVideoFile)
                         val videoRef = com.google.firebase.storage.FirebaseStorage.getInstance().reference
                             .child("reels/videos/${uid}_${System.currentTimeMillis()}.$ext")
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
@@ -5954,7 +6012,7 @@ class SamajViewModel : ViewModel() {
                                 repo.extractAndUploadVideoThumbnail(uploadUri, "reels/videos", uid)
                             }
                         }.getOrDefault("")
-                    } else {
+                    } else if (localUri != null) {
                         _uiState.update {
                             it.copy(
                                 reelUploadProgress = 0.35f,
@@ -6004,6 +6062,19 @@ class SamajViewModel : ViewModel() {
                         ?: IllegalStateException("Firestore में रील सेव नहीं हो सकी।"))
                 }
 
+                // Delete local pending video file ONLY after Firestore write succeeds
+                localVideoFileToDeleteOnSuccess?.let { file ->
+                    val appCtx = appContextRef
+                    val pendingRoot = appCtx?.let { getPendingReelsDir(it).absolutePath }
+                    val cacheRoot = appCtx?.cacheDir?.absolutePath
+                    val isManagedTempFile = (pendingRoot != null && file.absolutePath.startsWith(pendingRoot)) ||
+                        (cacheRoot != null && file.absolutePath.startsWith(cacheRoot))
+                    if (isManagedTempFile) {
+                        runCatching { if (file.exists()) file.delete() }
+                    }
+                }
+                clearPendingReelSelection(deleteFile = false)
+
                 webSocketManager.publishEvent(
                     RealtimeSyncEvent(
                         type = RealtimeEventType.REEL_UPDATED,
@@ -6047,13 +6118,6 @@ class SamajViewModel : ViewModel() {
                     )
                 }
                 onUploadFailure(errMsg)
-            } finally {
-                tempVideoFile?.let { file ->
-                    val cacheRoot = appContextRef?.cacheDir?.absolutePath
-                    if (cacheRoot != null && file.absolutePath.startsWith(cacheRoot)) {
-                        runCatching { if (file.exists()) file.delete() }
-                    }
-                }
             }
         }
     }

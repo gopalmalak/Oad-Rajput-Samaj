@@ -150,12 +150,57 @@ object SafeAdManager {
     private val _nativeLastErrorFlow = MutableStateFlow<String?>(null)
     val nativeLastErrorFlow: StateFlow<String?> = _nativeLastErrorFlow.asStateFlow()
 
-    fun recordAdLoadError(adType: AdType, loadAdError: LoadAdError) {
-        val errorMsg = "कोड ${loadAdError.code}: ${loadAdError.message}"
+    fun isInventoryOrReviewNotice(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val lower = message.lowercase()
+        return lower.contains("no fill") ||
+            lower.contains("no-fill") ||
+            lower.contains("code 3") ||
+            lower.contains("कोड 3") ||
+            lower.contains("403") ||
+            lower.contains("forbidden") ||
+            lower.contains("inventory") ||
+            lower.contains("review pending") ||
+            lower.contains("banner fallback active")
+    }
+
+    fun clearLastAdLoadError(adType: AdType? = null) {
         when (adType) {
-            AdType.BANNER -> _bannerLastErrorFlow.value = errorMsg
-            AdType.INTERSTITIAL -> _interstitialLastErrorFlow.value = errorMsg
-            AdType.NATIVE -> _nativeLastErrorFlow.value = errorMsg
+            AdType.BANNER -> _bannerLastErrorFlow.value = null
+            AdType.INTERSTITIAL -> _interstitialLastErrorFlow.value = null
+            AdType.NATIVE -> _nativeLastErrorFlow.value = null
+            null -> {
+                _bannerLastErrorFlow.value = null
+                _interstitialLastErrorFlow.value = null
+                _nativeLastErrorFlow.value = null
+            }
+        }
+    }
+
+    fun recordAdLoadError(adType: AdType, loadAdError: LoadAdError) {
+        val rawMsg = "कोड ${loadAdError.code}: ${loadAdError.message}"
+        val isNotice = loadAdError.code == AdRequest.ERROR_CODE_NO_FILL || isInventoryOrReviewNotice(rawMsg)
+        val statusMsg = if (isNotice) {
+            val resolvedUnitId = when (adType) {
+                AdType.BANNER -> resolveBannerAdUnitId()
+                AdType.INTERSTITIAL -> resolveInterstitialAdUnitId()
+                AdType.NATIVE -> resolveNativeAdUnitId()
+            }
+            if (AdConfig.isValidAdUnitId(resolvedUnitId)) {
+                recordAdFailureCooldownOnly(resolvedUnitId)
+            }
+            if (adType == AdType.NATIVE) {
+                "AdMob review/inventory pending — Banner fallback active (कोड ${loadAdError.code})"
+            } else {
+                "AdMob review/inventory pending — 60s बाद स्वतः पुनः प्रयास होगा (कोड ${loadAdError.code})"
+            }
+        } else {
+            rawMsg
+        }
+        when (adType) {
+            AdType.BANNER -> _bannerLastErrorFlow.value = statusMsg
+            AdType.INTERSTITIAL -> _interstitialLastErrorFlow.value = statusMsg
+            AdType.NATIVE -> _nativeLastErrorFlow.value = statusMsg
         }
     }
 
@@ -398,6 +443,7 @@ object SafeAdManager {
             }
             editor.apply()
             retryCount.set(0)
+            clearLastAdLoadError(adType)
             refreshCircuitStatuses(appContext)
 
             // Safely test-load Interstitial when reset
@@ -440,6 +486,7 @@ object SafeAdManager {
         userClickCount.set(0)
         lastInterstitialShownAtMs = 0L
         AdMobInterstitialManager.clearCachedAd()
+        clearLastAdLoadError(null)
         refreshCircuitStatuses(appContext)
 
         val reloadNow = System.currentTimeMillis()
@@ -501,13 +548,19 @@ object SafeAdManager {
                             isLoading.set(false)
                             markAdRequestFailed(interId)
                             recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
-                            val reason = when (loadAdError.code) {
-                                AdRequest.ERROR_CODE_NO_FILL -> "No-Fill (कोड ${loadAdError.code})"
-                                AdRequest.ERROR_CODE_NETWORK_ERROR -> "नेटवर्क त्रुटि (कोड ${loadAdError.code})"
-                                AdRequest.ERROR_CODE_INTERNAL_ERROR -> "Internal/Throttle (कोड ${loadAdError.code})"
-                                else -> "कोड ${loadAdError.code}: ${loadAdError.message}"
+                            val rawErr = "कोड ${loadAdError.code}: ${loadAdError.message}"
+                            val isInventoryNotice = loadAdError.code == AdRequest.ERROR_CODE_NO_FILL ||
+                                isInventoryOrReviewNotice(rawErr)
+                            if (isInventoryNotice) {
+                                onStatusToast?.invoke("ℹ️ AdMob review/inventory pending — Banner fallback active (60 सेकंड बाद पुनः प्रयास होगा)")
+                            } else {
+                                val reason = when (loadAdError.code) {
+                                    AdRequest.ERROR_CODE_NETWORK_ERROR -> "नेटवर्क त्रुटि (कोड ${loadAdError.code})"
+                                    AdRequest.ERROR_CODE_INTERNAL_ERROR -> "Internal/Throttle (कोड ${loadAdError.code})"
+                                    else -> rawErr
+                                }
+                                onStatusToast?.invoke("⚠️ टेस्ट-लोड विफल — $reason (60 सेकंड बाद पुनः प्रयास होगा)")
                             }
-                            onStatusToast?.invoke("⚠️ टेस्ट-लोड विफल — $reason (60 सेकंड बाद पुनः प्रयास होगा)")
                             scheduleInterstitialRetry(appContext, interId)
                         }
                     }

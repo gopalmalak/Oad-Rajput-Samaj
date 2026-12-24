@@ -515,6 +515,8 @@ private fun _CreateReelForm(
 
     val pickerContext = androidx.compose.ui.platform.LocalContext.current
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    var localVideoFile by remember { mutableStateOf<java.io.File?>(null) }
+    var selectedVideoContentUri by remember { mutableStateOf<String?>(null) }
     var isPreparingVideo by remember { mutableStateOf(false) }
     var localPrepareError by remember { mutableStateOf<String?>(null) }
 
@@ -534,63 +536,88 @@ private fun _CreateReelForm(
                 pickerContext.contentResolver.getType(uri)
             }.getOrNull().orEmpty()
             val isVideo = mimeType.startsWith("video/", ignoreCase = true) ||
+                uri.toString().contains("/video/", ignoreCase = true) ||
                 com.example.ui.components.isVideoMediaUrl(uri.toString(), mimeType, pickerContext)
 
-            if (isVideo && uri.scheme.equals("content", ignoreCase = true)) {
-                isPreparingVideo = true
+            if (isVideo) {
+                selectedVideoContentUri = uri.toString()
+                com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = uri.toString()
+                com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
+                localVideoFile = null
                 useMaaJasmaPhoto = false
-                val ext = when {
-                    mimeType.contains("webm", ignoreCase = true) -> "webm"
-                    mimeType.contains("3gpp", ignoreCase = true) -> "3gp"
-                    mimeType.contains("quicktime", ignoreCase = true) -> "mov"
-                    else -> "mp4"
-                }
-                coroutineScope.launch {
-                    val copyResult = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val tempFile = java.io.File(
-                                pickerContext.cacheDir,
-                                "reel_${System.currentTimeMillis()}.$ext"
-                            )
-                            val inputStream = pickerContext.contentResolver.openInputStream(uri)
-                                ?: throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी।")
-                            inputStream.use { input ->
-                                java.io.FileOutputStream(tempFile).use { output ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    var totalBytes = 0L
-                                    while (true) {
-                                        val read = input.read(buffer)
-                                        if (read <= 0) break
-                                        totalBytes += read
-                                        if (totalBytes > 150L * 1024L * 1024L) {
-                                            runCatching { tempFile.delete() }
-                                            throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
-                                        }
-                                        output.write(buffer, 0, read)
-                                    }
-                                    output.flush()
-                                }
-                            }
-                            if (!tempFile.exists() || tempFile.length() <= 0L) {
-                                runCatching { tempFile.delete() }
-                                throw IllegalStateException("वीडियो कॉपी अधूरी रही। कृपया दूसरा वीडियो चुनें।")
-                            }
-                            android.net.Uri.fromFile(tempFile).toString()
-                        }
+                if (uri.scheme.equals("file", ignoreCase = true)) {
+                    val existing = uri.path?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+                    if (existing != null && existing.exists() && existing.length() > 0L) {
+                        localVideoFile = existing
+                        com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = existing
+                        selectedReelMediaUri = android.net.Uri.fromFile(existing).toString()
+                    } else {
+                        selectedReelMediaUri = uri.toString()
                     }
-                    isPreparingVideo = false
-                    copyResult
-                        .onSuccess { localFileUri ->
-                            selectedReelMediaUri = localFileUri
-                            localPrepareError = null
+                } else {
+                    isPreparingVideo = true
+                    val ext = when {
+                        mimeType.contains("webm", ignoreCase = true) -> "webm"
+                        mimeType.contains("3gpp", ignoreCase = true) -> "3gp"
+                        mimeType.contains("quicktime", ignoreCase = true) -> "mov"
+                        else -> "mp4"
+                    }
+                    coroutineScope.launch {
+                        val copyResult = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val pendingDir = com.example.viewmodel.SamajViewModel.getPendingReelsDir(pickerContext)
+                                val destFile = java.io.File(
+                                    pendingDir,
+                                    "reel_${System.currentTimeMillis()}.$ext"
+                                )
+                                val inputStream = pickerContext.contentResolver.openInputStream(uri)
+                                    ?: throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी।")
+                                inputStream.use { input ->
+                                    java.io.FileOutputStream(destFile).use { output ->
+                                        val buffer = ByteArray(64 * 1024)
+                                        var totalBytes = 0L
+                                        while (true) {
+                                            val read = input.read(buffer)
+                                            if (read <= 0) break
+                                            totalBytes += read
+                                            if (totalBytes > 150L * 1024L * 1024L) {
+                                                runCatching { destFile.delete() }
+                                                throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                                            }
+                                            output.write(buffer, 0, read)
+                                        }
+                                        output.flush()
+                                    }
+                                }
+                                if (!destFile.exists() || destFile.length() <= 0L) {
+                                    runCatching { destFile.delete() }
+                                    throw IllegalStateException("वीडियो कॉपी अधूरी रही। कृपया दूसरा वीडियो चुनें।")
+                                }
+                                destFile
+                            }
                         }
-                        .onFailure { err ->
-                            selectedReelMediaUri = null
-                            localPrepareError = err.localizedMessage?.takeIf { it.isNotBlank() }
-                                ?: "वीडियो तैयार करने में त्रुटि हुई। कृपया दोबारा चुनें।"
-                        }
+                        isPreparingVideo = false
+                        copyResult
+                            .onSuccess { copiedFile ->
+                                localVideoFile = copiedFile
+                                com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = copiedFile
+                                com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = uri.toString()
+                                selectedReelMediaUri = android.net.Uri.fromFile(copiedFile).toString()
+                                localPrepareError = null
+                            }
+                            .onFailure { err ->
+                                localVideoFile = null
+                                com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
+                                selectedReelMediaUri = null
+                                localPrepareError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                    ?: "वीडियो तैयार करने में त्रुटि हुई। कृपया दोबारा चुनें।"
+                            }
+                    }
                 }
             } else {
+                localVideoFile = null
+                selectedVideoContentUri = null
+                com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = true)
                 selectedReelMediaUri = uri.toString()
                 useMaaJasmaPhoto = false
             }
@@ -616,19 +643,17 @@ private fun _CreateReelForm(
             },
             onRemoveMediaClick = {
                 if (!isUploading) {
-                    selectedReelMediaUri?.let { oldUri ->
-                        if (oldUri.startsWith("file://")) {
-                            runCatching {
-                                val path = android.net.Uri.parse(oldUri).path
-                                if (!path.isNullOrBlank()) {
-                                    val f = java.io.File(path)
-                                    if (f.exists() && f.absolutePath.startsWith(pickerContext.cacheDir.absolutePath)) {
-                                        f.delete()
-                                    }
-                                }
-                            }
+                    val pendingRoot = com.example.viewmodel.SamajViewModel.getPendingReelsDir(pickerContext).absolutePath
+                    localVideoFile?.let { file ->
+                        if (file.absolutePath.startsWith(pendingRoot) ||
+                            file.absolutePath.startsWith(pickerContext.cacheDir.absolutePath)
+                        ) {
+                            runCatching { if (file.exists()) file.delete() }
                         }
                     }
+                    localVideoFile = null
+                    selectedVideoContentUri = null
+                    com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = true)
                     selectedReelMediaUri = null
                     localPrepareError = null
                 }
@@ -823,7 +848,24 @@ private fun _CreateReelForm(
                     val cleanTitle = reelTitle.trim().ifBlank { "ओड राजपूत समाज रील" }
                     val cleanCaption = reelCaption.trim().ifBlank { "॥ जय माता जसमा ओडन ॥" }
                     val resolvedTrackLabel = creativeOverlay.audioTrackName.ifBlank { "ओरिजिनल ऑडियो" }
-                    onSubmit(cleanTitle, cleanCaption, resolvedTrackLabel, visualThemeId, useMaaJasmaPhoto, selectedReelMediaUri, creativeOverlay)
+                    val currentLocal = localVideoFile
+                    val submitUri = when {
+                        currentLocal != null && currentLocal.exists() && currentLocal.length() > 0L -> {
+                            com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = currentLocal
+                            com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = selectedVideoContentUri
+                            android.net.Uri.fromFile(currentLocal).toString()
+                        }
+                        !selectedVideoContentUri.isNullOrBlank() -> {
+                            com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
+                            com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = selectedVideoContentUri
+                            selectedVideoContentUri
+                        }
+                        else -> {
+                            com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = false)
+                            selectedReelMediaUri
+                        }
+                    }
+                    onSubmit(cleanTitle, cleanCaption, resolvedTrackLabel, visualThemeId, useMaaJasmaPhoto, submitUri, creativeOverlay)
                 },
                 enabled = acceptedGuidelines && !isUploading && !isPreparingVideo,
                 modifier = Modifier

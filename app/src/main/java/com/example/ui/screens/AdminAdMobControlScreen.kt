@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdUnits
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
@@ -289,7 +290,10 @@ fun AdminAdMobControlCard(
                 bannerIdInput = it
                 validationBanner = null
             },
-            onResetCircuit = { samajViewModel.resetAdCircuitBreakerRemote(AdType.BANNER) }
+            onResetCircuit = {
+                SafeAdManager.clearLastAdLoadError(AdType.BANNER)
+                samajViewModel.resetAdCircuitBreakerRemote(AdType.BANNER)
+            }
         )
 
         _AdTypeControlCard(
@@ -304,7 +308,10 @@ fun AdminAdMobControlCard(
                 interstitialIdInput = it
                 validationBanner = null
             },
-            onResetCircuit = { samajViewModel.resetAdCircuitBreakerRemote(AdType.INTERSTITIAL) }
+            onResetCircuit = {
+                SafeAdManager.clearLastAdLoadError(AdType.INTERSTITIAL)
+                samajViewModel.resetAdCircuitBreakerRemote(AdType.INTERSTITIAL)
+            }
         )
 
         _AdTypeControlCard(
@@ -319,7 +326,10 @@ fun AdminAdMobControlCard(
                 nativeIdInput = it
                 validationBanner = null
             },
-            onResetCircuit = { samajViewModel.resetAdCircuitBreakerRemote(AdType.NATIVE) }
+            onResetCircuit = {
+                SafeAdManager.clearLastAdLoadError(AdType.NATIVE)
+                samajViewModel.resetAdCircuitBreakerRemote(AdType.NATIVE)
+            }
         )
 
         // 3. Dynamic Frequency & Timing Controls Card
@@ -761,7 +771,10 @@ fun AdminAdMobControlCard(
                 }
 
                 OutlinedButton(
-                    onClick = { samajViewModel.resetAdCircuitBreakerRemote(null) },
+                    onClick = {
+                        SafeAdManager.clearLastAdLoadError(null)
+                        samajViewModel.resetAdCircuitBreakerRemote(null)
+                    },
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.2.dp, DeepSaffron),
                     modifier = Modifier
@@ -808,8 +821,12 @@ private fun _AdTypeControlCard(
     val isTripped = circuitStatus?.isDisabledNow == true
     val crashCount = circuitStatus?.crashCount ?: 0
     val remainingMin = circuitStatus?.remainingMinutes ?: 0
+    val isInventoryNotice = !lastLoadError.isNullOrBlank() &&
+        SafeAdManager.isInventoryOrReviewNotice(lastLoadError)
+    val isHardError = !lastLoadError.isNullOrBlank() && !isInventoryNotice
     val borderColor = when {
-        isTripped || !lastLoadError.isNullOrBlank() -> AlertCrimson
+        isTripped || isHardError -> AlertCrimson
+        isInventoryNotice -> HeritageGold
         !masterEnabled || !enabled -> HeritageGold.copy(alpha = 0.55f)
         else -> EmeraldVerified.copy(alpha = 0.7f)
     }
@@ -910,24 +927,60 @@ private fun _AdTypeControlCard(
 
             if (!lastLoadError.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Surface(
-                    color = AlertCrimson.copy(alpha = 0.08f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                if (isInventoryNotice) {
+                    Surface(
+                        color = SoftGoldCream,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HeritageGold),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ad_control_notice_${adType.key}")
                     ) {
-                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "AdMob लोड एरर: $lastLoadError",
-                            fontSize = 11.sp,
-                            color = AlertCrimson,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "AdMob Status",
+                                tint = DeepSaffron,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (adType == AdType.NATIVE) {
+                                    "AdMob review/inventory pending — Banner fallback active"
+                                } else {
+                                    "AdMob review/inventory pending — Banner fallback active (60s कूलडाउन)"
+                                },
+                                fontSize = 11.sp,
+                                color = TextDarkBrown,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = AlertCrimson.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ad_control_error_${adType.key}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "AdMob लोड एरर: $lastLoadError",
+                                fontSize = 11.sp,
+                                color = AlertCrimson,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
