@@ -1266,14 +1266,16 @@ fun OadRajputSamajAppRoot(
             currentUser = uiState.currentUser,
             onPublishFeedPost = samajViewModel::addNewFeedPost,
             onPublishReel = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
-                samajViewModel.addNewReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
                 showCreateContentSheet = false
+                showDedicatedStoriesInReelsTab = false
+                samajViewModel.addNewReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
+                samajViewModel.keepLiveAppOnReelsTab()
                 SamajApplication.releaseMemoryCaches(context, clearAds = false)
                 val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
                 SafeAdManager.showInterstitialAfterReelUpload(hostActivity) {
                     runCatching {
-                        samajViewModel.forceRefreshAllData(context)
-                        samajViewModel.selectTab(MainTab.REELS)
+                        showDedicatedStoriesInReelsTab = false
+                        samajViewModel.keepLiveAppOnReelsTab()
                     }
                 }
             },

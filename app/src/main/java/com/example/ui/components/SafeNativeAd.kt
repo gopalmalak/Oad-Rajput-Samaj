@@ -124,6 +124,7 @@ fun SafeNativeAd(
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         hasFailedToLoad = true
                         loadedNativeAd = null
+                        SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
                         Log.w("SafeNativeAd", "Native ad failed to load (${error.code}): ${error.message}")
                     }
                 })
@@ -319,6 +320,7 @@ fun FullScreenReelNativeAd(
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         hasFailedToLoad = true
                         loadedNativeAd = null
+                        SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
                         Log.w("FullScreenReelNativeAd", "Full-screen native ad failed to load (${error.code}): ${error.message}")
                     }
                 })
@@ -512,6 +514,7 @@ fun PostNativeAdCard(
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         hasFailedToLoad = true
                         loadedNativeAd = null
+                        SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
                         Log.w("PostNativeAdCard", "Post native ad failed to load (${error.code}): ${error.message}")
                     }
                 })

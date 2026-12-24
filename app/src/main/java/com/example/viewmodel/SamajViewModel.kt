@@ -1116,21 +1116,26 @@ class SamajViewModel : ViewModel() {
      * Immediately refreshes all live Firebase Firestore streams & WebSocket channel (feed, directory, profile, chat, admin).
      */
     fun forceRefreshAllData(context: android.content.Context) {
+        val currentFirebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val uid = currentFirebaseUser?.uid ?: _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
+        if (!_uiState.value.isShowingAdminDashboard) {
+            pendingOpenAdminDashboardAfterAuth = false
+            setAdminExitedToUserApp(exited = true, context = context, uid = uid)
+        }
         _uiState.update {
             it.copy(
                 isRefreshing = true,
                 statusBannerMessage = "🔄 WebSocket व Firebase से लाइव डेटा ताज़ा (Refresh) किया जा रहा है..."
             )
         }
-        val currentFirebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-        val uid = currentFirebaseUser?.uid ?: _uiState.value.firebaseAuthUid ?: _uiState.value.currentUser.uid
         if (uid.isNotBlank()) {
             activeSyncedUid = null
             startLiveFirestoreSync(
                 context = context,
                 uid = uid,
                 displayName = currentFirebaseUser?.displayName ?: _uiState.value.currentUser.fullName,
-                email = currentFirebaseUser?.email
+                email = currentFirebaseUser?.email,
+                isBackgroundRefresh = true
             )
             webSocketManager.reconnect()
             webSocketManager.publishEvent(
@@ -1153,6 +1158,25 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
+     * Explicitly keeps the live user app visible on the Reels tab after posting/uploading a Reel,
+     * ensuring background admin-claim or profile reloads never redirect a Super Admin to the Admin Panel.
+     */
+    fun keepLiveAppOnReelsTab(reelId: String? = null) {
+        val uid = activeSignedInUid()
+        pendingOpenAdminDashboardAfterAuth = false
+        setAdminExitedToUserApp(exited = true, uid = uid.ifBlank { null })
+        _uiState.update { state ->
+            state.copy(
+                isShowingAdminDashboard = false,
+                activeServiceModule = null,
+                showSettingsScreen = false,
+                currentTab = MainTab.REELS,
+                focusedReelId = reelId ?: state.focusedReelId
+            )
+        }
+    }
+
+    /**
      * Starts real-time Firestore listeners exclusively for an authenticated Firebase user.
      * Cancels any prior session listeners cleanly before attaching new ones.
      */
@@ -1160,7 +1184,8 @@ class SamajViewModel : ViewModel() {
         context: android.content.Context,
         uid: String,
         displayName: String?,
-        email: String?
+        email: String?,
+        isBackgroundRefresh: Boolean = false
     ) {
         if (uid.isBlank()) return
         appContextRef = context.applicationContext
@@ -1719,12 +1744,15 @@ class SamajViewModel : ViewModel() {
             when (val checkResult = repo.checkAdminPrivilegeDetailed(uid, email)) {
                 is AdminPrivilegeCheckResult.Authorized -> {
                     val isSuperAdmin = checkResult.role == AdminRole.SUPER_ADMIN
-                    val exitedToUserApp = hasAdminExitedToUserApp(context, uid)
-                    val shouldOpenDashboard = (isSuperAdmin && !exitedToUserApp) || pendingOpenAdminDashboardAfterAuth
-                    if (pendingOpenAdminDashboardAfterAuth) {
+                    val explicitlyRequestedAdminOpen = pendingOpenAdminDashboardAfterAuth && !isBackgroundRefresh
+                    if (explicitlyRequestedAdminOpen) {
                         setAdminExitedToUserApp(exited = false, context = context, uid = uid)
                     }
-                    pendingOpenAdminDashboardAfterAuth = false
+                    if (!isBackgroundRefresh) {
+                        pendingOpenAdminDashboardAfterAuth = false
+                    }
+                    val exitedToUserApp = hasAdminExitedToUserApp(context, uid)
+                    val shouldOpenDashboard = explicitlyRequestedAdminOpen && !exitedToUserApp
                     val resolvedSuperUid = if (isSuperAdmin && checkResult.verifiedUid.isNotBlank()) {
                         checkResult.verifiedUid
                     } else {
@@ -2606,7 +2634,7 @@ class SamajViewModel : ViewModel() {
         if (uid == AUTHORIZED_SUPER_ADMIN_UID || _uiState.value.isShowingAdminDashboard) {
             bioDataGateCheckedUid = uid
             com.example.ui.components.SafeAdManager.isBioDataGateBlocked = false
-            val keepDashboardHidden = hasAdminExitedToUserApp(appContextRef, uid)
+            val keepDashboardHidden = hasAdminExitedToUserApp(appContextRef, uid) || !_uiState.value.isShowingAdminDashboard
             _uiState.update {
                 it.copy(
                     isShowingAdminDashboard = if (keepDashboardHidden) false else it.isShowingAdminDashboard,
@@ -5704,9 +5732,16 @@ class SamajViewModel : ViewModel() {
             audioArtworkUrl = creativeOverlay.audioArtworkUrl.trim(),
             comments = emptyList()
         )
+        pendingOpenAdminDashboardAfterAuth = false
+        setAdminExitedToUserApp(exited = true, uid = uid)
         _uiState.update { state ->
             state.copy(
-                reels = listOf(newReel) + state.reels,
+                reels = listOf(newReel) + state.reels.filterNot { it.id == reelId },
+                isShowingAdminDashboard = false,
+                activeServiceModule = null,
+                showSettingsScreen = false,
+                currentTab = MainTab.REELS,
+                focusedReelId = reelId,
                 statusBannerMessage = if (cleanLocalMedia.isNotBlank()) {
                     "📤 आपकी रील अपलोड हो रही है..."
                 } else {
@@ -5744,6 +5779,7 @@ class SamajViewModel : ViewModel() {
                     _uiState.update { state ->
                         state.copy(
                             reels = state.reels.filterNot { it.id == reelId },
+                            isShowingAdminDashboard = false,
                             statusBannerMessage = "⚠️ रील मीडिया अपलोड नहीं हो सका: $uploadFailedError"
                         )
                     }
@@ -5770,7 +5806,9 @@ class SamajViewModel : ViewModel() {
                         )
                         _uiState.update { state ->
                             state.copy(
-                                reels = state.reels.map { r -> if (r.id == reelId) finalReel else r },
+                                reels = listOf(finalReel) + state.reels.filterNot { it.id == reelId },
+                                isShowingAdminDashboard = false,
+                                focusedReelId = if (state.currentTab == MainTab.REELS) reelId else state.focusedReelId,
                                 statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
                             )
                         }
@@ -5779,6 +5817,7 @@ class SamajViewModel : ViewModel() {
                         _uiState.update { state ->
                             state.copy(
                                 reels = state.reels.filterNot { it.id == reelId },
+                                isShowingAdminDashboard = false,
                                 statusBannerMessage = "⚠️ रील सेव करने में त्रुटि: ${err.localizedMessage ?: "पुनः प्रयास करें"}"
                             )
                         }

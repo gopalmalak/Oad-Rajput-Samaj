@@ -10,11 +10,6 @@ object AdConfig {
     const val INTERSTITIAL_COOLDOWN_MS: Long = 180_000L // Default fallback
     const val INITIAL_AD_GRACE_MS: Long = 60_000L    // Default fallback
 
-    // Official Google Test IDs (used only in DEBUG builds to protect against invalid traffic)
-    private const val TEST_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
-    private const val TEST_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
-    private const val TEST_NATIVE_AD_UNIT_ID = "ca-app-pub-3940256099942544/2247696110"
-
     // Permanent Production IDs (mirrored from res/values/strings.xml so they never reset after updates)
     private const val DEFAULT_PROD_BANNER_AD_UNIT_ID = "ca-app-pub-4698236314295289/3477657995"
     private const val DEFAULT_PROD_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-4698236314295289/6418780987"
@@ -69,19 +64,19 @@ object AdConfig {
 
     fun getBannerAdUnitId(): String {
         if (isValidAdUnitId(remoteBannerId)) return remoteBannerId
-        val fallback = if (BuildConfig.DEBUG) TEST_BANNER_AD_UNIT_ID else resourceBannerId
+        val fallback = resourceBannerId
         return if (isValidAdUnitId(fallback)) fallback else DEFAULT_PROD_BANNER_AD_UNIT_ID
     }
 
     fun getInterstitialAdUnitId(): String {
         if (isValidAdUnitId(remoteInterstitialId)) return remoteInterstitialId
-        val fallback = if (BuildConfig.DEBUG) TEST_INTERSTITIAL_AD_UNIT_ID else resourceInterstitialId
+        val fallback = resourceInterstitialId
         return if (isValidAdUnitId(fallback)) fallback else DEFAULT_PROD_INTERSTITIAL_AD_UNIT_ID
     }
 
     fun getNativeAdUnitId(): String {
         if (isValidAdUnitId(remoteNativeId)) return remoteNativeId
-        val fallback = if (BuildConfig.DEBUG) TEST_NATIVE_AD_UNIT_ID else resourceNativeId
+        val fallback = resourceNativeId
         return if (isValidAdUnitId(fallback)) fallback else DEFAULT_PROD_NATIVE_AD_UNIT_ID
     }
 }

@@ -19,11 +19,32 @@ import java.io.PrintWriter
 import java.io.StringWriter
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.example.utils.CrashDiagnosticReport
+import com.example.utils.CrashLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 /**
  * Custom Application class for Oad Rajput Samaj.
@@ -36,29 +57,28 @@ class SamajApplication : Application(), ImageLoaderFactory {
 
     private var startedActivityCount = 0
     private val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val processStartTimeMs = System.currentTimeMillis()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var currentActivityRef: WeakReference<Activity>? = null
+    @Volatile
+    private var activeCrashDialogRef: WeakReference<AlertDialog>? = null
 
     override fun onCreate() {
         super.onCreate()
 
-        // Setup On-Screen Uncaught Exception Catcher so startup crashes are never silent
+        // Install single unified global UncaughtExceptionHandler FIRST so startup & runtime crashes
+        // are analyzed, persisted, synced to `app_crash_logs`, and shown on screen before exit.
         runCatching {
-            val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-                runCatching {
-                    val sw = StringWriter()
-                    throwable.printStackTrace(PrintWriter(sw))
-                    val stackTraceString = sw.toString()
-                    val prefs = getSharedPreferences("samaj_crash_report_prefs", Context.MODE_PRIVATE)
-                    prefs.edit()
-                        .putString("last_stack_trace", stackTraceString)
-                        .putLong("last_crash_time", System.currentTimeMillis())
-                        .apply()
-                    Log.e(TAG, "FATAL UNCAUGHT EXCEPTION: $stackTraceString", throwable)
+            CrashLogger.setCrashCapturedCallback(
+                isStartupWindow = { (System.currentTimeMillis() - processStartTimeMs) < 8_000L },
+                listener = { report, thread, _ ->
+                    handleCrashDiagnosticPresentation(report, thread)
                 }
-                defaultHandler?.uncaughtException(thread, throwable)
-            }
+            )
+            CrashLogger.install(this)
         }.onFailure { t ->
-            Log.w(TAG, "UncaughtExceptionHandler setup warning: ${t.message}")
+            Log.w(TAG, "CrashLogger install warning: ${t.message}")
         }
 
         // Wrap all SDK initializations in individual try-catch blocks
@@ -68,13 +88,12 @@ class SamajApplication : Application(), ImageLoaderFactory {
             Log.w(TAG, "Safe Application Firebase init warning: ${t.message}")
         }
 
-        runCatching {
-            com.example.utils.CrashLogger.install(this)
-        }.onFailure { t ->
-            Log.w(TAG, "CrashLogger install warning: ${t.message}")
-        }
-
         appIoScope.launch {
+            runCatching {
+                CrashLogger.flushPendingLogs()
+            }.onFailure { t ->
+                Log.w(TAG, "CrashLogger pending flush warning: ${t.message}")
+            }
             runCatching {
                 com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
                     .setCrashlyticsCollectionEnabled(true)
@@ -93,9 +112,21 @@ class SamajApplication : Application(), ImageLoaderFactory {
 
         runCatching {
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    currentActivityRef = WeakReference(activity)
+                }
+
                 override fun onActivityStarted(activity: Activity) {
                     runCatching { startedActivityCount++ }
+                    currentActivityRef = WeakReference(activity)
                 }
+
+                override fun onActivityResumed(activity: Activity) {
+                    currentActivityRef = WeakReference(activity)
+                    showPendingCrashDialogIfAny(activity)
+                }
+
+                override fun onActivityPaused(activity: Activity) {}
 
                 override fun onActivityStopped(activity: Activity) {
                     runCatching {
@@ -106,17 +137,269 @@ class SamajApplication : Application(), ImageLoaderFactory {
                     }
                 }
 
-                override fun onActivityDestroyed(activity: Activity) {
-                    runCatching { trimAppMemoryCaches(clearAds = false) }
-                }
-
-                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-                override fun onActivityResumed(activity: Activity) {}
-                override fun onActivityPaused(activity: Activity) {}
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+
+                override fun onActivityDestroyed(activity: Activity) {
+                    runCatching {
+                        val dialog = activeCrashDialogRef?.get()
+                        if (dialog != null && dialog.ownerActivity === activity) {
+                            dialog.dismiss()
+                            activeCrashDialogRef = null
+                        }
+                        if (currentActivityRef?.get() === activity) {
+                            currentActivityRef = null
+                        }
+                        trimAppMemoryCaches(clearAds = false)
+                    }
+                }
             })
         }.onFailure { t ->
             Log.w(TAG, "ActivityLifecycleCallbacks registration warning: ${t.message}")
+        }
+    }
+
+    private fun handleCrashDiagnosticPresentation(report: CrashDiagnosticReport, thread: Thread) {
+        val aliveActivity = currentActivityRef?.get()
+            ?.takeIf { !it.isFinishing && !it.isDestroyed }
+
+        // If crash happened on a background thread while UI is alive, attempt immediate dialog
+        if (thread !== Looper.getMainLooper().thread && aliveActivity != null) {
+            runCatching {
+                mainHandler.post {
+                    runCatching { showCrashDiagnosticDialog(aliveActivity, report) }
+                }
+            }
+        }
+
+        // Relaunch into the launcher Activity with loop protection (max 1 auto-relaunch per 12s)
+        runCatching {
+            val prefs = getSharedPreferences("samaj_crash_report_prefs", Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val lastRelaunchMs = prefs.getLong("last_auto_relaunch_ms", 0L)
+            if (now - lastRelaunchMs > 12_000L) {
+                prefs.edit().putLong("last_auto_relaunch_ms", now).commit()
+                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    )
+                }
+                if (launchIntent != null) {
+                    startActivity(launchIntent)
+                }
+            }
+        }.onFailure { t ->
+            Log.w(TAG, "Crash diagnostic relaunch skipped: ${t.message}")
+        }
+    }
+
+    private fun showPendingCrashDialogIfAny(activity: Activity) {
+        runCatching {
+            if (activity.isFinishing || activity.isDestroyed) return
+            val existing = activeCrashDialogRef?.get()
+            if (existing != null && existing.isShowing) return
+            val report = CrashLogger.getLastUnshownCrashReport(this) ?: return
+            mainHandler.post {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    showCrashDiagnosticDialog(activity, report)
+                }
+            }
+        }.onFailure { t ->
+            Log.w(TAG, "showPendingCrashDialogIfAny warning: ${t.message}")
+        }
+    }
+
+    private fun showCrashDiagnosticDialog(activity: Activity, report: CrashDiagnosticReport) {
+        runCatching {
+            if (activity.isFinishing || activity.isDestroyed) return
+            activeCrashDialogRef?.get()?.takeIf { it.isShowing }?.dismiss()
+
+            val density = activity.resources.displayMetrics.density
+            fun dp(value: Int): Int = (value * density + 0.5f).toInt()
+
+            val rootScroll = ScrollView(activity).apply {
+                isFillViewport = true
+                setBackgroundColor(Color.parseColor("#FFF8EE"))
+            }
+
+            val container = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+            }
+
+            // Header Banner
+            val headerBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#6A1525"))
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(1), Color.parseColor("#FFD54F"))
+                }
+            }
+            headerBox.addView(TextView(activity).apply {
+                text = "⚠️ ऐप क्रैश डायग्नोस्टिक रिपोर्ट"
+                setTextColor(Color.parseColor("#FFD54F"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            headerBox.addView(TextView(activity).apply {
+                text = "${report.errorType} • Thread: ${report.threadName} • ${report.timestampLabelHindi()}"
+                setTextColor(Color.parseColor("#FFF0D6"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(0, dp(3), 0, 0)
+            })
+            container.addView(headerBox)
+
+            fun addSectionCard(title: String, body: String, bgHex: String, borderHex: String, titleColorHex: String, isMonospace: Boolean = false) {
+                val spacer = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = spacer
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor(bgHex))
+                        cornerRadius = dp(10).toFloat()
+                        setStroke(dp(1), Color.parseColor(borderHex))
+                    }
+                }
+                card.addView(TextView(activity).apply {
+                    text = title
+                    setTextColor(Color.parseColor(titleColorHex))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+                card.addView(TextView(activity).apply {
+                    text = body
+                    setTextColor(if (isMonospace) Color.parseColor("#FFE0B2") else Color.parseColor("#3E2723"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isMonospace) 10.5f else 13f)
+                    if (isMonospace) {
+                        typeface = Typeface.MONOSPACE
+                    }
+                    setTextIsSelectable(true)
+                    setPadding(0, dp(4), 0, 0)
+                })
+                container.addView(card)
+            }
+
+            // (a) Exact File & Line
+            val rootDetail = if (report.rootExceptionMessage.isNotBlank()) {
+                "\nCaused by: ${report.rootExceptionType}: ${report.rootExceptionMessage}"
+            } else {
+                "\nCaused by: ${report.rootExceptionType}"
+            }
+            val methodLine = if (report.className.isNotBlank()) "\n${report.className}.${report.methodName}" else ""
+            addSectionCard(
+                title = "(a) Exact File & Line",
+                body = "${report.locationLabel}$methodLine$rootDetail",
+                bgHex = "#FFEBEE",
+                borderHex = "#C62828",
+                titleColorHex = "#B71C1C"
+            )
+
+            // (b) Kaaran (Hindi explanation)
+            addSectionCard(
+                title = "(b) कारण (Kaaran)",
+                body = report.kaaranHindi.ifBlank { "इस क्रैश का मुख्य कारण ऊपर दी गई फ़ाइल और लाइन नंबर पर है।" },
+                bgHex = "#FFF8E1",
+                borderHex = "#D4A017",
+                titleColorHex = "#6A1525"
+            )
+
+            // (c) Kya Fix Karna Hai
+            addSectionCard(
+                title = "(c) क्या Fix करना है (Kya Fix Karna Hai)",
+                body = report.kyaFixKarnaHaiHindi.ifBlank { "नीचे दिए गए बटन से AI Studio Fix Prompt कॉपी करके पेस्ट करें।" },
+                bgHex = "#E8F5E9",
+                borderHex = "#2E7D32",
+                titleColorHex = "#1B5E20"
+            )
+
+            // Stack trace preview
+            addSectionCard(
+                title = "Full Stack Trace (Scrollable)",
+                body = report.stackTrace.take(3500).ifBlank { "(No stack trace)" },
+                bgHex = "#1D1013",
+                borderHex = "#6A1525",
+                titleColorHex = "#FFD54F",
+                isMonospace = true
+            )
+
+            // (d) Copy Fix Prompt for AI Studio button
+            val promptText = report.aiStudioFixPrompt.ifBlank { CrashLogger.buildAiStudioFixPrompt(report) }
+            val copyBtn = Button(activity).apply {
+                text = "Copy Fix Prompt for AI Studio"
+                isAllCaps = false
+                setTextColor(Color.parseColor("#FFD54F"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                minHeight = dp(48)
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(14) }
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#6A1525"))
+                    cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), Color.parseColor("#FFD54F"))
+                }
+                setOnClickListener {
+                    runCatching {
+                        val cb = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cb?.setPrimaryClip(ClipData.newPlainText("AI Studio Fix Prompt", promptText))
+                        Toast.makeText(activity, "AI Studio Fix Prompt कॉपी हो गया!", Toast.LENGTH_LONG).show()
+                        text = "✓ Copied! Paste in AI Studio"
+                    }
+                }
+            }
+            container.addView(copyBtn)
+
+            val dismissBtn = Button(activity).apply {
+                text = "बंद करें (Dismiss)"
+                isAllCaps = false
+                setTextColor(Color.parseColor("#6A1525"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                minHeight = dp(48)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+                background = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), Color.parseColor("#D4A017"))
+                }
+            }
+            container.addView(dismissBtn)
+
+            rootScroll.addView(container)
+
+            val dialog = AlertDialog.Builder(activity)
+                .setView(rootScroll)
+                .setCancelable(false)
+                .create()
+            dialog.setOwnerActivity(activity)
+            dismissBtn.setOnClickListener {
+                CrashLogger.markLastCrashReportShown(this)
+                runCatching { dialog.dismiss() }
+                activeCrashDialogRef = null
+            }
+            dialog.window?.setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            dialog.window?.setGravity(Gravity.CENTER)
+            activeCrashDialogRef = WeakReference(dialog)
+            dialog.show()
+        }.onFailure { t ->
+            Log.w(TAG, "showCrashDiagnosticDialog failed: ${t.message}")
         }
     }
 

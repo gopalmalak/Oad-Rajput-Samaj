@@ -1804,11 +1804,13 @@ fun VerticalReelsPlayerSection(
     }
     val pagerState = rememberPagerState(pageCount = { feedItems.size })
 
-    LaunchedEffect(focusedReelId, visibleReels) {
+    LaunchedEffect(focusedReelId, feedItems) {
         val targetId = focusedReelId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val targetIndex = feedItems.indexOfFirst { (it as? SocialReel)?.id == targetId }
         if (targetIndex >= 0) {
-            runCatching { pagerState.scrollToPage(targetIndex) }
+            if (pagerState.currentPage != targetIndex) {
+                runCatching { pagerState.scrollToPage(targetIndex) }
+            }
             onConsumeFocusedReel()
         }
     }

@@ -795,11 +795,21 @@ private fun _AdTypeControlCard(
     onAdUnitIdChange: (String) -> Unit,
     onResetCircuit: () -> Unit
 ) {
+    val bannerError by SafeAdManager.bannerLastErrorFlow.collectAsState()
+    val interstitialError by SafeAdManager.interstitialLastErrorFlow.collectAsState()
+    val nativeError by SafeAdManager.nativeLastErrorFlow.collectAsState()
+
+    val lastLoadError = when (adType) {
+        AdType.BANNER -> bannerError
+        AdType.INTERSTITIAL -> interstitialError
+        AdType.NATIVE -> nativeError
+    }
+
     val isTripped = circuitStatus?.isDisabledNow == true
     val crashCount = circuitStatus?.crashCount ?: 0
     val remainingMin = circuitStatus?.remainingMinutes ?: 0
     val borderColor = when {
-        isTripped -> AlertCrimson
+        isTripped || !lastLoadError.isNullOrBlank() -> AlertCrimson
         !masterEnabled || !enabled -> HeritageGold.copy(alpha = 0.55f)
         else -> EmeraldVerified.copy(alpha = 0.7f)
     }
@@ -894,6 +904,30 @@ private fun _AdTypeControlCard(
                         ) {
                             Text("रीसेट", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RoyalMaroon)
                         }
+                    }
+                }
+            }
+
+            if (!lastLoadError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Surface(
+                    color = AlertCrimson.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "AdMob लोड एरर: $lastLoadError",
+                            fontSize = 11.sp,
+                            color = AlertCrimson,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

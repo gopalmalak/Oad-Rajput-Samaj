@@ -255,7 +255,6 @@ fun CreateContentBottomSheet(
                         currentUser = currentUser,
                         onSubmit = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
                             onPublishReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
-                            onDismiss()
                         },
                         onCancel = onDismiss
                     )
@@ -485,6 +484,7 @@ private fun _CreateReelForm(
     var useMaaJasmaPhoto by remember { mutableStateOf(false) }
     var selectedReelMediaUri by remember { mutableStateOf<String?>(null) }
     var creativeOverlay by remember { mutableStateOf(MediaCreativeOverlayConfig()) }
+    var hasSubmitted by remember { mutableStateOf(false) }
 
     val pickerContext = androidx.compose.ui.platform.LocalContext.current
     val reelMediaPickerLauncher = rememberLauncherForActivityResult(
@@ -584,12 +584,14 @@ private fun _CreateReelForm(
 
             Button(
                 onClick = {
+                    if (hasSubmitted) return@Button
+                    hasSubmitted = true
                     val cleanTitle = reelTitle.trim().ifBlank { "ओड राजपूत समाज रील" }
                     val cleanCaption = reelCaption.trim().ifBlank { "॥ जय माता जसमा ओडन ॥" }
                     val resolvedTrackLabel = creativeOverlay.audioTrackName.ifBlank { "ओरिजिनल ऑडियो" }
                     onSubmit(cleanTitle, cleanCaption, resolvedTrackLabel, visualThemeId, useMaaJasmaPhoto, selectedReelMediaUri, creativeOverlay)
                 },
-                enabled = acceptedGuidelines,
+                enabled = acceptedGuidelines && !hasSubmitted,
                 modifier = Modifier
                     .weight(1.5f)
                     .height(48.dp)

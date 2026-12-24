@@ -33,6 +33,12 @@
 -keep class com.example.BuildConfig { *; }
 -keep class com.example.SamajApplication { *; }
 -keep class com.example.MainActivity { *; }
+-keep class com.example.model.** { *; }
+-keep class com.example.viewmodel.** { *; }
+-keep class com.example.call.** { *; }
+-keep class com.example.notifications.** { *; }
+-keep class com.example.utils.CrashLogger { *; }
+-keep class com.example.utils.CrashDiagnosticReport { *; }
 -keep class com.example.call.IncomingCallActivity { *; }
 -keep class com.example.call.SamajCallForegroundService { *; }
 -keep class com.example.call.SamajFirebaseMessagingService { *; }

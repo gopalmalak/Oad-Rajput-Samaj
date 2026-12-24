@@ -55,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,9 +74,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.FirebaseSamajRepository
 import com.example.model.AppRemoteControlConfig
 import com.example.model.CrashMonitorHelper
 import com.example.model.ErrorGroupSummary
+import com.example.utils.CrashDiagnosticReport
+import com.example.utils.CrashLogger
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -102,14 +106,54 @@ fun AdminCrashMonitorCard(
     var statusFilter by remember { mutableStateOf("UNRESOLVED") } // "ALL", "UNRESOLVED", "RESOLVED"
     var selectedFeatureFilter by remember { mutableStateOf("ALL") }
     var activeQuickFixGroup by remember { mutableStateOf<ErrorGroupSummary?>(null) }
+    var liveCrashLogs by remember { mutableStateOf<List<CrashDiagnosticReport>>(emptyList()) }
+    var crashLogLoadError by remember { mutableStateOf<String?>(null) }
+
+    // Live Firestore listener for structured crash reports (`app_crash_logs`), sorted safely in Kotlin
+    DisposableEffect(context) {
+        val localLatest = CrashLogger.getLastCrashReport(context)
+        if (localLatest != null) {
+            liveCrashLogs = listOf(localLatest)
+        }
+        val registration = runCatching {
+            CrashLogger.flushPendingLogs()
+            val db = FirebaseSamajRepository.getFirestoreInstance(context)
+            db.collection(CrashLogger.COLLECTION_CRASH_LOGS)
+                .limit(50)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        crashLogLoadError = error.localizedMessage ?: "app_crash_logs पढ़ने में त्रुटि"
+                        return@addSnapshotListener
+                    }
+                    crashLogLoadError = null
+                    val remoteList = snapshot?.documents
+                        ?.mapNotNull { CrashLogger.parseCrashLogDocument(it) }
+                        .orEmpty()
+                    val latestLocal = CrashLogger.getLastCrashReport(context)
+                    val merged = if (latestLocal != null && remoteList.none { it.id == latestLocal.id }) {
+                        listOf(latestLocal) + remoteList
+                    } else {
+                        remoteList
+                    }
+                    liveCrashLogs = merged.sortedByDescending { it.timestampMillis }
+                }
+        }.getOrNull()
+
+        onDispose {
+            runCatching { registration?.remove() }
+        }
+    }
 
     val allGroups = remember(uiState.appErrorLogs) {
         CrashMonitorHelper.groupErrors(uiState.appErrorLogs)
     }
-    val totalErrors = uiState.appErrorLogs.size
-    val unresolvedErrors = remember(uiState.appErrorLogs) { uiState.appErrorLogs.count { !it.resolved } }
-    val affectedModules = remember(allGroups) {
-        allGroups.filter { it.unresolvedCount > 0 }.map { it.featureName }.distinct()
+    val totalErrors = uiState.appErrorLogs.size + liveCrashLogs.size
+    val unresolvedErrors = remember(uiState.appErrorLogs, liveCrashLogs) {
+        uiState.appErrorLogs.count { !it.resolved } + liveCrashLogs.count { !it.resolved }
+    }
+    val affectedModules = remember(allGroups, liveCrashLogs) {
+        (allGroups.filter { it.unresolvedCount > 0 }.map { it.featureName } +
+            liveCrashLogs.filter { !it.resolved }.map { it.featureName }).distinct()
     }
     val availableFeatures = remember(allGroups) {
         (listOf("ALL") + allGroups.map { it.featureName }.distinct().sorted())
@@ -124,6 +168,16 @@ fun AdminCrashMonitorCard(
             val matchesFeature = selectedFeatureFilter == "ALL" ||
                 grp.featureName.equals(selectedFeatureFilter, ignoreCase = true)
             matchesStatus && matchesFeature
+        }
+    }
+
+    val filteredCrashLogs = remember(liveCrashLogs, statusFilter) {
+        liveCrashLogs.filter { report ->
+            when (statusFilter) {
+                "UNRESOLVED" -> !report.resolved
+                "RESOLVED" -> report.resolved
+                else -> true
+            }
         }
     }
 
@@ -184,7 +238,7 @@ fun AdminCrashMonitorCard(
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = "Firestore: app_error_logs • admin_config/app_control",
+                                text = "Firestore: app_crash_logs • app_error_logs • admin_config/app_control",
                                 color = Color.White.copy(alpha = 0.8f),
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -193,7 +247,10 @@ fun AdminCrashMonitorCard(
                         }
                     }
                     IconButton(
-                        onClick = { samajViewModel.forceRefreshAllData(context) },
+                        onClick = {
+                            CrashLogger.flushPendingLogs()
+                            samajViewModel.forceRefreshAllData(context)
+                        },
                         modifier = Modifier.testTag("crash_monitor_refresh_btn")
                     ) {
                         Icon(
@@ -401,8 +458,96 @@ fun AdminCrashMonitorCard(
             }
         }
 
+        // 3B. Live Structured Crash Diagnostic Reports (`app_crash_logs`)
+        if (filteredCrashLogs.isNotEmpty() || !crashLogLoadError.isNullOrBlank()) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = WarmSandSurface),
+                border = BorderStroke(1.2.dp, AlertCrimson.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_app_crash_logs_section")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "Live Crash Diagnostics",
+                                tint = AlertCrimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "लाइव क्रैश रिपोर्ट (app_crash_logs)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.5.sp,
+                                color = RoyalMaroon
+                            )
+                        }
+                        Surface(
+                            color = AlertCrimson,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = filteredCrashLogs.size.toString(),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    if (!crashLogLoadError.isNullOrBlank()) {
+                        Text(
+                            text = "सूचना: ${crashLogLoadError.orEmpty()}",
+                            fontSize = 11.5.sp,
+                            color = AlertCrimson
+                        )
+                    }
+
+                    filteredCrashLogs.forEach { report ->
+                        _StructuredCrashDiagnosticCard(
+                            report = report,
+                            onCopyFix = { promptText ->
+                                copyPromptToClipboard(context, promptText)
+                            },
+                            onToggleResolved = { resolved ->
+                                CrashLogger.markCrashLogResolved(context, report.id, resolved) { res ->
+                                    res.onSuccess {
+                                        liveCrashLogs = liveCrashLogs.map {
+                                            if (it.id == report.id) it.copy(resolved = resolved) else it
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (resolved) "क्रैश हल चिह्नित किया गया ✅" else "क्रैश पुनः सक्रिय किया गया",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "अपडेट त्रुटि: ${err.localizedMessage ?: "पुनः प्रयास करें"}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         // 4. Error Group Cards or Empty State
-        if (filteredGroups.isEmpty()) {
+        if (filteredGroups.isEmpty() && filteredCrashLogs.isEmpty()) {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = CardPureWhite),
@@ -423,7 +568,7 @@ fun AdminCrashMonitorCard(
                         modifier = Modifier.size(38.dp)
                     )
                     Text(
-                        text = if (uiState.appErrorLogs.isEmpty()) {
+                        text = if (uiState.appErrorLogs.isEmpty() && liveCrashLogs.isEmpty()) {
                             "कोई क्रैश या एरर रिपोर्ट नहीं मिली"
                         } else {
                             "इस फ़िल्टर में कोई सक्रिय एरर नहीं है"
@@ -433,7 +578,7 @@ fun AdminCrashMonitorCard(
                         color = RoyalMaroon
                     )
                     Text(
-                        text = "CrashLogger बैकग्राउंड में रेट-लिमिट के साथ सक्रिय है। जैसे ही कोई क्रैश या त्रुटि होगी, वह यहाँ तुरंत दिखेगी।",
+                        text = "CrashLogger बैकग्राउंड में सक्रिय है। जैसे ही कोई क्रैश या त्रुटि होगी, सटीक फ़ाइल/लाइन और Hindi कारण यहाँ तुरंत दिखेगा।",
                         fontSize = 12.sp,
                         color = TextMutedBrown
                     )
@@ -954,6 +1099,239 @@ private fun _CrashQuickFixDialog(
                         color = BrightGold,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.5.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _StructuredCrashDiagnosticCard(
+    report: CrashDiagnosticReport,
+    onCopyFix: (String) -> Unit,
+    onToggleResolved: (Boolean) -> Unit
+) {
+    var expanded by remember(report.id) { mutableStateOf(false) }
+    val promptText = remember(report) {
+        report.aiStudioFixPrompt.ifBlank { CrashLogger.buildAiStudioFixPrompt(report) }
+    }
+    val accentColor = if (report.resolved) EmeraldVerified else AlertCrimson
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("crash_diagnostic_card_${report.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // (a) Exact File & Line badge + Type badge
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = accentColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Text(
+                        text = report.locationLabel,
+                        color = accentColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    color = if (report.resolved) EmeraldVerified else RoyalMaroon,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = if (report.resolved) "RESOLVED" else report.errorType,
+                        color = if (report.resolved) Color.White else BrightGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Root Exception
+            Text(
+                text = buildString {
+                    append("Caused by: ")
+                    append(report.rootExceptionType)
+                    if (report.rootExceptionMessage.isNotBlank()) {
+                        append(": ")
+                        append(report.rootExceptionMessage)
+                    }
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = AlertCrimson,
+                maxLines = if (expanded) 8 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            // (b) Kaaran (Hindi)
+            Surface(
+                color = Color(0xFFFFF8E1),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(8.dp)) {
+                    Text(
+                        text = "कारण (Kaaran):",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = RoyalMaroon
+                    )
+                    Text(
+                        text = report.kaaranHindi.ifBlank { "ऊपर दी गई फ़ाइल और लाइन नंबर पर त्रुटि हुई।" },
+                        fontSize = 12.sp,
+                        color = TextDarkBrown
+                    )
+                }
+            }
+
+            // (c) Kya Fix Karna Hai
+            Surface(
+                color = Color(0xFFE8F5E9),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(8.dp)) {
+                    Text(
+                        text = "क्या Fix करना है:",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF1B5E20)
+                    )
+                    Text(
+                        text = report.kyaFixKarnaHaiHindi.ifBlank { "Copy Fix बटन से प्रॉम्प्ट कॉपी करके AI Studio में पेस्ट करें।" },
+                        fontSize = 12.sp,
+                        color = TextDarkBrown
+                    )
+                }
+            }
+
+            // Device / App / Thread / Time meta row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (report.appVersion.isNotBlank()) {
+                    Text("v${report.appVersion}", fontSize = 10.5.sp, color = TextMutedBrown)
+                }
+                Text(
+                    text = "${report.deviceModel} • ${report.threadName}",
+                    fontSize = 10.5.sp,
+                    color = TextMutedBrown,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(report.timestampLabelHindi(), fontSize = 10.5.sp, color = TextMutedBrown)
+            }
+
+            // Expandable full stack trace
+            if (expanded && report.stackTrace.isNotBlank()) {
+                Surface(
+                    color = Color(0xFF1D1013),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = report.stackTrace.take(3600),
+                            color = Color(0xFFFFD8A8),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            lineHeight = 13.5.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+
+            // Actions row: Stack trace toggle + Mark Resolved + Copy Fix button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { expanded = !expanded },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HeritageGold),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Hide Stack Trace" else "Show Stack Trace",
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = if (expanded) "छुपाएं" else "ट्रेस",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RoyalMaroon
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onToggleResolved(!report.resolved) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (report.resolved) DeepSaffron else EmeraldVerified),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = if (report.resolved) "पुनः खोलें" else "हल हुआ",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (report.resolved) DeepSaffron else EmeraldVerified
+                    )
+                }
+
+                Button(
+                    onClick = { onCopyFix(promptText) },
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("crash_log_copy_fix_btn_${report.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy Fix Prompt",
+                        tint = BrightGold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Copy Fix",
+                        color = BrightGold,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp,
+                        maxLines = 1
                     )
                 }
             }

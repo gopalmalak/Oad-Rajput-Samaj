@@ -95,6 +95,24 @@ object SafeAdManager {
     private val _nativeReloadNonceFlow = MutableStateFlow(0L)
     val nativeReloadNonceFlow: StateFlow<Long> = _nativeReloadNonceFlow.asStateFlow()
 
+    private val _bannerLastErrorFlow = MutableStateFlow<String?>(null)
+    val bannerLastErrorFlow: StateFlow<String?> = _bannerLastErrorFlow.asStateFlow()
+
+    private val _interstitialLastErrorFlow = MutableStateFlow<String?>(null)
+    val interstitialLastErrorFlow: StateFlow<String?> = _interstitialLastErrorFlow.asStateFlow()
+
+    private val _nativeLastErrorFlow = MutableStateFlow<String?>(null)
+    val nativeLastErrorFlow: StateFlow<String?> = _nativeLastErrorFlow.asStateFlow()
+
+    fun recordAdLoadError(adType: AdType, loadAdError: LoadAdError) {
+        val errorMsg = "कोड ${loadAdError.code}: ${loadAdError.message}"
+        when (adType) {
+            AdType.BANNER -> _bannerLastErrorFlow.value = errorMsg
+            AdType.INTERSTITIAL -> _interstitialLastErrorFlow.value = errorMsg
+            AdType.NATIVE -> _nativeLastErrorFlow.value = errorMsg
+        }
+    }
+
     fun getRemoteConfig(): RemoteAdControlConfig = _remoteConfigFlow.value
 
     fun markSdkInitializedExternally() {
@@ -213,6 +231,11 @@ object SafeAdManager {
 
     fun recordAdSuccess(context: Context, adType: AdType) {
         val appContext = context.applicationContext ?: context
+        when (adType) {
+            AdType.BANNER -> _bannerLastErrorFlow.value = null
+            AdType.INTERSTITIAL -> _interstitialLastErrorFlow.value = null
+            AdType.NATIVE -> _nativeLastErrorFlow.value = null
+        }
         runCatching {
             val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
             val currentCount = prefs.getInt(KEY_CRASH_COUNT_PREFIX + adType.key, 0)
@@ -411,6 +434,7 @@ object SafeAdManager {
                         override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                             cachedInterstitialAd = null
                             isLoading.set(false)
+                            recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
                             val reason = when (loadAdError.code) {
                                 AdRequest.ERROR_CODE_NO_FILL -> "No-Fill (कोड ${loadAdError.code})"
                                 AdRequest.ERROR_CODE_NETWORK_ERROR -> "नेटवर्क त्रुटि (कोड ${loadAdError.code})"
@@ -543,6 +567,7 @@ object SafeAdManager {
                         override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                             cachedInterstitialAd = null
                             isLoading.set(false)
+                            recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
                             Log.w(TAG, "Interstitial failed to load (code=${loadAdError.code}): ${loadAdError.message}")
                             scheduleInterstitialRetry(appContext)
                         }
