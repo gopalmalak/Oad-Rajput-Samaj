@@ -268,6 +268,8 @@ data class SamajUiState(
     val popupBannerConfig: AppOpenPopupBannerConfig = AppOpenPopupBannerConfig(
         isEnabled = false,
         imageUrl = "",
+        bannerMediaUrl = "",
+        bannerMediaType = "image",
         titleHindi = "",
         descriptionHindi = "",
         actionButtonTextHindi = "",
@@ -275,6 +277,13 @@ data class SamajUiState(
         actionUrlOrTarget = ""
     ),
     val hasDismissedPopupBannerInSession: Boolean = false,
+    val isUploadingPopupBanner: Boolean = false,
+    val popupBannerUploadProgress: Float = 0f,
+    val popupBannerUploadError: String? = null,
+    val isUploadingReel: Boolean = false,
+    val reelUploadProgress: Float = 0f,
+    val reelUploadError: String? = null,
+    val reelUploadStatusLabel: String = "",
 
     val currentTab: MainTab = MainTab.HOME_HISTORY,
     val currentUser: SamajMember = SamajMember(
@@ -499,6 +508,8 @@ data class SamajUiState(
         }
     val popupBannerEnabled: Boolean get() = popupBannerConfig.isEnabled
     val popupBannerImageUrl: String get() = popupBannerConfig.imageUrl
+    val popupBannerMediaUrl: String get() = popupBannerConfig.effectiveMediaUrl
+    val popupBannerMediaType: String get() = popupBannerConfig.bannerMediaType
     val popupBannerTitle: String get() = popupBannerConfig.titleHindi
     val popupBannerDescription: String get() = popupBannerConfig.descriptionHindi
     val popupBannerActionLabel: String get() = popupBannerConfig.actionButtonTextHindi
@@ -5671,6 +5682,44 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    fun clearReelUploadError() {
+        _uiState.update { it.copy(reelUploadError = null) }
+    }
+
+    private fun copyUriToTempVideoFile(
+        context: android.content.Context,
+        sourceUri: android.net.Uri,
+        ext: String
+    ): java.io.File? {
+        return try {
+            val outFile = java.io.File(context.cacheDir, "reel_upload_${java.util.UUID.randomUUID()}.$ext")
+            val input = context.contentResolver.openInputStream(sourceUri) ?: return null
+            input.use { inStream ->
+                java.io.FileOutputStream(outFile).use { outStream ->
+                    val buffer = ByteArray(64 * 1024)
+                    var totalCopied = 0L
+                    while (true) {
+                        val read = inStream.read(buffer)
+                        if (read <= 0) break
+                        totalCopied += read
+                        if (totalCopied > 150L * 1024L * 1024L) {
+                            runCatching { outFile.delete() }
+                            throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                        }
+                        outStream.write(buffer, 0, read)
+                    }
+                    outStream.flush()
+                }
+            }
+            outFile.takeIf { it.exists() && it.length() > 0L }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w("SamajViewModel", "Temp video copy fallback warning: ${t.message}")
+            null
+        }
+    }
+
     fun addNewReel(
         reelTitle: String,
         caption: String,
@@ -5678,11 +5727,18 @@ class SamajViewModel : ViewModel() {
         visualThemeId: Int,
         useMaaJasmaPhoto: Boolean,
         mediaUri: String? = null,
-        creativeOverlay: com.example.ui.components.MediaCreativeOverlayConfig = com.example.ui.components.MediaCreativeOverlayConfig()
+        creativeOverlay: com.example.ui.components.MediaCreativeOverlayConfig = com.example.ui.components.MediaCreativeOverlayConfig(),
+        onUploadSuccess: (String) -> Unit = {},
+        onUploadFailure: (String) -> Unit = {}
     ) {
         val uid = activeSignedInUid()
         if (uid.isBlank()) {
-            rejectUnauthorizedAction("⛔ नई रील प्रकाशित करने के लिए पहले साइन-इन करें।")
+            val msg = "नई रील प्रकाशित करने के लिए पहले साइन-इन करें।"
+            rejectUnauthorizedAction("⛔ $msg")
+            onUploadFailure(msg)
+            return
+        }
+        if (_uiState.value.isUploadingReel) {
             return
         }
         val user = _uiState.value.currentUser
@@ -5734,56 +5790,160 @@ class SamajViewModel : ViewModel() {
         )
         pendingOpenAdminDashboardAfterAuth = false
         setAdminExitedToUserApp(exited = true, uid = uid)
+
+        val repo = firebaseRepo
+        if (repo == null) {
+            val errMsg = "सर्वर कनेक्शन उपलब्ध नहीं है। कृपया इंटरनेट जाँच कर पुनः प्रयास करें।"
+            _uiState.update { state ->
+                state.copy(
+                    isUploadingReel = false,
+                    reelUploadProgress = 0f,
+                    reelUploadError = errMsg,
+                    reelUploadStatusLabel = "",
+                    isShowingAdminDashboard = false,
+                    statusBannerMessage = "⚠️ $errMsg"
+                )
+            }
+            onUploadFailure(errMsg)
+            return
+        }
+
         _uiState.update { state ->
             state.copy(
-                reels = listOf(newReel) + state.reels.filterNot { it.id == reelId },
                 isShowingAdminDashboard = false,
-                activeServiceModule = null,
-                showSettingsScreen = false,
-                currentTab = MainTab.REELS,
-                focusedReelId = reelId,
-                statusBannerMessage = if (cleanLocalMedia.isNotBlank()) {
-                    "📤 आपकी रील अपलोड हो रही है..."
+                isUploadingReel = true,
+                reelUploadProgress = 0.03f,
+                reelUploadError = null,
+                reelUploadStatusLabel = if (initialReelMediaType == "VIDEO") {
+                    "वीडियो तैयार किया जा रहा है..."
+                } else if (initialReelMediaType == "IMAGE") {
+                    "फोटो अपलोड हो रही है..."
                 } else {
-                    "✅ आपकी रील सफलतापूर्वक रील्स प्लेयर में प्रकाशित हो गई है!"
-                }
+                    "रील प्रकाशित हो रही है..."
+                },
+                statusBannerMessage = "📤 आपकी रील अपलोड हो रही है..."
             )
         }
-        val repo = firebaseRepo
-        if (repo != null && uid.isNotBlank()) {
-            viewModelScope.launch {
+
+        viewModelScope.launch {
+            var tempVideoFile: java.io.File? = null
+            try {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = initialReelMediaType
                 var finalThumbnailUrl = ""
-                var uploadFailedError: String? = null
-                val localUri = if (cleanLocalMedia.startsWith("content://") || cleanLocalMedia.startsWith("file://")) {
+                val localUri = if (cleanLocalMedia.startsWith("content://", ignoreCase = true) ||
+                    cleanLocalMedia.startsWith("file://", ignoreCase = true)
+                ) {
                     runCatching { android.net.Uri.parse(cleanLocalMedia) }.getOrNull()
                 } else null
 
                 if (localUri != null) {
-                    repo.uploadSocialMedia(localUri, "reels_media", uid).onSuccess { (uploadedUrl, detectedType) ->
-                        finalMediaUrl = uploadedUrl
-                        finalMediaType = detectedType
-                    }.onFailure { err ->
-                        uploadFailedError = err.localizedMessage ?: "नेटवर्क या स्टोरेज अनुमति जाँचें"
-                    }
-                    if (uploadFailedError == null && finalMediaType.equals("VIDEO", ignoreCase = true)) {
+                    val appCtx = appContextRef
+                    val resolvedMime = appCtx?.let { ctx ->
+                        runCatching { ctx.contentResolver.getType(localUri) }.getOrNull()
+                    }.orEmpty()
+                    val isVideo = initialReelMediaType.equals("VIDEO", ignoreCase = true) ||
+                        resolvedMime.startsWith("video/", ignoreCase = true)
+
+                    if (isVideo) {
+                        finalMediaType = "VIDEO"
+                        val videoMime = resolvedMime.takeIf { it.startsWith("video/", ignoreCase = true) }
+                            ?: "video/mp4"
+                        val ext = when {
+                            videoMime.contains("webm", ignoreCase = true) -> "webm"
+                            videoMime.contains("3gpp", ignoreCase = true) -> "3gp"
+                            videoMime.contains("quicktime", ignoreCase = true) -> "mov"
+                            else -> "mp4"
+                        }
+                        if (appCtx != null && localUri.scheme.equals("content", ignoreCase = true)) {
+                            val fileSize = runCatching {
+                                appCtx.contentResolver.openAssetFileDescriptor(localUri, "r")?.use { it.length } ?: -1L
+                            }.getOrDefault(-1L)
+                            if (fileSize > 150L * 1024L * 1024L) {
+                                throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                            }
+                            tempVideoFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                copyUriToTempVideoFile(appCtx, localUri, ext)
+                            }
+                        }
+                        val uploadUri = tempVideoFile?.let { android.net.Uri.fromFile(it) } ?: localUri
+                        val storageRef = com.google.firebase.storage.FirebaseStorage.getInstance().reference
+                            .child("reels/videos/$uid/${java.util.UUID.randomUUID()}.$ext")
+                        val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                            .setContentType(videoMime)
+                            .build()
+                        _uiState.update {
+                            it.copy(
+                                reelUploadProgress = 0.06f,
+                                reelUploadStatusLabel = "वीडियो अपलोड हो रहा है..."
+                            )
+                        }
+                        val uploadTask = storageRef.putFile(uploadUri, metadata)
+                        uploadTask.addOnProgressListener { snap ->
+                            val total = snap.totalByteCount
+                            if (total > 0L) {
+                                val pct = (0.06f + 0.84f * (snap.bytesTransferred.toFloat() / total.toFloat()))
+                                    .coerceIn(0.06f, 0.90f)
+                                _uiState.update { st ->
+                                    st.copy(
+                                        reelUploadProgress = pct,
+                                        reelUploadStatusLabel = "वीडियो अपलोड हो रहा है (${(pct * 100f).toInt()}%)..."
+                                    )
+                                }
+                            }
+                        }
+                        uploadTask.await()
+                        val downloadUrl = storageRef.downloadUrl.await().toString()
+                        if (downloadUrl.isBlank()) {
+                            throw IllegalStateException("वीडियो का डाउनलोड लिंक प्राप्त नहीं हुआ।")
+                        }
+                        finalMediaUrl = downloadUrl
+
+                        _uiState.update {
+                            it.copy(
+                                reelUploadProgress = 0.93f,
+                                reelUploadStatusLabel = "थंबनेल तैयार हो रहा है..."
+                            )
+                        }
                         finalThumbnailUrl = runCatching {
-                            repo.extractAndUploadVideoThumbnail(localUri, "reels_media", uid)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                repo.extractAndUploadVideoThumbnail(uploadUri, "reels/videos", uid)
+                            }
                         }.getOrDefault("")
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                reelUploadProgress = 0.35f,
+                                reelUploadStatusLabel = "फोटो अपलोड हो रही है..."
+                            )
+                        }
+                        var uploadErr: Throwable? = null
+                        repo.uploadSocialMedia(localUri, "reels_media", uid)
+                            .onSuccess { (uploadedUrl, detectedType) ->
+                                finalMediaUrl = uploadedUrl
+                                finalMediaType = detectedType
+                            }
+                            .onFailure { err ->
+                                uploadErr = err
+                            }
+                        if (uploadErr != null) {
+                            throw uploadErr!!
+                        }
+                        if (finalMediaType.equals("VIDEO", ignoreCase = true)) {
+                            finalThumbnailUrl = runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    repo.extractAndUploadVideoThumbnail(localUri, "reels/videos", uid)
+                                }
+                            }.getOrDefault("")
+                        }
                     }
                 }
 
-                if (uploadFailedError != null) {
-                    // Never save a broken empty-media reel to Firestore when upload fails!
-                    _uiState.update { state ->
-                        state.copy(
-                            reels = state.reels.filterNot { it.id == reelId },
-                            isShowingAdminDashboard = false,
-                            statusBannerMessage = "⚠️ रील मीडिया अपलोड नहीं हो सका: $uploadFailedError"
-                        )
-                    }
-                    return@launch
+                _uiState.update {
+                    it.copy(
+                        reelUploadProgress = 0.96f,
+                        reelUploadStatusLabel = "रील प्रकाशित हो रही है..."
+                    )
                 }
 
                 val finalVideoUrl = if (finalMediaType.equals("VIDEO", ignoreCase = true)) finalMediaUrl else ""
@@ -5794,34 +5954,59 @@ class SamajViewModel : ViewModel() {
                     thumbnailUrl = finalThumbnailUrl,
                     useMaaJasmaPhoto = useMaaJasmaPhoto && finalMediaUrl.isBlank()
                 )
-                repo.createReel(uid, finalReel, finalMediaUrl, finalMediaType, finalThumbnailUrl)
-                    .onSuccess {
-                        webSocketManager.publishEvent(
-                            RealtimeSyncEvent(
-                                type = RealtimeEventType.REEL_UPDATED,
-                                entityId = reelId,
-                                senderUid = uid,
-                                summaryHindi = "नई समाज रील प्रकाशित"
-                            )
-                        )
-                        _uiState.update { state ->
-                            state.copy(
-                                reels = listOf(finalReel) + state.reels.filterNot { it.id == reelId },
-                                isShowingAdminDashboard = false,
-                                focusedReelId = if (state.currentTab == MainTab.REELS) reelId else state.focusedReelId,
-                                statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        _uiState.update { state ->
-                            state.copy(
-                                reels = state.reels.filterNot { it.id == reelId },
-                                isShowingAdminDashboard = false,
-                                statusBannerMessage = "⚠️ रील सेव करने में त्रुटि: ${err.localizedMessage ?: "पुनः प्रयास करें"}"
-                            )
-                        }
-                    }
+                val createResult = repo.createReel(uid, finalReel, finalMediaUrl, finalMediaType, finalThumbnailUrl)
+                if (createResult.isFailure) {
+                    throw (createResult.exceptionOrNull()
+                        ?: IllegalStateException("Firestore में रील सेव नहीं हो सकी।"))
+                }
+
+                webSocketManager.publishEvent(
+                    RealtimeSyncEvent(
+                        type = RealtimeEventType.REEL_UPDATED,
+                        entityId = reelId,
+                        senderUid = uid,
+                        summaryHindi = "नई समाज रील प्रकाशित"
+                    )
+                )
+                pendingOpenAdminDashboardAfterAuth = false
+                setAdminExitedToUserApp(exited = true, uid = uid)
+                _uiState.update { state ->
+                    state.copy(
+                        reels = listOf(finalReel) + state.reels.filterNot { it.id == reelId },
+                        isShowingAdminDashboard = false,
+                        activeServiceModule = null,
+                        showSettingsScreen = false,
+                        currentTab = MainTab.REELS,
+                        focusedReelId = reelId,
+                        isUploadingReel = false,
+                        reelUploadProgress = 1f,
+                        reelUploadError = null,
+                        reelUploadStatusLabel = "",
+                        statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
+                    )
+                }
+                onUploadSuccess(reelId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "नेटवर्क या स्टोरेज अनुमति जाँच कर पुनः प्रयास करें।"
+                Log.w("SamajViewModel", "Reel upload failed safely: $errMsg", t)
+                _uiState.update { state ->
+                    state.copy(
+                        isUploadingReel = false,
+                        reelUploadProgress = 0f,
+                        reelUploadError = errMsg,
+                        reelUploadStatusLabel = "",
+                        isShowingAdminDashboard = false,
+                        statusBannerMessage = "⚠️ रील अपलोड नहीं हो सकी: $errMsg"
+                    )
+                }
+                onUploadFailure(errMsg)
+            } finally {
+                tempVideoFile?.let { file ->
+                    runCatching { if (file.exists()) file.delete() }
+                }
             }
         }
     }
@@ -8225,22 +8410,141 @@ class SamajViewModel : ViewModel() {
         descriptionHindi: String,
         actionLabelHindi: String,
         actionUrl: String,
-        destinationUrl: String = actionUrl
+        destinationUrl: String = actionUrl,
+        mediaType: String = "image",
+        bannerMediaUrl: String = imageUrl
     ) {
         if (!isVerifiedSuperAdminSession()) {
             rejectUnauthorizedAction("⛔ केवल सुपर एडमिन ही पॉपअप बैनर कॉन्फ़िगरेशन बदल सकते हैं।")
             return
         }
-        val cleanImg = imageUrl.trim().ifBlank {
-            _uiState.value.popupBannerConfig.imageUrl
+        if (_uiState.value.isUploadingPopupBanner) {
+            return
+        }
+        val cleanMedia = bannerMediaUrl.trim().ifBlank { imageUrl.trim() }.ifBlank {
+            _uiState.value.popupBannerConfig.effectiveMediaUrl
+        }
+        val resolvedType = if (
+            mediaType.equals("video", ignoreCase = true) ||
+            cleanMedia.lowercase().let { lower ->
+                lower.contains(".mp4") || lower.contains(".webm") || lower.contains(".mov") ||
+                    lower.contains(".m4v") || lower.contains(".3gp") || lower.contains("/video/") ||
+                    lower.contains("%2fvideo%2f")
+            }
+        ) {
+            "video"
+        } else {
+            "image"
         }
         val cleanTitle = titleHindi.trim().ifBlank { "॥ समाज विशेष घोषणा ॥" }
         val cleanDesc = descriptionHindi.trim().ifBlank { "अखिल भारतीय ओड राजपूत समाज नवीनतम सूचना।" }
         val cleanActionLabel = actionLabelHindi.trim().ifBlank { "अधिक जानकारी देखें" }
         val cleanDestinationUrl = destinationUrl.trim().ifBlank { actionUrl.trim() }
+        val isLocalUpload = cleanMedia.startsWith("content://", ignoreCase = true) ||
+            cleanMedia.startsWith("file://", ignoreCase = true)
+
+        val repo = firebaseRepo
+        if (repo != null && isLocalUpload) {
+            val uri = runCatching { android.net.Uri.parse(cleanMedia) }.getOrNull()
+            if (uri == null) {
+                _uiState.update {
+                    it.copy(
+                        isUploadingPopupBanner = false,
+                        popupBannerUploadProgress = 0f,
+                        popupBannerUploadError = "चयनित मीडिया फ़ाइल पढ़ी नहीं जा सकी।"
+                    )
+                }
+                return
+            }
+            val uid = _uiState.value.firebaseAuthUid ?: "super_admin"
+            _uiState.update {
+                it.copy(
+                    isUploadingPopupBanner = true,
+                    popupBannerUploadProgress = 0.02f,
+                    popupBannerUploadError = null,
+                    statusBannerMessage = if (resolvedType == "video") {
+                        "⏳ HD पॉपअप वीडियो Firebase Storage में अपलोड हो रहा है..."
+                    } else {
+                        "⏳ HD पॉपअप इमेज (1440px, 90% क्वालिटी) अपलोड हो रही है..."
+                    }
+                )
+            }
+            viewModelScope.launch {
+                val uploadResult = repo.uploadPopupBannerMedia(
+                    localUri = uri,
+                    mediaType = resolvedType,
+                    uid = uid,
+                    onProgress = { progress ->
+                        _uiState.update { st ->
+                            st.copy(popupBannerUploadProgress = progress.coerceIn(0f, 1f))
+                        }
+                    }
+                )
+                uploadResult.onSuccess { uploadedUrl ->
+                    val finalConfig = _uiState.value.popupBannerConfig.copy(
+                        isEnabled = enabled,
+                        imageUrl = if (resolvedType == "video") "" else uploadedUrl,
+                        bannerMediaUrl = uploadedUrl,
+                        bannerMediaType = resolvedType,
+                        titleHindi = cleanTitle,
+                        descriptionHindi = cleanDesc,
+                        actionButtonTextHindi = cleanActionLabel,
+                        destinationUrl = cleanDestinationUrl,
+                        actionUrlOrTarget = cleanDestinationUrl,
+                        lastUpdatedByAdmin = "मुख्य प्रशासक"
+                    )
+                    val saveResult = repo.savePopupBannerConfig(finalConfig)
+                    if (saveResult.isSuccess) {
+                        _uiState.update { st ->
+                            st.copy(
+                                popupBannerConfig = finalConfig,
+                                hasDismissedPopupBannerInSession = false,
+                                isUploadingPopupBanner = false,
+                                popupBannerUploadProgress = 1f,
+                                popupBannerUploadError = null,
+                                statusBannerMessage = if (resolvedType == "video") {
+                                    "✅ HD पॉपअप वीडियो व विवरण लाइव सहेजा गया!"
+                                } else {
+                                    "✅ HD पॉपअप बैनर फोटो व विवरण लाइव सहेजा गया!"
+                                }
+                            )
+                        }
+                        recordAuditLog(
+                            actorName = "मुख्य प्रशासक",
+                            actorRole = "सुपर एडमिन पोर्टल",
+                            actionSummary = "होम पॉपअप बैनर (${resolvedType.uppercase()}) व लिंक अपडेट",
+                            targetDetails = "${cleanTitle.take(30)} -> $cleanDestinationUrl",
+                            isHighAlert = false,
+                            iconCategory = "SETTINGS"
+                        )
+                    } else {
+                        _uiState.update { st ->
+                            st.copy(
+                                isUploadingPopupBanner = false,
+                                popupBannerUploadProgress = 0f,
+                                popupBannerUploadError = saveResult.exceptionOrNull()?.localizedMessage
+                                    ?: "Firestore में बैनर सहेजा नहीं जा सका।"
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    _uiState.update { st ->
+                        st.copy(
+                            isUploadingPopupBanner = false,
+                            popupBannerUploadProgress = 0f,
+                            popupBannerUploadError = err.localizedMessage ?: "मीडिया अपलोड विफल रहा।"
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         val updated = _uiState.value.popupBannerConfig.copy(
             isEnabled = enabled,
-            imageUrl = cleanImg,
+            imageUrl = if (resolvedType == "video") "" else cleanMedia,
+            bannerMediaUrl = cleanMedia,
+            bannerMediaType = resolvedType,
             titleHindi = cleanTitle,
             descriptionHindi = cleanDesc,
             actionButtonTextHindi = cleanActionLabel,
@@ -8248,34 +8552,24 @@ class SamajViewModel : ViewModel() {
             actionUrlOrTarget = cleanDestinationUrl,
             lastUpdatedByAdmin = "मुख्य प्रशासक"
         )
-
         _uiState.update { state ->
             state.copy(
                 popupBannerConfig = updated,
                 hasDismissedPopupBannerInSession = false,
+                popupBannerUploadError = null,
                 statusBannerMessage = "✨ होम पॉपअप घोषणा बैनर एवं डेस्टिनेशन लिंक सफलतापूर्वक अपडेट हो गया!"
             )
         }
-        val repo = firebaseRepo
         if (repo != null) {
             viewModelScope.launch {
-                var finalImageUrl = cleanImg
-                if (cleanImg.startsWith("content://") || cleanImg.startsWith("file://")) {
-                    val uri = runCatching { android.net.Uri.parse(cleanImg) }.getOrNull()
-                    val uid = _uiState.value.firebaseAuthUid ?: "super_admin"
-                    if (uri != null) {
-                        repo.uploadMediaToStorage(uri, "popup_banners", uid).onSuccess { uploadedUrl ->
-                            finalImageUrl = uploadedUrl
-                        }
+                val saveRes = repo.savePopupBannerConfig(updated)
+                if (saveRes.isFailure) {
+                    _uiState.update { st ->
+                        st.copy(
+                            popupBannerUploadError = saveRes.exceptionOrNull()?.localizedMessage
+                                ?: "Firestore में बैनर सहेजा नहीं जा सका।"
+                        )
                     }
-                }
-                val finalConfig = updated.copy(imageUrl = finalImageUrl)
-                repo.savePopupBannerConfig(finalConfig)
-                _uiState.update { st ->
-                    st.copy(
-                        popupBannerConfig = finalConfig,
-                        statusBannerMessage = "✅ पॉपअप बैनर फोटो व विवरण लाइव सहेजा गया!"
-                    )
                 }
             }
         }
@@ -8287,6 +8581,10 @@ class SamajViewModel : ViewModel() {
             isHighAlert = false,
             iconCategory = "SETTINGS"
         )
+    }
+
+    fun clearPopupBannerUploadError() {
+        _uiState.update { it.copy(popupBannerUploadError = null) }
     }
 
     fun dismissPopupBannerForSession() {

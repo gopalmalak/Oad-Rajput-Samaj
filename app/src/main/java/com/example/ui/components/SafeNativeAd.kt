@@ -91,15 +91,25 @@ fun SafeNativeAd(
 
     LaunchedEffect(nativeReloadNonce) {
         if (nativeReloadNonce > 0L) {
-            hasFailedToLoad = false
-            retryTick++
+            val waitMs = SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            if (waitMs > 0L) {
+                delay(waitMs)
+            }
+            if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
+                hasFailedToLoad = false
+                retryTick++
+            }
         }
     }
 
-    LaunchedEffect(hasFailedToLoad, isAllowed) {
+    LaunchedEffect(hasFailedToLoad, isAllowed, resolvedAdUnitId) {
         if (hasFailedToLoad && isAllowed) {
-            delay(30_000L)
-            if (isAllowed) {
+            val waitMs = maxOf(
+                SafeAdManager.AD_FAILURE_COOLDOWN_MS,
+                SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            )
+            delay(waitMs)
+            if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
                 hasFailedToLoad = false
                 retryTick++
             }
@@ -108,36 +118,64 @@ fun SafeNativeAd(
 
     DisposableEffect(resolvedAdUnitId, retryTick) {
         var adLoader: AdLoader? = null
-        try {
-            adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
-                .forNativeAd { nativeAd ->
-                    loadedNativeAd?.destroy()
-                    loadedNativeAd = nativeAd
-                    hasFailedToLoad = false
-                    SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
+        var acquiredSlot = false
+        var slotReleased = false
+        val releaseSlotSuccess = {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestSucceeded(resolvedAdUnitId)
+            }
+        }
+        val releaseSlotFailure = {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
+            }
+        }
+        if (loadedNativeAd == null) {
+            if (!SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
+                hasFailedToLoad = true
+            } else {
+                acquiredSlot = true
+                try {
+                    adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
+                        .forNativeAd { nativeAd ->
+                            releaseSlotSuccess()
+                            loadedNativeAd?.destroy()
+                            loadedNativeAd = nativeAd
+                            hasFailedToLoad = false
+                            SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
+                        }
+                        .withAdListener(object : com.google.android.gms.ads.AdListener() {
+                            override fun onAdImpression() {
+                                SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
+                            }
+
+                            override fun onAdFailedToLoad(error: LoadAdError) {
+                                releaseSlotFailure()
+                                hasFailedToLoad = true
+                                loadedNativeAd = null
+                                SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
+                                Log.w("SafeNativeAd", "Native ad failed to load (${error.code}): ${error.message}")
+                            }
+                        })
+                        .withNativeAdOptions(NativeAdOptions.Builder().build())
+                        .build()
+
+                    adLoader.loadAd(AdRequest.Builder().build())
+                } catch (t: Throwable) {
+                    releaseSlotFailure()
+                    hasFailedToLoad = true
+                    Log.w("SafeNativeAd", "Native ad loader exception: ${t.message}")
                 }
-                .withAdListener(object : com.google.android.gms.ads.AdListener() {
-                    override fun onAdImpression() {
-                        SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
-                    }
-
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        hasFailedToLoad = true
-                        loadedNativeAd = null
-                        SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
-                        Log.w("SafeNativeAd", "Native ad failed to load (${error.code}): ${error.message}")
-                    }
-                })
-                .withNativeAdOptions(NativeAdOptions.Builder().build())
-                .build()
-
-            adLoader.loadAd(AdRequest.Builder().build())
-        } catch (t: Throwable) {
-            hasFailedToLoad = true
-            Log.w("SafeNativeAd", "Native ad loader exception: ${t.message}")
+            }
         }
 
         onDispose {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestSucceeded(resolvedAdUnitId)
+            }
             runCatching {
                 loadedNativeAd?.destroy()
                 loadedNativeAd = null
@@ -287,15 +325,25 @@ fun FullScreenReelNativeAd(
 
     LaunchedEffect(nativeReloadNonce) {
         if (nativeReloadNonce > 0L) {
-            hasFailedToLoad = false
-            retryTick++
+            val waitMs = SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            if (waitMs > 0L) {
+                delay(waitMs)
+            }
+            if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
+                hasFailedToLoad = false
+                retryTick++
+            }
         }
     }
 
-    LaunchedEffect(hasFailedToLoad, isAllowed) {
+    LaunchedEffect(hasFailedToLoad, isAllowed, resolvedAdUnitId) {
         if (hasFailedToLoad && isAllowed) {
-            delay(30_000L)
-            if (isAllowed) {
+            val waitMs = maxOf(
+                SafeAdManager.AD_FAILURE_COOLDOWN_MS,
+                SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            )
+            delay(waitMs)
+            if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
                 hasFailedToLoad = false
                 retryTick++
             }
@@ -304,36 +352,64 @@ fun FullScreenReelNativeAd(
 
     DisposableEffect(resolvedAdUnitId, retryTick) {
         var adLoader: AdLoader? = null
-        try {
-            adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
-                .forNativeAd { nativeAd ->
-                    loadedNativeAd?.destroy()
-                    loadedNativeAd = nativeAd
-                    hasFailedToLoad = false
-                    SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
+        var acquiredSlot = false
+        var slotReleased = false
+        val releaseSlotSuccess = {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestSucceeded(resolvedAdUnitId)
+            }
+        }
+        val releaseSlotFailure = {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
+            }
+        }
+        if (loadedNativeAd == null) {
+            if (!SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
+                hasFailedToLoad = true
+            } else {
+                acquiredSlot = true
+                try {
+                    adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
+                        .forNativeAd { nativeAd ->
+                            releaseSlotSuccess()
+                            loadedNativeAd?.destroy()
+                            loadedNativeAd = nativeAd
+                            hasFailedToLoad = false
+                            SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
+                        }
+                        .withAdListener(object : com.google.android.gms.ads.AdListener() {
+                            override fun onAdImpression() {
+                                SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
+                            }
+
+                            override fun onAdFailedToLoad(error: LoadAdError) {
+                                releaseSlotFailure()
+                                hasFailedToLoad = true
+                                loadedNativeAd = null
+                                SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
+                                Log.w("FullScreenReelNativeAd", "Full-screen native ad failed to load (${error.code}): ${error.message}")
+                            }
+                        })
+                        .withNativeAdOptions(NativeAdOptions.Builder().build())
+                        .build()
+
+                    adLoader.loadAd(AdRequest.Builder().build())
+                } catch (t: Throwable) {
+                    releaseSlotFailure()
+                    hasFailedToLoad = true
+                    Log.w("FullScreenReelNativeAd", "Full-screen native ad loader exception: ${t.message}")
                 }
-                .withAdListener(object : com.google.android.gms.ads.AdListener() {
-                    override fun onAdImpression() {
-                        SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
-                    }
-
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        hasFailedToLoad = true
-                        loadedNativeAd = null
-                        SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
-                        Log.w("FullScreenReelNativeAd", "Full-screen native ad failed to load (${error.code}): ${error.message}")
-                    }
-                })
-                .withNativeAdOptions(NativeAdOptions.Builder().build())
-                .build()
-
-            adLoader.loadAd(AdRequest.Builder().build())
-        } catch (t: Throwable) {
-            hasFailedToLoad = true
-            Log.w("FullScreenReelNativeAd", "Full-screen native ad loader exception: ${t.message}")
+            }
         }
 
         onDispose {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestSucceeded(resolvedAdUnitId)
+            }
             runCatching {
                 loadedNativeAd?.destroy()
                 loadedNativeAd = null
@@ -481,15 +557,25 @@ fun PostNativeAdCard(
 
     LaunchedEffect(nativeReloadNonce) {
         if (nativeReloadNonce > 0L) {
-            hasFailedToLoad = false
-            retryTick++
+            val waitMs = SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            if (waitMs > 0L) {
+                delay(waitMs)
+            }
+            if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
+                hasFailedToLoad = false
+                retryTick++
+            }
         }
     }
 
-    LaunchedEffect(hasFailedToLoad, isAllowed) {
+    LaunchedEffect(hasFailedToLoad, isAllowed, resolvedAdUnitId) {
         if (hasFailedToLoad && isAllowed) {
-            delay(30_000L)
-            if (isAllowed) {
+            val waitMs = maxOf(
+                SafeAdManager.AD_FAILURE_COOLDOWN_MS,
+                SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            )
+            delay(waitMs)
+            if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
                 hasFailedToLoad = false
                 retryTick++
             }
@@ -498,36 +584,64 @@ fun PostNativeAdCard(
 
     DisposableEffect(resolvedAdUnitId, retryTick) {
         var adLoader: AdLoader? = null
-        try {
-            adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
-                .forNativeAd { nativeAd ->
-                    loadedNativeAd?.destroy()
-                    loadedNativeAd = nativeAd
-                    hasFailedToLoad = false
-                    SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
+        var acquiredSlot = false
+        var slotReleased = false
+        val releaseSlotSuccess = {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestSucceeded(resolvedAdUnitId)
+            }
+        }
+        val releaseSlotFailure = {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
+            }
+        }
+        if (loadedNativeAd == null) {
+            if (!SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
+                hasFailedToLoad = true
+            } else {
+                acquiredSlot = true
+                try {
+                    adLoader = AdLoader.Builder(context.applicationContext, resolvedAdUnitId)
+                        .forNativeAd { nativeAd ->
+                            releaseSlotSuccess()
+                            loadedNativeAd?.destroy()
+                            loadedNativeAd = nativeAd
+                            hasFailedToLoad = false
+                            SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
+                        }
+                        .withAdListener(object : com.google.android.gms.ads.AdListener() {
+                            override fun onAdImpression() {
+                                SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
+                            }
+
+                            override fun onAdFailedToLoad(error: LoadAdError) {
+                                releaseSlotFailure()
+                                hasFailedToLoad = true
+                                loadedNativeAd = null
+                                SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
+                                Log.w("PostNativeAdCard", "Post native ad failed to load (${error.code}): ${error.message}")
+                            }
+                        })
+                        .withNativeAdOptions(NativeAdOptions.Builder().build())
+                        .build()
+
+                    adLoader.loadAd(AdRequest.Builder().build())
+                } catch (t: Throwable) {
+                    releaseSlotFailure()
+                    hasFailedToLoad = true
+                    Log.w("PostNativeAdCard", "Post native ad loader exception: ${t.message}")
                 }
-                .withAdListener(object : com.google.android.gms.ads.AdListener() {
-                    override fun onAdImpression() {
-                        SafeAdManager.recordAdImpression(context, com.example.model.AdType.NATIVE)
-                    }
-
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        hasFailedToLoad = true
-                        loadedNativeAd = null
-                        SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
-                        Log.w("PostNativeAdCard", "Post native ad failed to load (${error.code}): ${error.message}")
-                    }
-                })
-                .withNativeAdOptions(NativeAdOptions.Builder().build())
-                .build()
-
-            adLoader.loadAd(AdRequest.Builder().build())
-        } catch (t: Throwable) {
-            hasFailedToLoad = true
-            Log.w("PostNativeAdCard", "Post native ad loader exception: ${t.message}")
+            }
         }
 
         onDispose {
+            if (acquiredSlot && !slotReleased) {
+                slotReleased = true
+                SafeAdManager.markAdRequestSucceeded(resolvedAdUnitId)
+            }
             runCatching {
                 loadedNativeAd?.destroy()
                 loadedNativeAd = null

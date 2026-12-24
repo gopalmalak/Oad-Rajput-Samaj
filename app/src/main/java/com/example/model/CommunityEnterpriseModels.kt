@@ -1023,6 +1023,8 @@ data class StateDemographicMetric(
 data class AppOpenPopupBannerConfig(
     val isEnabled: Boolean = true,
     val imageUrl: String = "https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=1000&q=80",
+    val bannerMediaUrl: String = "",
+    val bannerMediaType: String = "image", // "image" or "video"
     val titleHindi: String = "॥ श्री पाटण धाम माता जसमा महाकुंभ एवं वार्षिक अधिवेशन 2026 ॥",
     val descriptionHindi: String = "अखिल भारतीय ओड राजपूत समाज के समस्त बंधुओं को सूचित किया जाता है कि आगामी पूर्णिमा को कुलदेवी माता जसमा धाम, पाटण (गुजरात) में भव्य महाकुंभ एवं 100+ मेधावी प्रतिभा सम्मान समारोह आयोजित होगा।",
     val actionButtonTextHindi: String = "अधिक जानकारी व फॉलो करें",
@@ -1032,6 +1034,22 @@ data class AppOpenPopupBannerConfig(
 ) {
     val effectiveDestinationUrl: String
         get() = destinationUrl.ifBlank { actionUrlOrTarget }
+
+    val effectiveMediaUrl: String
+        get() = bannerMediaUrl.ifBlank { imageUrl }
+
+    val isVideoBanner: Boolean
+        get() {
+            if (bannerMediaType.equals("video", ignoreCase = true)) return true
+            val lower = effectiveMediaUrl.trim().lowercase()
+            return lower.contains(".mp4") ||
+                lower.contains(".webm") ||
+                lower.contains(".mov") ||
+                lower.contains(".m4v") ||
+                lower.contains(".3gp") ||
+                lower.contains("/video/") ||
+                lower.contains("%2fvideo%2f")
+        }
 }
 
 // ============================================================================

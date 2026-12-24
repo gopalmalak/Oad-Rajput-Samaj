@@ -22,6 +22,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -44,8 +46,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -1264,20 +1269,47 @@ fun OadRajputSamajAppRoot(
     if (showCreateContentSheet) {
         CreateContentBottomSheet(
             currentUser = uiState.currentUser,
+            isUploadingReel = uiState.isUploadingReel,
+            reelUploadProgress = uiState.reelUploadProgress,
+            reelUploadError = uiState.reelUploadError,
+            reelUploadStatusLabel = uiState.reelUploadStatusLabel,
+            onClearReelUploadError = samajViewModel::clearReelUploadError,
             onPublishFeedPost = samajViewModel::addNewFeedPost,
             onPublishReel = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
-                showCreateContentSheet = false
-                showDedicatedStoriesInReelsTab = false
-                samajViewModel.addNewReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
-                samajViewModel.keepLiveAppOnReelsTab()
-                SamajApplication.releaseMemoryCaches(context, clearAds = false)
-                val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
-                SafeAdManager.showInterstitialAfterReelUpload(hostActivity) {
-                    runCatching {
+                samajViewModel.addNewReel(
+                    reelTitle = title,
+                    caption = caption,
+                    audioTrack = audio,
+                    visualThemeId = visualTheme,
+                    useMaaJasmaPhoto = useMaaJasma,
+                    mediaUri = mediaUri,
+                    creativeOverlay = creativeOverlay,
+                    onUploadSuccess = { reelId ->
+                        showCreateContentSheet = false
                         showDedicatedStoriesInReelsTab = false
-                        samajViewModel.keepLiveAppOnReelsTab()
+                        samajViewModel.keepLiveAppOnReelsTab(reelId)
+                        android.widget.Toast.makeText(
+                            context,
+                            "✅ आपकी रील सफलतापूर्वक लाइव हो गई है!",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                        SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                        val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
+                        SafeAdManager.showInterstitialAfterReelUpload(hostActivity) {
+                            runCatching {
+                                showDedicatedStoriesInReelsTab = false
+                                samajViewModel.keepLiveAppOnReelsTab(reelId)
+                            }
+                        }
+                    },
+                    onUploadFailure = { errMsg ->
+                        android.widget.Toast.makeText(
+                            context,
+                            "⚠️ रील अपलोड विफल: $errMsg",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
                     }
-                }
+                )
             },
             onPublishStory = samajViewModel::publishOwnStory,
             onStartLiveStream = { title, topic, useMaaJasma ->
@@ -1288,8 +1320,10 @@ fun OadRajputSamajAppRoot(
                 isLiveStreamRoomOpen = true
             },
             onDismiss = {
-                showCreateContentSheet = false
-                SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                if (!uiState.isUploadingReel) {
+                    showCreateContentSheet = false
+                    SamajApplication.releaseMemoryCaches(context, clearAds = false)
+                }
             }
         )
     }
@@ -2127,6 +2161,8 @@ fun AppOpenAnnouncementPopupDialog(
 ) {
     val context = LocalContext.current
     val targetLink = config.effectiveDestinationUrl
+    val mediaUrl = config.effectiveMediaUrl
+    val isVideo = config.isVideoBanner && mediaUrl.isNotBlank()
 
     DisposableEffect(Unit) {
         onDispose {
@@ -2143,60 +2179,86 @@ fun AppOpenAnnouncementPopupDialog(
                 .fillMaxWidth()
                 .testTag("app_open_popup_announcement_dialog")
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Header Image Container with top-right [✕] dismiss button — clickable to open destinationUrl
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                // Header Media Container (Auto-fits natural aspect ratio without cropping)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp)
-                        .clickable {
-                            if (targetLink.isNotBlank()) {
-                                onActionClick(targetLink)
+                        .wrapContentHeight()
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .background(if (isVideo) Color.Black else WarmSandSurface)
+                        .let { base ->
+                            if (!isVideo) {
+                                base.clickable {
+                                    if (targetLink.isNotBlank()) {
+                                        onActionClick(targetLink)
+                                    }
+                                }
+                            } else {
+                                base
                             }
                         }
                         .testTag("popup_banner_clickable_image")
                 ) {
-                    val popupBannerRequest = remember(config.imageUrl) {
-                        val popupBannerModel: Any = if (config.imageUrl.isNotBlank()) {
-                            com.example.ui.components.toCoilImageModel(config.imageUrl)
-                        } else {
-                            R.drawable.img_maa_jasma_shrine
-                        }
-                        ImageRequest.Builder(context.applicationContext)
-                            .data(popupBannerModel)
-                            .size(720, 480)
-                            .precision(coil.size.Precision.INEXACT)
-                            .scale(coil.size.Scale.FIT)
-                            .allowRgb565(true)
-                            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
-                            .crossfade(true)
-                            .placeholder(R.drawable.img_maa_jasma_shrine)
-                            .error(R.drawable.img_maa_jasma_shrine)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = popupBannerRequest,
-                        contentDescription = config.titleHindi,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    )
-
-                    // Subtle radiant overlay gradient for royal aesthetic
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.45f),
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.35f)
-                                    )
-                                )
+                    if (isVideo) {
+                        var videoAspectRatio by remember(mediaUrl) { mutableStateOf(16f / 9f) }
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val safeRatio = videoAspectRatio.coerceIn(0.45f, 2.5f)
+                            val targetHeight = (maxWidth / safeRatio).coerceIn(160.dp, 420.dp)
+                            com.example.ui.components.InAppVideoPlayerBox(
+                                videoUrl = mediaUrl,
+                                autoPlay = true,
+                                loop = true,
+                                showControls = true,
+                                resizeModeFit = true,
+                                onVideoAspectRatioChanged = { ratio ->
+                                    if (ratio.isFinite() && ratio > 0.2f && ratio < 5f) {
+                                        videoAspectRatio = ratio
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(targetHeight)
                             )
-                    )
+                        }
+                    } else {
+                        val popupBannerRequest = remember(mediaUrl) {
+                            val popupBannerModel: Any = if (mediaUrl.isNotBlank()) {
+                                com.example.ui.components.toCoilImageModel(mediaUrl)
+                            } else {
+                                R.drawable.img_maa_jasma_shrine
+                            }
+                            ImageRequest.Builder(context.applicationContext)
+                                .data(popupBannerModel)
+                                .size(1440, 1440)
+                                .precision(coil.size.Precision.INEXACT)
+                                .scale(coil.size.Scale.FIT)
+                                .allowRgb565(false)
+                                .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+                                .crossfade(true)
+                                .placeholder(R.drawable.img_maa_jasma_shrine)
+                                .error(R.drawable.img_maa_jasma_shrine)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = popupBannerRequest,
+                            contentDescription = config.titleHindi,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wrapContentHeight()
+                                .heightIn(max = 420.dp)
+                        )
+                    }
 
                     // Top Left Community Notice Badge
                     Surface(
@@ -2216,23 +2278,28 @@ fun AppOpenAnnouncementPopupDialog(
                         )
                     }
 
-                    // Top Right Circular Close Icon Button [✕]
+                    // Top Right Circular Close Icon Button [✕] (48.dp touch target)
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(36.dp)
-                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                            .border(1.2.dp, Color.White, CircleShape)
+                            .padding(4.dp)
                             .testTag("dismiss_popup_banner_icon_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close Popup",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .background(Color.Black.copy(alpha = 0.68f), CircleShape)
+                                .border(1.2.dp, Color.White, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Popup",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
@@ -2289,7 +2356,7 @@ fun AppOpenAnnouncementPopupDialog(
                             border = BorderStroke(1.dp, HeritageGold),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("dismiss_popup_banner_button")
                         ) {
                             Text(
@@ -2307,7 +2374,7 @@ fun AppOpenAnnouncementPopupDialog(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1.3f)
-                                    .height(42.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("action_popup_banner_button")
                             ) {
                                 Text(

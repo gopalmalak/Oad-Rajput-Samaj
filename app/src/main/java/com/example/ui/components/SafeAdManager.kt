@@ -56,7 +56,46 @@ object SafeAdManager {
     private val retryCount = AtomicInteger(0)
     private val isRetryScheduled = AtomicBoolean(false)
 
-    private const val RETRY_BACKOFF_MS = 30_000L
+    const val AD_FAILURE_COOLDOWN_MS = 45_000L
+    private const val RETRY_BACKOFF_MS = AD_FAILURE_COOLDOWN_MS
+
+    private val adUnitLastFailureMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val adUnitInFlight = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    fun canRequestAd(adUnitId: String): Boolean {
+        val key = adUnitId.trim()
+        if (key.isEmpty()) return false
+        if (adUnitInFlight[key] == true) return false
+        val lastFail = adUnitLastFailureMs[key] ?: return true
+        return (System.currentTimeMillis() - lastFail) >= AD_FAILURE_COOLDOWN_MS
+    }
+
+    fun remainingCooldownMs(adUnitId: String): Long {
+        val key = adUnitId.trim()
+        val lastFail = adUnitLastFailureMs[key] ?: return 0L
+        return (AD_FAILURE_COOLDOWN_MS - (System.currentTimeMillis() - lastFail)).coerceAtLeast(0L)
+    }
+
+    fun tryBeginAdRequest(adUnitId: String): Boolean {
+        val key = adUnitId.trim()
+        if (key.isEmpty()) return false
+        if (!canRequestAd(key)) return false
+        return adUnitInFlight.putIfAbsent(key, true) == null
+    }
+
+    fun markAdRequestSucceeded(adUnitId: String) {
+        val key = adUnitId.trim()
+        if (key.isEmpty()) return
+        adUnitInFlight.remove(key)
+        adUnitLastFailureMs.remove(key)
+    }
+
+    fun markAdRequestFailed(adUnitId: String) {
+        val key = adUnitId.trim()
+        if (key.isEmpty()) return
+        adUnitInFlight.remove(key)
+        adUnitLastFailureMs[key] = System.currentTimeMillis()
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -413,6 +452,19 @@ object SafeAdManager {
             return
         }
 
+        val cooldownLeftMs = remainingCooldownMs(interId)
+        if (cooldownLeftMs > 0L) {
+            val secLeft = ((cooldownLeftMs + 999L) / 1000L).coerceAtLeast(1L)
+            onStatusToast?.invoke("⏳ AdMob कूलडाउन सक्रिय है — कृपया ${secLeft} सेकंड बाद पुनः प्रयास करें (Code 1 सुरक्षा)।")
+            scheduleInterstitialRetry(appContext, interId)
+            return
+        }
+
+        if (!tryBeginAdRequest(interId)) {
+            onStatusToast?.invoke("⏳ विज्ञापन पहले से लोड हो रहा है, कृपया प्रतीक्षा करें...")
+            return
+        }
+
         mainHandler.post {
             try {
                 isLoading.set(true)
@@ -426,6 +478,7 @@ object SafeAdManager {
                             isLoading.set(false)
                             retryCount.set(0)
                             isRetryScheduled.set(false)
+                            markAdRequestSucceeded(interId)
                             recordAdSuccess(appContext, AdType.INTERSTITIAL)
                             AdMobInterstitialManager.preloadIfConfigured(appContext)
                             onStatusToast?.invoke("✅ विज्ञापन सफलतापूर्वक टेस्ट-लोड हो गया! (Banner, Interstitial, Native सक्रिय)")
@@ -434,22 +487,25 @@ object SafeAdManager {
                         override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                             cachedInterstitialAd = null
                             isLoading.set(false)
+                            markAdRequestFailed(interId)
                             recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
                             val reason = when (loadAdError.code) {
                                 AdRequest.ERROR_CODE_NO_FILL -> "No-Fill (कोड ${loadAdError.code})"
                                 AdRequest.ERROR_CODE_NETWORK_ERROR -> "नेटवर्क त्रुटि (कोड ${loadAdError.code})"
+                                AdRequest.ERROR_CODE_INTERNAL_ERROR -> "Internal/Throttle (कोड ${loadAdError.code})"
                                 else -> "कोड ${loadAdError.code}: ${loadAdError.message}"
                             }
-                            onStatusToast?.invoke("⚠️ टेस्ट-लोड विफल — $reason (30 सेकंड में पुनः प्रयास होगा)")
-                            scheduleInterstitialRetry(appContext)
+                            onStatusToast?.invoke("⚠️ टेस्ट-लोड विफल — $reason (45 सेकंड बाद पुनः प्रयास होगा)")
+                            scheduleInterstitialRetry(appContext, interId)
                         }
                     }
                 )
             } catch (t: Throwable) {
                 cachedInterstitialAd = null
                 isLoading.set(false)
+                markAdRequestFailed(interId)
                 onStatusToast?.invoke("⚠️ टेस्ट-लोड त्रुटि: ${t.message}")
-                scheduleInterstitialRetry(appContext)
+                scheduleInterstitialRetry(appContext, interId)
             }
         }
     }
@@ -543,7 +599,19 @@ object SafeAdManager {
         val adUnitId = resolveInterstitialAdUnitId()
         if (!AdConfig.isValidAdUnitId(adUnitId)) return
 
-        if (cachedInterstitialAd != null || !isLoading.compareAndSet(false, true)) {
+        if (cachedInterstitialAd != null) return
+
+        val cooldownLeft = remainingCooldownMs(adUnitId)
+        if (cooldownLeft > 0L) {
+            scheduleInterstitialRetry(appContext, adUnitId)
+            return
+        }
+
+        if (!isLoading.compareAndSet(false, true)) {
+            return
+        }
+        if (!tryBeginAdRequest(adUnitId)) {
+            isLoading.set(false)
             return
         }
 
@@ -560,6 +628,7 @@ object SafeAdManager {
                             isLoading.set(false)
                             retryCount.set(0)
                             isRetryScheduled.set(false)
+                            markAdRequestSucceeded(adUnitId)
                             recordAdSuccess(appContext, AdType.INTERSTITIAL)
                             Log.d(TAG, "Interstitial ad loaded successfully.")
                         }
@@ -567,15 +636,17 @@ object SafeAdManager {
                         override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                             cachedInterstitialAd = null
                             isLoading.set(false)
+                            markAdRequestFailed(adUnitId)
                             recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
                             Log.w(TAG, "Interstitial failed to load (code=${loadAdError.code}): ${loadAdError.message}")
-                            scheduleInterstitialRetry(appContext)
+                            scheduleInterstitialRetry(appContext, adUnitId)
                         }
                     }
                 )
             } catch (t: Throwable) {
                 cachedInterstitialAd = null
                 isLoading.set(false)
+                markAdRequestFailed(adUnitId)
                 Log.w(TAG, "Interstitial load exception: ${t.message}")
                 CrashLogger.logError(
                     screenName = "SafeAdManager.preloadInterstitial",
@@ -584,21 +655,22 @@ object SafeAdManager {
                     throwable = t,
                     errorType = "HANDLED"
                 )
-                scheduleInterstitialRetry(appContext)
+                scheduleInterstitialRetry(appContext, adUnitId)
             }
         }
     }
 
-    private fun scheduleInterstitialRetry(appContext: Context) {
+    private fun scheduleInterstitialRetry(appContext: Context, adUnitId: String = resolveInterstitialAdUnitId()) {
         if (!isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) return
         if (!isRetryScheduled.compareAndSet(false, true)) return
         retryCount.incrementAndGet()
+        val delayMs = maxOf(RETRY_BACKOFF_MS, remainingCooldownMs(adUnitId))
         mainHandler.postDelayed({
             isRetryScheduled.set(false)
             if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL) && cachedInterstitialAd == null) {
                 preloadInterstitial(appContext)
             }
-        }, RETRY_BACKOFF_MS)
+        }, delayMs)
     }
 
     /**

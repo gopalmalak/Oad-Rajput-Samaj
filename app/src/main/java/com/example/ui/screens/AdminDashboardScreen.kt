@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +66,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -74,6 +78,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -2228,6 +2233,101 @@ fun AdminDonationAndBankAccountCard(
 // ============================================================================
 // 3. 📢 लिंक वाला ऐप-ओपन पॉपअप बैनर (ACTIONABLE POPUP BANNER)
 // ============================================================================
+// SHARED AUTO-FIT HD IMAGE / VIDEO PREVIEW FOR POPUP BANNER (NO CROPPING)
+// ============================================================================
+@Composable
+internal fun PopupBannerAutoFitMediaBox(
+    mediaUrl: String,
+    mediaType: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    maxHeightDp: Int = 420,
+    autoPlayVideo: Boolean = true,
+    fallbackDrawableRes: Int? = null,
+    onMediaClick: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val cleanUrl = mediaUrl.trim()
+    val isVideo = mediaType.equals("video", ignoreCase = true) ||
+        cleanUrl.lowercase().let { lower ->
+            lower.contains(".mp4") || lower.contains(".webm") || lower.contains(".mov") ||
+                lower.contains(".m4v") || lower.contains(".3gp") || lower.contains("/video/") ||
+                lower.contains("%2fvideo%2f")
+        }
+
+    if (isVideo && cleanUrl.isNotBlank()) {
+        var videoAspectRatio by remember(cleanUrl) { mutableStateOf(16f / 9f) }
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            val safeRatio = videoAspectRatio.coerceIn(0.45f, 2.5f)
+            val naturalHeight = maxWidth / safeRatio
+            val boxHeight = naturalHeight.coerceIn(160.dp, maxHeightDp.dp)
+            com.example.ui.components.InAppVideoPlayerBox(
+                videoUrl = cleanUrl,
+                autoPlay = autoPlayVideo,
+                loop = true,
+                showControls = true,
+                resizeModeFit = true,
+                onVideoAspectRatioChanged = { ratio ->
+                    if (ratio.isFinite() && ratio > 0.2f && ratio < 5f) {
+                        videoAspectRatio = ratio
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(boxHeight)
+            )
+        }
+    } else if (cleanUrl.isNotBlank() || fallbackDrawableRes != null) {
+        val imageRequest = remember(cleanUrl, fallbackDrawableRes) {
+            val dataModel: Any = if (cleanUrl.isNotBlank()) {
+                com.example.ui.components.toCoilImageModel(cleanUrl)
+            } else {
+                fallbackDrawableRes ?: com.example.R.drawable.img_maa_jasma_shrine
+            }
+            coil.request.ImageRequest.Builder(context.applicationContext)
+                .data(dataModel)
+                .size(1440, 1440)
+                .precision(coil.size.Precision.INEXACT)
+                .scale(coil.size.Scale.FIT)
+                .allowRgb565(false)
+                .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+                .crossfade(true)
+                .apply {
+                    if (fallbackDrawableRes != null) {
+                        placeholder(fallbackDrawableRes)
+                        error(fallbackDrawableRes)
+                    }
+                }
+                .build()
+        }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .wrapContentHeight()
+                .background(WarmSandSurface)
+                .let { base ->
+                    if (onMediaClick != null) base.clickable(onClick = onMediaClick) else base
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .heightIn(max = maxHeightDp.dp)
+            )
+        }
+    }
+}
+
 @Composable
 fun AdminAppOpenActionableBannerCard(
     uiState: SamajUiState,
@@ -2238,12 +2338,19 @@ fun AdminAppOpenActionableBannerCard(
 
     var isEnabled by remember(cfg.isEnabled) { mutableStateOf(cfg.isEnabled) }
     var bannerTitle by remember(cfg.titleHindi) { mutableStateOf(cfg.titleHindi) }
-    var bannerImageUrl by remember(cfg.imageUrl) { mutableStateOf(cfg.imageUrl) }
-    var destinationUrl by remember(cfg.destinationUrl) {
-        mutableStateOf(if (cfg.destinationUrl.isNotBlank()) cfg.destinationUrl else "https://www.instagram.com/oadrajputsamaj")
+    var bannerMediaUrl by remember(cfg.effectiveMediaUrl) { mutableStateOf(cfg.effectiveMediaUrl) }
+    var bannerMediaType by remember(cfg.bannerMediaType) {
+        mutableStateOf(if (cfg.isVideoBanner) "video" else "image")
+    }
+    var destinationUrl by remember(cfg.effectiveDestinationUrl) {
+        mutableStateOf(cfg.effectiveDestinationUrl.ifBlank { "https://www.instagram.com/oadrajputsamaj" })
     }
     var bannerDesc by remember(cfg.descriptionHindi) { mutableStateOf(cfg.descriptionHindi) }
     var actionLabel by remember(cfg.actionButtonTextHindi) { mutableStateOf(cfg.actionButtonTextHindi) }
+
+    val isUploading = uiState.isUploadingPopupBanner
+    val uploadProgress = uiState.popupBannerUploadProgress
+    val uploadError = uiState.popupBannerUploadError
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -2285,13 +2392,13 @@ fun AdminAppOpenActionableBannerCard(
                     }
                     Column {
                         Text(
-                            text = "📢 ऐप-ओपन पॉपअप बैनर (Popup Banner)",
+                            text = "📢 ऐप-ओपन पॉपअप बैनर (HD Image / Video)",
                             color = RoyalMaroon,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 14.5.sp
                         )
                         Text(
-                            text = "ऐप खुलते ही दिखने वाली महत्वपूर्ण घोषणा व लिंक",
+                            text = "ऐप खुलते ही दिखने वाली HD फोटो या वीडियो घोषणा",
                             color = TextMutedBrown,
                             fontSize = 11.sp
                         )
@@ -2331,70 +2438,203 @@ fun AdminAppOpenActionableBannerCard(
                         fontSize = 11.5.sp
                     )
                     Text(
-                        text = if (isEnabled) "उपयोगकर्ताओं को दिखेगा" else "दिखाई नहीं देगा",
-                        color = TextMutedBrown,
-                        fontSize = 10.sp
+                        text = if (bannerMediaType == "video") "🎬 वीडियो" else "🖼️ HD इमेज",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp
                     )
                 }
             }
 
             HorizontalDivider(color = HeritageGold.copy(alpha = 0.35f))
 
-            // Gallery Photo Picker + Live Preview for Popup Banner
+            // Dual Zero-Permission Gallery Pickers: HD Image & Video
             val bannerPhotoPicker = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.PickVisualMedia()
             ) { uri ->
                 if (uri != null) {
-                    bannerImageUrl = uri.toString()
+                    samajViewModel.clearPopupBannerUploadError()
+                    bannerMediaUrl = uri.toString()
+                    bannerMediaType = "image"
                 }
             }
 
-            Button(
-                onClick = {
-                    bannerPhotoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .testTag("admin_popup_pick_gallery_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PhotoLibrary,
-                    contentDescription = null,
-                    tint = BrightGold,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (bannerImageUrl.isNotBlank()) "गैलरी से बैनर फोटो बदलें (Change Image)" else "गैलरी से बैनर फोटो अपलोड करें (Pick Image)",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.5.sp
-                )
+            val bannerVideoPicker = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia()
+            ) { uri ->
+                if (uri != null) {
+                    samajViewModel.clearPopupBannerUploadError()
+                    bannerMediaUrl = uri.toString()
+                    bannerMediaType = "video"
+                }
             }
 
-            if (com.example.ui.components.isRenderableMediaUrl(bannerImageUrl)) {
-                val previewContext = androidx.compose.ui.platform.LocalContext.current
-                AsyncImage(
-                    model = com.example.ui.components.buildBoundedImageRequest(
-                        context = previewContext,
-                        url = bannerImageUrl,
-                        maxWidthPx = 720,
-                        maxHeightPx = 480,
-                        preferRgb565 = true
-                    ),
-                    contentDescription = "पॉपअप बैनर फोटो पूर्वावलोकन",
-                    contentScale = ContentScale.Crop,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        bannerPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = !isUploading,
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_popup_pick_gallery_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhotoLibrary,
+                        contentDescription = null,
+                        tint = BrightGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "HD फोटो चुनें",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        bannerVideoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    enabled = !isUploading,
+                    colors = ButtonDefaults.buttonColors(containerColor = DeepSaffron),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_popup_pick_video_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VideoLibrary,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "वीडियो चुनें",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Live Auto-Fit HD Preview (No Crop!)
+            val showMediaPreview = bannerMediaType == "video" && bannerMediaUrl.isNotBlank() ||
+                com.example.ui.components.isRenderableMediaUrl(bannerMediaUrl)
+            if (showMediaPreview) {
+                PopupBannerAutoFitMediaBox(
+                    mediaUrl = bannerMediaUrl,
+                    mediaType = bannerMediaType,
+                    contentDescription = "पॉपअप बैनर पूर्वावलोकन",
+                    maxHeightDp = 420,
+                    autoPlayVideo = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(165.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.4.dp, HeritageGold, RoundedCornerShape(12.dp))
                 )
+            }
+
+            // Upload Progress Bar
+            if (isUploading) {
+                val pct = (uploadProgress * 100f).toInt().coerceIn(0, 100)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SoftGoldCream,
+                    border = BorderStroke(1.dp, HeritageGold),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_popup_upload_progress_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (bannerMediaType == "video") {
+                                    "⏳ वीडियो Firebase Storage में अपलोड हो रहा है..."
+                                } else {
+                                    "⏳ HD फोटो (1440px, 90%) अपलोड हो रही है..."
+                                },
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "$pct%",
+                                color = DeepSaffron,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { uploadProgress.coerceIn(0.03f, 1f) },
+                            color = SaffronPrimary,
+                            trackColor = WarmSandSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                }
+            }
+
+            if (!uploadError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFFFEBEE),
+                    border = BorderStroke(1.dp, AlertCrimson),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "⚠️ $uploadError",
+                            color = AlertCrimson,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { samajViewModel.clearPopupBannerUploadError() }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "त्रुटि बंद करें",
+                                tint = AlertCrimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Input Fields
@@ -2410,10 +2650,10 @@ fun AdminAppOpenActionableBannerCard(
                 )
             )
 
-            val isUploadedBannerMedia = com.example.ui.components.MediaTextSanitizer.isDataUri(bannerImageUrl) ||
-                com.example.ui.components.MediaTextSanitizer.containsRawBase64OrDataUri(bannerImageUrl) ||
-                bannerImageUrl.startsWith("content://", ignoreCase = true) ||
-                bannerImageUrl.startsWith("file://", ignoreCase = true)
+            val isUploadedBannerMedia = com.example.ui.components.MediaTextSanitizer.isDataUri(bannerMediaUrl) ||
+                com.example.ui.components.MediaTextSanitizer.containsRawBase64OrDataUri(bannerMediaUrl) ||
+                bannerMediaUrl.startsWith("content://", ignoreCase = true) ||
+                bannerMediaUrl.startsWith("file://", ignoreCase = true)
 
             if (isUploadedBannerMedia) {
                 Surface(
@@ -2425,7 +2665,7 @@ fun AdminAppOpenActionableBannerCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -2441,14 +2681,22 @@ fun AdminAppOpenActionableBannerCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "गैलरी से बैनर इमेज संलग्न है (ऊपर प्रीव्यू देखें)",
+                                text = if (bannerMediaType == "video") {
+                                    "गैलरी से वीडियो संलग्न है (Save दबाने पर अपलोड होगा)"
+                                } else {
+                                    "गैलरी से HD इमेज संलग्न है (Save दबाने पर अपलोड होगी)"
+                                },
                                 color = com.example.ui.theme.PrivacyGreen,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         androidx.compose.material3.TextButton(
-                            onClick = { bannerImageUrl = "" },
+                            onClick = {
+                                bannerMediaUrl = ""
+                                bannerMediaType = "image"
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
                             Text("हटाएं", color = Color(0xFFC62828), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
@@ -2457,13 +2705,18 @@ fun AdminAppOpenActionableBannerCard(
                 }
             } else {
                 OutlinedTextField(
-                    value = bannerImageUrl,
+                    value = bannerMediaUrl,
                     onValueChange = { incoming ->
                         if (!com.example.ui.components.MediaTextSanitizer.containsRawBase64OrDataUri(incoming)) {
-                            bannerImageUrl = incoming
+                            bannerMediaUrl = incoming
+                            val lower = incoming.trim().lowercase()
+                            bannerMediaType = if (
+                                lower.contains(".mp4") || lower.contains(".webm") ||
+                                lower.contains(".mov") || lower.contains(".m4v") || lower.contains(".3gp")
+                            ) "video" else "image"
                         }
                     },
-                    label = { Text("इमेज लिंक (Optional https:// URL)", fontSize = 12.sp) },
+                    label = { Text("इमेज या वीडियो लिंक (Optional https:// URL)", fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -2515,17 +2768,20 @@ fun AdminAppOpenActionableBannerCard(
                 onClick = {
                     samajViewModel.updatePopupBannerConfig(
                         enabled = isEnabled,
-                        imageUrl = bannerImageUrl,
+                        imageUrl = if (bannerMediaType == "video") "" else bannerMediaUrl,
                         titleHindi = bannerTitle,
                         descriptionHindi = bannerDesc,
                         actionLabelHindi = actionLabel,
                         actionUrl = destinationUrl,
-                        destinationUrl = destinationUrl
+                        destinationUrl = destinationUrl,
+                        mediaType = bannerMediaType,
+                        bannerMediaUrl = bannerMediaUrl
                     )
                 },
+                enabled = !isUploading,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("admin_save_popup_banner_button"),
                 colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
                 shape = RoundedCornerShape(10.dp)
@@ -2537,17 +2793,17 @@ fun AdminAppOpenActionableBannerCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "पॉपअप बैनर सहेजें व लाइव करें (Save Banner)",
+                    text = if (isUploading) "अपलोड हो रहा है..." else "पॉपअप बैनर सहेजें व लाइव करें (Save Banner)",
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
             }
 
-            // Live Actionable Banner Preview (Clicking opens URL)
+            // Live Actionable Banner Preview (Auto-fit media + Clicking opens URL)
             HorizontalDivider(color = HeritageGold.copy(alpha = 0.35f))
 
             Text(
-                text = "लाइव प्रिव्यू (क्लिक करने पर लिंक खुलेगा):",
+                text = "लाइव प्रिव्यू (ऑटो-फिट बिना क्रॉप, क्लिक करने पर लिंक खुलेगा):",
                 color = RoyalMaroon,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.5.sp
@@ -2568,74 +2824,90 @@ fun AdminAppOpenActionableBannerCard(
                     }
                     .testTag("admin_banner_live_preview_card")
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = bannerTitle.ifBlank { "॥ समाज विशेष घोषणा ॥" },
-                            color = RoyalMaroon,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (showMediaPreview) {
+                        PopupBannerAutoFitMediaBox(
+                            mediaUrl = bannerMediaUrl,
+                            mediaType = bannerMediaType,
+                            contentDescription = bannerTitle.ifBlank { "पॉपअप बैनर लाइव प्रिव्यू" },
+                            maxHeightDp = 420,
+                            autoPlayVideo = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                         )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = SaffronPrimary
+                    }
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "पॉपअप प्रिव्यू",
-                                color = Color.White,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                text = bannerTitle.ifBlank { "॥ समाज विशेष घोषणा ॥" },
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = SaffronPrimary
+                            ) {
+                                Text(
+                                    text = if (bannerMediaType == "video") "वीडियो प्रिव्यू" else "पॉपअप प्रिव्यू",
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
                         }
-                    }
 
-                    Text(
-                        text = bannerDesc.ifBlank { "अखिल भारतीय ओड राजपूत समाज नवीनतम सूचना।" },
-                        color = TextDarkBrown,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Button(
-                        onClick = {
-                            val finalUrl = destinationUrl.ifBlank { "https://www.instagram.com/oadrajputsamaj" }
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(finalUrl))
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenInBrowser,
-                            contentDescription = null,
-                            tint = BrightGold,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "${actionLabel.ifBlank { "अधिक जानकारी देखें" }} ↗ ($destinationUrl)",
-                            color = BrightGold,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
+                            text = bannerDesc.ifBlank { "अखिल भारतीय ओड राजपूत समाज नवीनतम सूचना।" },
+                            color = TextDarkBrown,
+                            fontSize = 11.sp,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+
+                        Button(
+                            onClick = {
+                                val finalUrl = destinationUrl.ifBlank { "https://www.instagram.com/oadrajputsamaj" }
+                                try {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(finalUrl))
+                                    context.startActivity(intent)
+                                } catch (_: Exception) {}
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInBrowser,
+                                contentDescription = null,
+                                tint = BrightGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${actionLabel.ifBlank { "अधिक जानकारी देखें" }} ↗ ($destinationUrl)",
+                                color = BrightGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

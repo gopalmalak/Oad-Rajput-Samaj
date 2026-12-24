@@ -51,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -142,13 +143,22 @@ fun CreateContentBottomSheet(
         streamTopic: String,
         useMaaJasmaPhoto: Boolean
     ) -> Unit = { _, _, _ -> },
+    isUploadingReel: Boolean = false,
+    reelUploadProgress: Float = 0f,
+    reelUploadError: String? = null,
+    reelUploadStatusLabel: String = "",
+    onClearReelUploadError: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedContentType by remember { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!isUploadingReel) {
+                onDismiss()
+            }
+        },
         sheetState = sheetState,
         containerColor = IvoryBackground,
         dragHandle = {
@@ -187,10 +197,15 @@ fun CreateContentBottomSheet(
                 )
 
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = { if (!isUploadingReel) onDismiss() },
+                    enabled = !isUploadingReel,
                     modifier = Modifier.testTag("close_create_content_sheet")
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = RoyalMaroon)
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = if (isUploadingReel) TextMutedBrown else RoyalMaroon
+                    )
                 }
             }
 
@@ -220,7 +235,7 @@ fun CreateContentBottomSheet(
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(activeBgColor)
-                            .clickable { selectedContentType = typeIdx }
+                            .clickable(enabled = !isUploadingReel) { selectedContentType = typeIdx }
                             .padding(vertical = 10.dp)
                             .testTag("create_tab_$typeIdx"),
                         contentAlignment = Alignment.Center
@@ -253,10 +268,15 @@ fun CreateContentBottomSheet(
                 1 -> {
                     _CreateReelForm(
                         currentUser = currentUser,
+                        isUploading = isUploadingReel,
+                        uploadProgress = reelUploadProgress,
+                        uploadError = reelUploadError,
+                        uploadStatusLabel = reelUploadStatusLabel,
+                        onClearError = onClearReelUploadError,
                         onSubmit = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
                             onPublishReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
                         },
-                        onCancel = onDismiss
+                        onCancel = { if (!isUploadingReel) onDismiss() }
                     )
                 }
                 2 -> {
@@ -467,6 +487,11 @@ private fun _CreateFeedPostForm(
 @Composable
 private fun _CreateReelForm(
     currentUser: SamajMember,
+    isUploading: Boolean = false,
+    uploadProgress: Float = 0f,
+    uploadError: String? = null,
+    uploadStatusLabel: String = "",
+    onClearError: () -> Unit = {},
     onSubmit: (
         title: String,
         caption: String,
@@ -484,13 +509,13 @@ private fun _CreateReelForm(
     var useMaaJasmaPhoto by remember { mutableStateOf(false) }
     var selectedReelMediaUri by remember { mutableStateOf<String?>(null) }
     var creativeOverlay by remember { mutableStateOf(MediaCreativeOverlayConfig()) }
-    var hasSubmitted by remember { mutableStateOf(false) }
 
     val pickerContext = androidx.compose.ui.platform.LocalContext.current
     val reelMediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            onClearError()
             runCatching {
                 pickerContext.contentResolver.takePersistableUriPermission(
                     uri,
@@ -567,6 +592,90 @@ private fun _CreateReelForm(
             testTag = "community_guidelines_reel_checkbox"
         )
 
+        if (isUploading) {
+            val pct = (uploadProgress * 100f).toInt().coerceIn(0, 100)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SoftGoldCream,
+                border = BorderStroke(1.2.dp, HeritageGold),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reel_upload_progress_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = uploadStatusLabel.ifBlank { "वीडियो अपलोड हो रहा है..." },
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "$pct%",
+                            color = DeepSaffron,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { uploadProgress.coerceIn(0.03f, 1f) },
+                        color = SaffronPrimary,
+                        trackColor = CardPureWhite,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = "कृपया प्रतीक्षा करें — अपलोड पूरा होने पर रील अपने-आप रील्स फीड में सबसे ऊपर चलेगी।",
+                        color = TextMutedBrown,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        if (!uploadError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFFEBEE),
+                border = BorderStroke(1.2.dp, Color(0xFFC62828)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reel_upload_error_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "⚠️ $uploadError",
+                        color = Color(0xFFC62828),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onClearError) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "त्रुटि हटाएं",
+                            tint = Color(0xFFC62828),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Action Buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -574,6 +683,7 @@ private fun _CreateReelForm(
         ) {
             OutlinedButton(
                 onClick = onCancel,
+                enabled = !isUploading,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
@@ -584,14 +694,14 @@ private fun _CreateReelForm(
 
             Button(
                 onClick = {
-                    if (hasSubmitted) return@Button
-                    hasSubmitted = true
+                    if (isUploading) return@Button
+                    onClearError()
                     val cleanTitle = reelTitle.trim().ifBlank { "ओड राजपूत समाज रील" }
                     val cleanCaption = reelCaption.trim().ifBlank { "॥ जय माता जसमा ओडन ॥" }
                     val resolvedTrackLabel = creativeOverlay.audioTrackName.ifBlank { "ओरिजिनल ऑडियो" }
                     onSubmit(cleanTitle, cleanCaption, resolvedTrackLabel, visualThemeId, useMaaJasmaPhoto, selectedReelMediaUri, creativeOverlay)
                 },
-                enabled = acceptedGuidelines && !hasSubmitted,
+                enabled = acceptedGuidelines && !isUploading,
                 modifier = Modifier
                     .weight(1.5f)
                     .height(48.dp)
@@ -601,7 +711,10 @@ private fun _CreateReelForm(
             ) {
                 Icon(Icons.Default.Movie, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("रील डालें", fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (isUploading) "अपलोड हो रहा है..." else "रील डालें",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

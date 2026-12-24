@@ -332,6 +332,218 @@ class FirebaseSamajRepository(context: Context) {
     }
 
     /**
+     * Dedicated HD uploader for the App-Open Popup Banner (`popup_banners/`).
+     * - Images: Decodes with EXIF rotation, scales only down to max 1440px width (never tiny thumbnails),
+     *   compresses at 90% JPEG quality (ARGB_8888), and uploads directly via `putFile()` with progress.
+     * - Videos: Uploads the selected video file directly via `putFile()` with proper MIME type & progress.
+     * Never falls back to blurry low-res Base64 thumbnails.
+     */
+    suspend fun uploadPopupBannerMedia(
+        localUri: Uri,
+        mediaType: String,
+        uid: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> {
+        val safeUid = uid.ifBlank { "super_admin" }
+        val normalizedType = if (mediaType.equals("video", ignoreCase = true)) "video" else "image"
+
+        if (normalizedType == "video") {
+            return try {
+                val detectedMime = runCatching { appContext.contentResolver.getType(localUri) }
+                    .getOrNull()
+                    ?.takeIf { it.startsWith("video/", ignoreCase = true) }
+                    ?: "video/mp4"
+                val ext = when {
+                    detectedMime.contains("webm", ignoreCase = true) -> "webm"
+                    detectedMime.contains("3gpp", ignoreCase = true) -> "3gp"
+                    detectedMime.contains("quicktime", ignoreCase = true) -> "mov"
+                    else -> "mp4"
+                }
+                val fileSizeBytes = runCatching {
+                    appContext.contentResolver.openAssetFileDescriptor(localUri, "r")?.use { it.length } ?: -1L
+                }.getOrDefault(-1L)
+                if (fileSizeBytes > 60L * 1024L * 1024L) {
+                    return Result.failure(IllegalArgumentException("पॉपअप वीडियो फ़ाइल 60 MB से छोटी होनी चाहिए।"))
+                }
+                val storageRef = FirebaseStorage.getInstance().reference
+                    .child("popup_banners/$safeUid/${UUID.randomUUID()}.$ext")
+                val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                    .setContentType(detectedMime)
+                    .build()
+                val uploadTask = storageRef.putFile(localUri, metadata)
+                uploadTask.addOnProgressListener { snap ->
+                    val total = snap.totalByteCount
+                    if (total > 0L) {
+                        val ratio = (snap.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 0.99f)
+                        onProgress(ratio)
+                    }
+                }
+                uploadTask.await()
+                val downloadUrl = storageRef.downloadUrl.await().toString()
+                if (downloadUrl.isNotBlank()) {
+                    onProgress(1f)
+                    Result.success(downloadUrl)
+                } else {
+                    Result.failure(IllegalStateException("पॉपअप वीडियो का डाउनलोड लिंक प्राप्त नहीं हुआ।"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("FirebaseSamajRepo", "Popup banner video upload failed: ${e.message}")
+                Result.failure(
+                    IllegalStateException("वीडियो अपलोड नहीं हो सका: ${e.localizedMessage ?: "नेटवर्क या स्टोरेज नियम जाँचें"}")
+                )
+            }
+        }
+
+        // High-quality image upload (max 1440px width, 90% JPEG quality, direct putFile)
+        var tempFile: java.io.File? = null
+        return try {
+            onProgress(0.05f)
+            tempFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                createHighQualityBannerJpegFile(localUri)
+            }
+            val uploadUri = tempFile?.let { Uri.fromFile(it) } ?: localUri
+            val mimeType = if (tempFile != null) {
+                "image/jpeg"
+            } else {
+                runCatching { appContext.contentResolver.getType(localUri) }
+                    .getOrNull()
+                    ?.takeIf { it.startsWith("image/", ignoreCase = true) }
+                    ?: "image/jpeg"
+            }
+            val ext = when {
+                mimeType.contains("png", ignoreCase = true) -> "png"
+                mimeType.contains("webp", ignoreCase = true) -> "webp"
+                else -> "jpg"
+            }
+            val storageRef = FirebaseStorage.getInstance().reference
+                .child("popup_banners/$safeUid/${UUID.randomUUID()}.$ext")
+            val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                .setContentType(mimeType)
+                .build()
+            val uploadTask = storageRef.putFile(uploadUri, metadata)
+            uploadTask.addOnProgressListener { snap ->
+                val total = snap.totalByteCount
+                if (total > 0L) {
+                    val ratio = (0.1f + 0.89f * (snap.bytesTransferred.toFloat() / total.toFloat())).coerceIn(0.1f, 0.99f)
+                    onProgress(ratio)
+                }
+            }
+            uploadTask.await()
+            val downloadUrl = storageRef.downloadUrl.await().toString()
+            if (downloadUrl.isNotBlank()) {
+                onProgress(1f)
+                Result.success(downloadUrl)
+            } else {
+                Result.failure(IllegalStateException("पॉपअप इमेज का डाउनलोड लिंक प्राप्त नहीं हुआ।"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "Popup banner HD image upload failed: ${e.message}")
+            Result.failure(
+                IllegalStateException("HD बैनर इमेज अपलोड नहीं हो सकी: ${e.localizedMessage ?: "नेटवर्क या स्टोरेज नियम जाँचें"}")
+            )
+        } finally {
+            tempFile?.let { file -> runCatching { if (file.exists()) file.delete() } }
+        }
+    }
+
+    private fun createHighQualityBannerJpegFile(localUri: Uri): java.io.File? {
+        val resolver = appContext.contentResolver
+        val orientation = runCatching {
+            resolver.openInputStream(localUri)?.use { stream ->
+                android.media.ExifInterface(stream).getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(localUri)?.use { input ->
+            android.graphics.BitmapFactory.decodeStream(input, null, bounds)
+        }
+        val origW = bounds.outWidth
+        val origH = bounds.outHeight
+        if (origW <= 0 || origH <= 0) return null
+
+        val isRotated = orientation == android.media.ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == android.media.ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == android.media.ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == android.media.ExifInterface.ORIENTATION_TRANSVERSE
+        val effectiveW = if (isRotated) origH else origW
+        val effectiveH = if (isRotated) origW else origH
+
+        val maxWidth = 1440
+        val maxHeight = 2560
+        var sampleSize = 1
+        while (effectiveW / sampleSize > maxWidth * 2 || effectiveH / sampleSize > maxHeight * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+        }
+        val decoded = resolver.openInputStream(localUri)?.use { input ->
+            android.graphics.BitmapFactory.decodeStream(input, null, decodeOpts)
+        } ?: return null
+
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f); matrix.postScale(-1f, 1f)
+            }
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f); matrix.postScale(-1f, 1f)
+            }
+        }
+
+        val oriented = if (!matrix.isIdentity) {
+            runCatching {
+                android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            }.getOrElse { decoded }
+        } else {
+            decoded
+        }
+        if (oriented !== decoded && !decoded.isRecycled) decoded.recycle()
+
+        val scaleRatio = minOf(
+            1f,
+            maxWidth.toFloat() / oriented.width.toFloat(),
+            maxHeight.toFloat() / oriented.height.toFloat()
+        )
+        val finalBitmap = if (scaleRatio < 0.999f) {
+            val targetW = (oriented.width * scaleRatio).toInt().coerceAtLeast(1)
+            val targetH = (oriented.height * scaleRatio).toInt().coerceAtLeast(1)
+            android.graphics.Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+        } else {
+            oriented
+        }
+        if (finalBitmap !== oriented && !oriented.isRecycled) oriented.recycle()
+
+        return try {
+            val outFile = java.io.File(appContext.cacheDir, "popup_banner_${UUID.randomUUID()}.jpg")
+            java.io.FileOutputStream(outFile).use { fos ->
+                finalBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, fos)
+                fos.flush()
+            }
+            outFile.takeIf { it.exists() && it.length() > 0L }
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "HD banner JPEG write failed: ${e.message}")
+            null
+        } finally {
+            if (!finalBitmap.isRecycled) finalBitmap.recycle()
+        }
+    }
+
+    /**
      * Uploads a real user-picked Image or Video for Direct Chats & State/District Regional Groups.
      * - Images: Firebase Storage first, with compressed JPEG data URI fallback (< 220KB).
      * - Videos: Real Firebase Storage upload (`video/mp4`) with strict size check (no fake/demo fallback).
@@ -3111,29 +3323,67 @@ class FirebaseSamajRepository(context: Context) {
     fun observePopupBannerConfig(): Flow<AppOpenPopupBannerConfig> =
         db.collection("admin_config").document("popup_banner").snapshots()
             .map { doc ->
-                if (!doc.exists()) AppOpenPopupBannerConfig(isEnabled = false, imageUrl = "", titleHindi = "", descriptionHindi = "", actionButtonTextHindi = "", destinationUrl = "", actionUrlOrTarget = "")
-                else AppOpenPopupBannerConfig(
-                    isEnabled = doc.boolVal("isEnabled", false),
-                    imageUrl = doc.str("imageUrl"),
-                    titleHindi = doc.str("titleHindi"),
-                    descriptionHindi = doc.str("descriptionHindi"),
-                    actionButtonTextHindi = doc.str("actionButtonTextHindi"),
-                    destinationUrl = doc.str("destinationUrl"),
-                    actionUrlOrTarget = doc.str("actionUrlOrTarget"),
-                    lastUpdatedByAdmin = doc.str("lastUpdatedByAdmin", "मुख्य प्रशासक")
-                )
+                if (!doc.exists()) {
+                    AppOpenPopupBannerConfig(
+                        isEnabled = false,
+                        imageUrl = "",
+                        bannerMediaUrl = "",
+                        bannerMediaType = "image",
+                        titleHindi = "",
+                        descriptionHindi = "",
+                        actionButtonTextHindi = "",
+                        destinationUrl = "",
+                        actionUrlOrTarget = ""
+                    )
+                } else {
+                    val mediaUrl = doc.str("bannerMediaUrl").ifBlank { doc.str("imageUrl") }
+                    val mediaType = doc.str("bannerMediaType", "image")
+                        .ifBlank { "image" }
+                        .lowercase(Locale.ROOT)
+                    AppOpenPopupBannerConfig(
+                        isEnabled = doc.boolVal("isEnabled", false),
+                        imageUrl = doc.str("imageUrl").ifBlank {
+                            if (mediaType == "video") "" else mediaUrl
+                        },
+                        bannerMediaUrl = mediaUrl,
+                        bannerMediaType = mediaType,
+                        titleHindi = doc.str("titleHindi"),
+                        descriptionHindi = doc.str("descriptionHindi"),
+                        actionButtonTextHindi = doc.str("actionButtonTextHindi"),
+                        destinationUrl = doc.str("destinationUrl"),
+                        actionUrlOrTarget = doc.str("actionUrlOrTarget"),
+                        lastUpdatedByAdmin = doc.str("lastUpdatedByAdmin", "मुख्य प्रशासक")
+                    )
+                }
             }
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "admin_config/popup_banner")
-                emit(AppOpenPopupBannerConfig(isEnabled = false, imageUrl = "", titleHindi = "", descriptionHindi = "", actionButtonTextHindi = "", destinationUrl = "", actionUrlOrTarget = ""))
+                emit(
+                    AppOpenPopupBannerConfig(
+                        isEnabled = false,
+                        imageUrl = "",
+                        bannerMediaUrl = "",
+                        bannerMediaType = "image",
+                        titleHindi = "",
+                        descriptionHindi = "",
+                        actionButtonTextHindi = "",
+                        destinationUrl = "",
+                        actionUrlOrTarget = ""
+                    )
+                )
             }
 
     suspend fun savePopupBannerConfig(config: AppOpenPopupBannerConfig): Result<Unit> = try {
+        val isVideo = config.isVideoBanner
+        val effectiveMediaUrl = config.effectiveMediaUrl
+        val mediaType = if (isVideo) "video" else "image"
         db.collection("admin_config").document("popup_banner").set(
             mapOf(
                 "isEnabled" to config.isEnabled,
-                "imageUrl" to config.imageUrl,
+                "imageUrl" to if (isVideo) "" else effectiveMediaUrl,
+                "bannerMediaUrl" to effectiveMediaUrl,
+                "bannerMediaType" to mediaType,
                 "titleHindi" to config.titleHindi,
                 "descriptionHindi" to config.descriptionHindi,
                 "actionButtonTextHindi" to config.actionButtonTextHindi,
