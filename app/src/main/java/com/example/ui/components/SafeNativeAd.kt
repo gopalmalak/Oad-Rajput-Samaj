@@ -84,7 +84,15 @@ fun SafeNativeAd(
         return
     }
 
-    var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
+    val fallbackBannerAdUnitId = remember(remoteAdConfig.bannerAdUnitId, context) {
+        SafeAdManager.resolveFallbackBannerAdUnitId()
+    }
+    var hasFailedToLoad by remember(resolvedAdUnitId) {
+        mutableStateOf(SafeAdManager.remainingCooldownMs(resolvedAdUnitId) > 0L)
+    }
+    var showBannerFallback by remember(resolvedAdUnitId) {
+        mutableStateOf(SafeAdManager.remainingCooldownMs(resolvedAdUnitId) > 0L)
+    }
     var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
     val nativeReloadNonce by SafeAdManager.nativeReloadNonceFlow.collectAsState()
@@ -104,10 +112,8 @@ fun SafeNativeAd(
 
     LaunchedEffect(hasFailedToLoad, isAllowed, resolvedAdUnitId) {
         if (hasFailedToLoad && isAllowed) {
-            val waitMs = maxOf(
-                SafeAdManager.AD_FAILURE_COOLDOWN_MS,
-                SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
-            )
+            val remaining = SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            val waitMs = if (remaining > 0L) remaining else SafeAdManager.AD_FAILURE_COOLDOWN_MS
             delay(waitMs)
             if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
                 hasFailedToLoad = false
@@ -130,11 +136,14 @@ fun SafeNativeAd(
             if (acquiredSlot && !slotReleased) {
                 slotReleased = true
                 SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
+            } else {
+                SafeAdManager.recordAdFailureCooldownOnly(resolvedAdUnitId)
             }
         }
-        if (loadedNativeAd == null) {
+        if (loadedNativeAd == null && !hasFailedToLoad) {
             if (!SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
                 hasFailedToLoad = true
+                showBannerFallback = true
             } else {
                 acquiredSlot = true
                 try {
@@ -144,6 +153,7 @@ fun SafeNativeAd(
                             loadedNativeAd?.destroy()
                             loadedNativeAd = nativeAd
                             hasFailedToLoad = false
+                            showBannerFallback = false
                             SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
                         }
                         .withAdListener(object : com.google.android.gms.ads.AdListener() {
@@ -154,9 +164,10 @@ fun SafeNativeAd(
                             override fun onAdFailedToLoad(error: LoadAdError) {
                                 releaseSlotFailure()
                                 hasFailedToLoad = true
+                                showBannerFallback = true
                                 loadedNativeAd = null
                                 SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
-                                Log.w("SafeNativeAd", "Native ad failed to load (${error.code}): ${error.message}")
+                                Log.w("SafeNativeAd", "Native ad failed to load (${error.code}): ${error.message} — falling back to Banner $fallbackBannerAdUnitId")
                             }
                         })
                         .withNativeAdOptions(NativeAdOptions.Builder().build())
@@ -166,7 +177,8 @@ fun SafeNativeAd(
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true
-                    Log.w("SafeNativeAd", "Native ad loader exception: ${t.message}")
+                    showBannerFallback = true
+                    Log.w("SafeNativeAd", "Native ad loader exception: ${t.message} — falling back to Banner")
                 }
             }
         }
@@ -183,8 +195,28 @@ fun SafeNativeAd(
         }
     }
 
-    if (hasFailedToLoad || loadedNativeAd == null) {
-        Box(modifier = modifier.height(0.dp))
+    if (loadedNativeAd == null) {
+        if (showBannerFallback || hasFailedToLoad) {
+            Surface(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .testTag("safe_native_ad_banner_fallback"),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                color = CardPureWhite,
+                shadowElevation = 2.dp
+            ) {
+                SafeBannerAd(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight()
+                        .padding(vertical = 4.dp),
+                    adUnitId = fallbackBannerAdUnitId
+                )
+            }
+        } else {
+            Box(modifier = modifier.height(0.dp))
+        }
         return
     }
 
@@ -318,7 +350,15 @@ fun FullScreenReelNativeAd(
         return
     }
 
-    var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
+    val fallbackBannerAdUnitId = remember(remoteAdConfig.bannerAdUnitId, context) {
+        SafeAdManager.resolveFallbackBannerAdUnitId()
+    }
+    var hasFailedToLoad by remember(resolvedAdUnitId) {
+        mutableStateOf(SafeAdManager.remainingCooldownMs(resolvedAdUnitId) > 0L)
+    }
+    var showBannerFallback by remember(resolvedAdUnitId) {
+        mutableStateOf(SafeAdManager.remainingCooldownMs(resolvedAdUnitId) > 0L)
+    }
     var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
     val nativeReloadNonce by SafeAdManager.nativeReloadNonceFlow.collectAsState()
@@ -338,10 +378,8 @@ fun FullScreenReelNativeAd(
 
     LaunchedEffect(hasFailedToLoad, isAllowed, resolvedAdUnitId) {
         if (hasFailedToLoad && isAllowed) {
-            val waitMs = maxOf(
-                SafeAdManager.AD_FAILURE_COOLDOWN_MS,
-                SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
-            )
+            val remaining = SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            val waitMs = if (remaining > 0L) remaining else SafeAdManager.AD_FAILURE_COOLDOWN_MS
             delay(waitMs)
             if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
                 hasFailedToLoad = false
@@ -364,11 +402,14 @@ fun FullScreenReelNativeAd(
             if (acquiredSlot && !slotReleased) {
                 slotReleased = true
                 SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
+            } else {
+                SafeAdManager.recordAdFailureCooldownOnly(resolvedAdUnitId)
             }
         }
-        if (loadedNativeAd == null) {
+        if (loadedNativeAd == null && !hasFailedToLoad) {
             if (!SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
                 hasFailedToLoad = true
+                showBannerFallback = true
             } else {
                 acquiredSlot = true
                 try {
@@ -378,6 +419,7 @@ fun FullScreenReelNativeAd(
                             loadedNativeAd?.destroy()
                             loadedNativeAd = nativeAd
                             hasFailedToLoad = false
+                            showBannerFallback = false
                             SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
                         }
                         .withAdListener(object : com.google.android.gms.ads.AdListener() {
@@ -388,9 +430,10 @@ fun FullScreenReelNativeAd(
                             override fun onAdFailedToLoad(error: LoadAdError) {
                                 releaseSlotFailure()
                                 hasFailedToLoad = true
+                                showBannerFallback = true
                                 loadedNativeAd = null
                                 SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
-                                Log.w("FullScreenReelNativeAd", "Full-screen native ad failed to load (${error.code}): ${error.message}")
+                                Log.w("FullScreenReelNativeAd", "Full-screen native ad failed to load (${error.code}): ${error.message} — falling back to Banner $fallbackBannerAdUnitId")
                             }
                         })
                         .withNativeAdOptions(NativeAdOptions.Builder().build())
@@ -400,7 +443,8 @@ fun FullScreenReelNativeAd(
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true
-                    Log.w("FullScreenReelNativeAd", "Full-screen native ad loader exception: ${t.message}")
+                    showBannerFallback = true
+                    Log.w("FullScreenReelNativeAd", "Full-screen native ad loader exception: ${t.message} — falling back to Banner")
                 }
             }
         }
@@ -417,8 +461,36 @@ fun FullScreenReelNativeAd(
         }
     }
 
-    if (hasFailedToLoad || loadedNativeAd == null) {
-        Box(modifier = modifier.size(0.dp))
+    if (loadedNativeAd == null) {
+        if (showBannerFallback || hasFailedToLoad) {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .padding(horizontal = 16.dp)
+                    .testTag("fullscreen_reel_native_ad_banner_fallback"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    color = CardPureWhite,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight()
+                ) {
+                    SafeBannerAd(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .padding(vertical = 8.dp),
+                        adUnitId = fallbackBannerAdUnitId
+                    )
+                }
+            }
+        } else {
+            Box(modifier = modifier.size(0.dp))
+        }
         return
     }
 
@@ -550,7 +622,15 @@ fun PostNativeAdCard(
         return
     }
 
-    var hasFailedToLoad by remember(resolvedAdUnitId) { mutableStateOf(false) }
+    val fallbackBannerAdUnitId = remember(remoteAdConfig.bannerAdUnitId, context) {
+        SafeAdManager.resolveFallbackBannerAdUnitId()
+    }
+    var hasFailedToLoad by remember(resolvedAdUnitId) {
+        mutableStateOf(SafeAdManager.remainingCooldownMs(resolvedAdUnitId) > 0L)
+    }
+    var showBannerFallback by remember(resolvedAdUnitId) {
+        mutableStateOf(SafeAdManager.remainingCooldownMs(resolvedAdUnitId) > 0L)
+    }
     var retryTick by remember(resolvedAdUnitId) { mutableIntStateOf(0) }
     var loadedNativeAd by remember(resolvedAdUnitId) { mutableStateOf<NativeAd?>(null) }
     val nativeReloadNonce by SafeAdManager.nativeReloadNonceFlow.collectAsState()
@@ -570,10 +650,8 @@ fun PostNativeAdCard(
 
     LaunchedEffect(hasFailedToLoad, isAllowed, resolvedAdUnitId) {
         if (hasFailedToLoad && isAllowed) {
-            val waitMs = maxOf(
-                SafeAdManager.AD_FAILURE_COOLDOWN_MS,
-                SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
-            )
+            val remaining = SafeAdManager.remainingCooldownMs(resolvedAdUnitId)
+            val waitMs = if (remaining > 0L) remaining else SafeAdManager.AD_FAILURE_COOLDOWN_MS
             delay(waitMs)
             if (isAllowed && SafeAdManager.canRequestAd(resolvedAdUnitId)) {
                 hasFailedToLoad = false
@@ -596,11 +674,14 @@ fun PostNativeAdCard(
             if (acquiredSlot && !slotReleased) {
                 slotReleased = true
                 SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
+            } else {
+                SafeAdManager.recordAdFailureCooldownOnly(resolvedAdUnitId)
             }
         }
-        if (loadedNativeAd == null) {
+        if (loadedNativeAd == null && !hasFailedToLoad) {
             if (!SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
                 hasFailedToLoad = true
+                showBannerFallback = true
             } else {
                 acquiredSlot = true
                 try {
@@ -610,6 +691,7 @@ fun PostNativeAdCard(
                             loadedNativeAd?.destroy()
                             loadedNativeAd = nativeAd
                             hasFailedToLoad = false
+                            showBannerFallback = false
                             SafeAdManager.recordAdSuccess(context, com.example.model.AdType.NATIVE)
                         }
                         .withAdListener(object : com.google.android.gms.ads.AdListener() {
@@ -620,9 +702,10 @@ fun PostNativeAdCard(
                             override fun onAdFailedToLoad(error: LoadAdError) {
                                 releaseSlotFailure()
                                 hasFailedToLoad = true
+                                showBannerFallback = true
                                 loadedNativeAd = null
                                 SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
-                                Log.w("PostNativeAdCard", "Post native ad failed to load (${error.code}): ${error.message}")
+                                Log.w("PostNativeAdCard", "Post native ad failed to load (${error.code}): ${error.message} — falling back to Banner $fallbackBannerAdUnitId")
                             }
                         })
                         .withNativeAdOptions(NativeAdOptions.Builder().build())
@@ -632,7 +715,8 @@ fun PostNativeAdCard(
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true
-                    Log.w("PostNativeAdCard", "Post native ad loader exception: ${t.message}")
+                    showBannerFallback = true
+                    Log.w("PostNativeAdCard", "Post native ad loader exception: ${t.message} — falling back to Banner")
                 }
             }
         }
@@ -649,8 +733,28 @@ fun PostNativeAdCard(
         }
     }
 
-    if (hasFailedToLoad || loadedNativeAd == null) {
-        Box(modifier = modifier.height(0.dp))
+    if (loadedNativeAd == null) {
+        if (showBannerFallback || hasFailedToLoad) {
+            Surface(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .testTag("post_native_ad_banner_fallback"),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp),
+                color = CardPureWhite,
+                shadowElevation = 1.dp
+            ) {
+                SafeBannerAd(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight()
+                        .padding(vertical = 8.dp),
+                    adUnitId = fallbackBannerAdUnitId
+                )
+            }
+        } else {
+            Box(modifier = modifier.height(0.dp))
+        }
         return
     }
 

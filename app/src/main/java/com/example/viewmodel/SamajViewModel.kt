@@ -5692,7 +5692,7 @@ class SamajViewModel : ViewModel() {
         ext: String
     ): java.io.File? {
         return try {
-            val outFile = java.io.File(context.cacheDir, "reel_upload_${java.util.UUID.randomUUID()}.$ext")
+            val outFile = java.io.File(context.cacheDir, "reel_${System.currentTimeMillis()}.$ext")
             val input = context.contentResolver.openInputStream(sourceUri) ?: return null
             input.use { inStream ->
                 java.io.FileOutputStream(outFile).use { outStream ->
@@ -5711,11 +5711,16 @@ class SamajViewModel : ViewModel() {
                     outStream.flush()
                 }
             }
-            outFile.takeIf { it.exists() && it.length() > 0L }
+            if (outFile.exists() && outFile.length() > 0L) {
+                outFile
+            } else {
+                runCatching { outFile.delete() }
+                null
+            }
         } catch (e: IllegalArgumentException) {
             throw e
         } catch (t: Throwable) {
-            Log.w("SamajViewModel", "Temp video copy fallback warning: ${t.message}")
+            Log.w("SamajViewModel", "Temp video copy warning: ${t.message}")
             null
         }
     }
@@ -5847,28 +5852,51 @@ class SamajViewModel : ViewModel() {
 
                     if (isVideo) {
                         finalMediaType = "VIDEO"
+                        val pathHint = localUri.path.orEmpty()
                         val videoMime = resolvedMime.takeIf { it.startsWith("video/", ignoreCase = true) }
-                            ?: "video/mp4"
+                            ?: when {
+                                pathHint.endsWith(".webm", ignoreCase = true) -> "video/webm"
+                                pathHint.endsWith(".3gp", ignoreCase = true) -> "video/3gpp"
+                                pathHint.endsWith(".mov", ignoreCase = true) -> "video/quicktime"
+                                else -> "video/mp4"
+                            }
                         val ext = when {
                             videoMime.contains("webm", ignoreCase = true) -> "webm"
                             videoMime.contains("3gpp", ignoreCase = true) -> "3gp"
                             videoMime.contains("quicktime", ignoreCase = true) -> "mov"
                             else -> "mp4"
                         }
-                        if (appCtx != null && localUri.scheme.equals("content", ignoreCase = true)) {
+                        val verifiedTempFile: java.io.File = if (localUri.scheme.equals("file", ignoreCase = true)) {
+                            val localFile = java.io.File(pathHint)
+                            if (!localFile.exists() || localFile.length() <= 0L) {
+                                throw IllegalStateException("वीडियो फ़ाइल उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।")
+                            }
+                            if (appCtx != null && localFile.absolutePath.startsWith(appCtx.cacheDir.absolutePath)) {
+                                tempVideoFile = localFile
+                            }
+                            localFile
+                        } else {
+                            if (appCtx == null) {
+                                throw IllegalStateException("ऐप संदर्भ उपलब्ध नहीं है। कृपया पुनः प्रयास करें।")
+                            }
                             val fileSize = runCatching {
                                 appCtx.contentResolver.openAssetFileDescriptor(localUri, "r")?.use { it.length } ?: -1L
                             }.getOrDefault(-1L)
                             if (fileSize > 150L * 1024L * 1024L) {
                                 throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
                             }
-                            tempVideoFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val copied = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                 copyUriToTempVideoFile(appCtx, localUri, ext)
                             }
+                            if (copied == null || !copied.exists() || copied.length() <= 0L) {
+                                throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया गैलरी से वीडियो दोबारा चुनें।")
+                            }
+                            tempVideoFile = copied
+                            copied
                         }
-                        val uploadUri = tempVideoFile?.let { android.net.Uri.fromFile(it) } ?: localUri
-                        val storageRef = com.google.firebase.storage.FirebaseStorage.getInstance().reference
-                            .child("reels/videos/$uid/${java.util.UUID.randomUUID()}.$ext")
+                        val uploadUri = android.net.Uri.fromFile(verifiedTempFile)
+                        val videoRef = com.google.firebase.storage.FirebaseStorage.getInstance().reference
+                            .child("reels/videos/${uid}_${System.currentTimeMillis()}.$ext")
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
                             .build()
@@ -5878,7 +5906,7 @@ class SamajViewModel : ViewModel() {
                                 reelUploadStatusLabel = "वीडियो अपलोड हो रहा है..."
                             )
                         }
-                        val uploadTask = storageRef.putFile(uploadUri, metadata)
+                        val uploadTask = videoRef.putFile(uploadUri, metadata)
                         uploadTask.addOnProgressListener { snap ->
                             val total = snap.totalByteCount
                             if (total > 0L) {
@@ -5892,8 +5920,24 @@ class SamajViewModel : ViewModel() {
                                 }
                             }
                         }
-                        uploadTask.await()
-                        val downloadUrl = storageRef.downloadUrl.await().toString()
+                        val uploadSnapshot = uploadTask.await()
+                        if (uploadSnapshot.error != null) {
+                            throw uploadSnapshot.error!!
+                        }
+                        if (uploadSnapshot.totalByteCount > 0L && uploadSnapshot.bytesTransferred < uploadSnapshot.totalByteCount) {
+                            throw IllegalStateException("वीडियो अपलोड अधूरा रह गया। कृपया पुनः प्रयास करें।")
+                        }
+                        val downloadUrl = try {
+                            videoRef.downloadUrl.await().toString()
+                        } catch (se: com.google.firebase.storage.StorageException) {
+                            if (se.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND) {
+                                Log.w("SamajViewModel", "Retrying downloadUrl once after brief propagation delay for ${videoRef.path} (bucket=${videoRef.bucket})")
+                                kotlinx.coroutines.delay(500L)
+                                videoRef.downloadUrl.await().toString()
+                            } else {
+                                throw se
+                            }
+                        }
                         if (downloadUrl.isBlank()) {
                             throw IllegalStateException("वीडियो का डाउनलोड लिंक प्राप्त नहीं हुआ।")
                         }
@@ -6005,7 +6049,10 @@ class SamajViewModel : ViewModel() {
                 onUploadFailure(errMsg)
             } finally {
                 tempVideoFile?.let { file ->
-                    runCatching { if (file.exists()) file.delete() }
+                    val cacheRoot = appContextRef?.cacheDir?.absolutePath
+                    if (cacheRoot != null && file.absolutePath.startsWith(cacheRoot)) {
+                        runCatching { if (file.exists()) file.delete() }
+                    }
                 }
             }
         }

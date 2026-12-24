@@ -82,6 +82,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.R
 import com.example.model.SamajMember
 import com.example.ui.components.CommunityGuidelinesAgreementCheckbox
@@ -511,19 +514,86 @@ private fun _CreateReelForm(
     var creativeOverlay by remember { mutableStateOf(MediaCreativeOverlayConfig()) }
 
     val pickerContext = androidx.compose.ui.platform.LocalContext.current
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    var isPreparingVideo by remember { mutableStateOf(false) }
+    var localPrepareError by remember { mutableStateOf<String?>(null) }
+
     val reelMediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             onClearError()
+            localPrepareError = null
             runCatching {
                 pickerContext.contentResolver.takePersistableUriPermission(
                     uri,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            selectedReelMediaUri = uri.toString()
-            useMaaJasmaPhoto = false
+            val mimeType = runCatching {
+                pickerContext.contentResolver.getType(uri)
+            }.getOrNull().orEmpty()
+            val isVideo = mimeType.startsWith("video/", ignoreCase = true) ||
+                com.example.ui.components.isVideoMediaUrl(uri.toString(), mimeType, pickerContext)
+
+            if (isVideo && uri.scheme.equals("content", ignoreCase = true)) {
+                isPreparingVideo = true
+                useMaaJasmaPhoto = false
+                val ext = when {
+                    mimeType.contains("webm", ignoreCase = true) -> "webm"
+                    mimeType.contains("3gpp", ignoreCase = true) -> "3gp"
+                    mimeType.contains("quicktime", ignoreCase = true) -> "mov"
+                    else -> "mp4"
+                }
+                coroutineScope.launch {
+                    val copyResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val tempFile = java.io.File(
+                                pickerContext.cacheDir,
+                                "reel_${System.currentTimeMillis()}.$ext"
+                            )
+                            val inputStream = pickerContext.contentResolver.openInputStream(uri)
+                                ?: throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी।")
+                            inputStream.use { input ->
+                                java.io.FileOutputStream(tempFile).use { output ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    var totalBytes = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read <= 0) break
+                                        totalBytes += read
+                                        if (totalBytes > 150L * 1024L * 1024L) {
+                                            runCatching { tempFile.delete() }
+                                            throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                                        }
+                                        output.write(buffer, 0, read)
+                                    }
+                                    output.flush()
+                                }
+                            }
+                            if (!tempFile.exists() || tempFile.length() <= 0L) {
+                                runCatching { tempFile.delete() }
+                                throw IllegalStateException("वीडियो कॉपी अधूरी रही। कृपया दूसरा वीडियो चुनें।")
+                            }
+                            android.net.Uri.fromFile(tempFile).toString()
+                        }
+                    }
+                    isPreparingVideo = false
+                    copyResult
+                        .onSuccess { localFileUri ->
+                            selectedReelMediaUri = localFileUri
+                            localPrepareError = null
+                        }
+                        .onFailure { err ->
+                            selectedReelMediaUri = null
+                            localPrepareError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "वीडियो तैयार करने में त्रुटि हुई। कृपया दोबारा चुनें।"
+                        }
+                }
+            } else {
+                selectedReelMediaUri = uri.toString()
+                useMaaJasmaPhoto = false
+            }
         }
     }
 
@@ -536,13 +606,33 @@ private fun _CreateReelForm(
             config = creativeOverlay,
             onConfigChange = { creativeOverlay = it },
             onPickMediaClick = {
-                runCatching {
-                    reelMediaPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                    )
+                if (!isUploading && !isPreparingVideo) {
+                    runCatching {
+                        reelMediaPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    }
                 }
             },
-            onRemoveMediaClick = { selectedReelMediaUri = null },
+            onRemoveMediaClick = {
+                if (!isUploading) {
+                    selectedReelMediaUri?.let { oldUri ->
+                        if (oldUri.startsWith("file://")) {
+                            runCatching {
+                                val path = android.net.Uri.parse(oldUri).path
+                                if (!path.isNullOrBlank()) {
+                                    val f = java.io.File(path)
+                                    if (f.exists() && f.absolutePath.startsWith(pickerContext.cacheDir.absolutePath)) {
+                                        f.delete()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    selectedReelMediaUri = null
+                    localPrepareError = null
+                }
+            },
             enableMusicPicker = true,
             testTagPrefix = "reel_editor"
         )
@@ -591,6 +681,35 @@ private fun _CreateReelForm(
             onAcceptedChange = { acceptedGuidelines = it },
             testTag = "community_guidelines_reel_checkbox"
         )
+
+        if (isPreparingVideo) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SoftGoldCream,
+                border = BorderStroke(1.dp, HeritageGold),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "वीडियो तैयार किया जा रहा है...",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                    LinearProgressIndicator(
+                        color = SaffronPrimary,
+                        trackColor = CardPureWhite,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                }
+            }
+        }
 
         if (isUploading) {
             val pct = (uploadProgress * 100f).toInt().coerceIn(0, 100)
@@ -643,7 +762,8 @@ private fun _CreateReelForm(
             }
         }
 
-        if (!uploadError.isNullOrBlank()) {
+        val combinedError = localPrepareError?.takeIf { it.isNotBlank() } ?: uploadError
+        if (!combinedError.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xFFFFEBEE),
@@ -658,13 +778,16 @@ private fun _CreateReelForm(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "⚠️ $uploadError",
+                        text = "⚠️ $combinedError",
                         color = Color(0xFFC62828),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = onClearError) {
+                    IconButton(onClick = {
+                        localPrepareError = null
+                        onClearError()
+                    }) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "त्रुटि हटाएं",
@@ -694,14 +817,15 @@ private fun _CreateReelForm(
 
             Button(
                 onClick = {
-                    if (isUploading) return@Button
+                    if (isUploading || isPreparingVideo) return@Button
+                    localPrepareError = null
                     onClearError()
                     val cleanTitle = reelTitle.trim().ifBlank { "ओड राजपूत समाज रील" }
                     val cleanCaption = reelCaption.trim().ifBlank { "॥ जय माता जसमा ओडन ॥" }
                     val resolvedTrackLabel = creativeOverlay.audioTrackName.ifBlank { "ओरिजिनल ऑडियो" }
                     onSubmit(cleanTitle, cleanCaption, resolvedTrackLabel, visualThemeId, useMaaJasmaPhoto, selectedReelMediaUri, creativeOverlay)
                 },
-                enabled = acceptedGuidelines && !isUploading,
+                enabled = acceptedGuidelines && !isUploading && !isPreparingVideo,
                 modifier = Modifier
                     .weight(1.5f)
                     .height(48.dp)
@@ -712,7 +836,11 @@ private fun _CreateReelForm(
                 Icon(Icons.Default.Movie, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isUploading) "अपलोड हो रहा है..." else "रील डालें",
+                    text = when {
+                        isUploading -> "अपलोड हो रहा है..."
+                        isPreparingVideo -> "तैयार हो रहा है..."
+                        else -> "रील डालें"
+                    },
                     fontWeight = FontWeight.Bold
                 )
             }

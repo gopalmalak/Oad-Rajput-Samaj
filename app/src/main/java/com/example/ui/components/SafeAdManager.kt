@@ -56,7 +56,8 @@ object SafeAdManager {
     private val retryCount = AtomicInteger(0)
     private val isRetryScheduled = AtomicBoolean(false)
 
-    const val AD_FAILURE_COOLDOWN_MS = 45_000L
+    const val AD_FAILURE_COOLDOWN_MS = 60_000L
+    const val DEFAULT_PROD_BANNER_FALLBACK_ID = "ca-app-pub-4698236314295289/3477657995"
     private const val RETRY_BACKOFF_MS = AD_FAILURE_COOLDOWN_MS
 
     private val adUnitLastFailureMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -94,6 +95,12 @@ object SafeAdManager {
         val key = adUnitId.trim()
         if (key.isEmpty()) return
         adUnitInFlight.remove(key)
+        adUnitLastFailureMs[key] = System.currentTimeMillis()
+    }
+
+    fun recordAdFailureCooldownOnly(adUnitId: String) {
+        val key = adUnitId.trim()
+        if (key.isEmpty()) return
         adUnitLastFailureMs[key] = System.currentTimeMillis()
     }
 
@@ -252,6 +259,11 @@ object SafeAdManager {
         val explicit = explicitId?.trim().orEmpty()
         if (AdConfig.isValidAdUnitId(explicit)) return explicit
         return AdConfig.getBannerAdUnitId()
+    }
+
+    fun resolveFallbackBannerAdUnitId(): String {
+        val resolved = resolveBannerAdUnitId()
+        return if (AdConfig.isValidAdUnitId(resolved)) resolved else DEFAULT_PROD_BANNER_FALLBACK_ID
     }
 
     fun resolveInterstitialAdUnitId(): String {
@@ -495,7 +507,7 @@ object SafeAdManager {
                                 AdRequest.ERROR_CODE_INTERNAL_ERROR -> "Internal/Throttle (कोड ${loadAdError.code})"
                                 else -> "कोड ${loadAdError.code}: ${loadAdError.message}"
                             }
-                            onStatusToast?.invoke("⚠️ टेस्ट-लोड विफल — $reason (45 सेकंड बाद पुनः प्रयास होगा)")
+                            onStatusToast?.invoke("⚠️ टेस्ट-लोड विफल — $reason (60 सेकंड बाद पुनः प्रयास होगा)")
                             scheduleInterstitialRetry(appContext, interId)
                         }
                     }
