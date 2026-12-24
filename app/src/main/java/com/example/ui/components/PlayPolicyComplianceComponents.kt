@@ -210,7 +210,7 @@ fun UgcThreeDotsMenuButton(
                             color = AlertCrimson
                         )
                         Text(
-                            text = "स्पैम, अभद्र भाषा, अनुचित मीडिया या फर्जी प्रोफाइल",
+                            text = "बाल सुरक्षा (CSAE), स्पैम, अभद्र भाषा, अनुचित मीडिया या फर्जी प्रोफाइल",
                             fontSize = 10.5.sp,
                             color = TextMutedBrown
                         )
@@ -342,10 +342,23 @@ fun UgcThreeDotsMenuButton(
             onDismiss = { showReportDialog = false },
             onConfirmReport = { selectedReason ->
                 showReportDialog = false
-                onReportSubmitted(selectedReason)
+                val isCsaeReport = selectedReason.contains("Child Safety", ignoreCase = true) ||
+                    selectedReason.contains("CSAE", ignoreCase = true) ||
+                    selectedReason.contains("बच्चों की सुरक्षा")
+                val escalatedReason = if (isCsaeReport && !selectedReason.startsWith("[URGENT CSAE")) {
+                    "[URGENT CSAE • सर्वोच्च प्राथमिकता] $selectedReason"
+                } else {
+                    selectedReason
+                }
+                onReportSubmitted(escalatedReason)
+                val toastMessage = if (isCsaeReport) {
+                    "🚨 बच्चों की सुरक्षा (CSAE) की रिपोर्ट सर्वोच्च प्राथमिकता पर सुपर एडमिन टीम को भेज दी गई है।"
+                } else {
+                    "धन्यवाद, आपकी रिपोर्ट एडमिन टीम को भेज दी गई है।"
+                }
                 Toast.makeText(
                     context,
-                    "धन्यवाद, आपकी रिपोर्ट एडमिन टीम को भेज दी गई है।",
+                    toastMessage,
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -446,6 +459,7 @@ fun ReportAbuseDialog(
     onConfirmReport: (String) -> Unit
 ) {
     val reasons = listOf(
+        "Child Safety / CSAE Violation (बच्चों की सुरक्षा का उल्लंघन)",
         "स्पैम या भ्रामक प्रचार (Spam)",
         "सरकारी चिह्न/मुहर का दुरुपयोग या सरकारी प्रतिरूपण (Govt Seal / Impersonation)",
         "भ्रामक या गैर-कानूनी सामग्री (Deceptive / Illegal Content)",
@@ -529,6 +543,7 @@ fun ReportAbuseDialog(
 
                 reasons.forEachIndexed { index, reason ->
                     val isSelected = selectedReason == reason
+                    val isCsaeOption = index == 0
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -537,10 +552,19 @@ fun ReportAbuseDialog(
                             .clickable { selectedReason = reason }
                             .testTag("report_reason_option_$index"),
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) SoftGoldCream else IvoryBackground,
+                        color = when {
+                            isCsaeOption && isSelected -> Color(0xFFFFEBEE)
+                            isCsaeOption -> Color(0xFFFFF5F5)
+                            isSelected -> SoftGoldCream
+                            else -> IvoryBackground
+                        },
                         border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) SaffronPrimary else HeritageGold.copy(alpha = 0.6f)
+                            width = if (isSelected || isCsaeOption) 1.5.dp else 1.dp,
+                            color = when {
+                                isCsaeOption -> AlertCrimson
+                                isSelected -> SaffronPrimary
+                                else -> HeritageGold.copy(alpha = 0.6f)
+                            }
                         )
                     ) {
                         Row(
@@ -550,14 +574,16 @@ fun ReportAbuseDialog(
                             RadioButton(
                                 selected = isSelected,
                                 onClick = { selectedReason = reason },
-                                colors = RadioButtonDefaults.colors(selectedColor = SaffronPrimary)
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = if (isCsaeOption) AlertCrimson else SaffronPrimary
+                                )
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = reason,
                                 fontSize = 12.5.sp,
-                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                color = TextDarkBrown
+                                fontWeight = if (isSelected || isCsaeOption) FontWeight.ExtraBold else FontWeight.Medium,
+                                color = if (isCsaeOption) AlertCrimson else TextDarkBrown
                             )
                         }
                     }
@@ -898,7 +924,7 @@ fun PrivacyPolicyAndTermsDialog(
                                     fontSize = 15.5.sp
                                 )
                                 Text(
-                                    text = "Privacy Policy & Terms of Service • Oad Rajput Samaj",
+                                    text = "Privacy, Terms & Child Safety • Oad Rajput Samaj (DmGm)",
                                     color = SoftGoldCream,
                                     fontSize = 11.sp
                                 )
@@ -960,6 +986,15 @@ fun PrivacyPolicyAndTermsDialog(
                         badgeTitle = "5. अकाउंट एवं डेटा स्थायी रूप से डिलीट करने का अधिकार (Account & Data Deletion Right)",
                         bodyHindi = "• Google Play Data Safety नीति के अंतर्गत प्रत्येक सदस्य को किसी भी समय अपना अकाउंट और संपूर्ण व्यक्तिगत डेटा हटाने का पूर्ण अधिकार है।\n" +
                             "• आप 'प्रोफाइल व बायो-डाटा' स्क्रीन में जाकर '⚠️ मेरा अकाउंट एवं डेटा डिलीट करें' बटन दबाकर अपना बायो-डाटा, पोस्ट्स और चैट तुरंत स्थायी रूप से डिलीट कर सकते हैं।"
+                    )
+
+                    _PolicySectionBlock(
+                        badgeTitle = "6. बाल सुरक्षा मानक एवं CSAE शून्य-सहिष्णुता नीति (Child Safety Standards & CSAE Policy)",
+                        bodyHindi = "• Oad Rajput Samaj (डेवलपर: DmGm) बाल यौन शोषण एवं दुर्व्यवहार (CSAE) तथा CSAM के विरुद्ध सख्त शून्य-सहिष्णुता नीति (Zero-Tolerance Policy) का पालन करता है।\n" +
+                            "• 18 वर्ष से कम उम्र के किसी भी बच्चे से संबंधित अनुचित सामग्री, ग्रूमिंग, उत्पीड़न या शोषण को किसी भी पोस्ट, रील, स्टोरी, कमेंट, चैट या प्रोफाइल में बिल्कुल बर्दाश्त नहीं किया जाएगा।\n" +
+                            "• रिपोर्ट कैसे करें: किसी भी सामग्री या यूज़र के ⋮ मेनू → '🚨 रिपोर्ट करें' → 'Child Safety / CSAE Violation (बच्चों की सुरक्षा का उल्लंघन)' चुनकर तुरंत सर्वोच्च प्राथमिकता पर रिपोर्ट करें।\n" +
+                            "• त्वरित कार्रवाई: पुष्टि होने पर सुपर एडमिन द्वारा ऐसी सामग्री को तुरंत स्थायी रूप से हटाया जाता है, दोषी खाते को बैन किया जाता है और कानून अनुसार संबंधित कानूनी अधिकारियों (cybercrime.gov.in / POCSO एजेंसियों) को सूचना दी जाती है।\n" +
+                            "• बाल सुरक्षा प्रतिनिधि संपर्क (Child Safety Contact): gopalmalak71@gmail.com (DmGm) — गंभीर शिकायतों पर 24 घंटे के भीतर कार्रवाई।"
                     )
                 }
 
@@ -1074,7 +1109,7 @@ fun CommunityGuidelinesAgreementCheckbox(
                     color = RoyalMaroon
                 )
                 Text(
-                    text = "अभद्र, भ्रामक, गैर-कानूनी सामग्री या सरकारी चिह्न/मुहर के दुरुपयोग पर सामग्री हटाई जाएगी व खाता ब्लॉक होगा।",
+                    text = "बाल सुरक्षा (CSAE), अभद्र, भ्रामक, गैर-कानूनी सामग्री या सरकारी चिह्न/मुहर के दुरुपयोग पर सामग्री तुरंत हटाई जाएगी व खाता स्थायी रूप से ब्लॉक होगा।",
                     fontSize = 10.5.sp,
                     color = TextMutedBrown
                 )

@@ -799,7 +799,15 @@ fun FullScreenStoryViewerDialog(
                                 targetContentLabel = "स्टोरी: ${cleanStoryTitle.ifBlank { currentStory.authorName }}",
                                 targetUserName = currentStory.authorName,
                                 onReportSubmitted = { reason ->
-                                    onReportStory?.invoke(currentStory, reason)
+                                    val isCsae = reason.contains("Child Safety", ignoreCase = true) ||
+                                        reason.contains("CSAE", ignoreCase = true) ||
+                                        reason.contains("बच्चों की सुरक्षा")
+                                    val flaggedReason = if (isCsae && !reason.startsWith("[URGENT CSAE")) {
+                                        "[URGENT CSAE • सर्वोच्च प्राथमिकता] $reason"
+                                    } else {
+                                        reason
+                                    }
+                                    onReportStory?.invoke(currentStory, flaggedReason)
                                 },
                                 onBlockUserConfirmed = {
                                     onBlockStoryAuthor?.invoke(currentStory)
@@ -1241,7 +1249,17 @@ fun SocialTimelinePostCard(
             UgcThreeDotsMenuButton(
                 targetContentLabel = "पोस्ट: ${post.bannerTitleHindi}",
                 targetUserName = post.authorName,
-                onReportSubmitted = onReportPost,
+                onReportSubmitted = { reason ->
+                    val isCsae = reason.contains("Child Safety", ignoreCase = true) ||
+                        reason.contains("CSAE", ignoreCase = true) ||
+                        reason.contains("बच्चों की सुरक्षा")
+                    val flaggedReason = if (isCsae && !reason.startsWith("[URGENT CSAE")) {
+                        "[URGENT CSAE • सर्वोच्च प्राथमिकता] $reason"
+                    } else {
+                        reason
+                    }
+                    onReportPost(flaggedReason)
+                },
                 onBlockUserConfirmed = onBlockPostAuthor,
                 iconTint = RoyalMaroon,
                 testTagPrefix = "post_ugc_menu_${post.id}",
@@ -2044,7 +2062,17 @@ private fun _SingleReelFullScreenPage(
             UgcThreeDotsMenuButton(
                 targetContentLabel = "रील: ${reel.reelTitleHindi}",
                 targetUserName = reel.authorName,
-                onReportSubmitted = onReportReel,
+                onReportSubmitted = { reason ->
+                    val isCsae = reason.contains("Child Safety", ignoreCase = true) ||
+                        reason.contains("CSAE", ignoreCase = true) ||
+                        reason.contains("बच्चों की सुरक्षा")
+                    val flaggedReason = if (isCsae && !reason.startsWith("[URGENT CSAE")) {
+                        "[URGENT CSAE • सर्वोच्च प्राथमिकता] $reason"
+                    } else {
+                        reason
+                    }
+                    onReportReel(flaggedReason)
+                },
                 onBlockUserConfirmed = onBlockReelAuthor,
                 iconTint = Color.White,
                 containerColor = Color.Black.copy(alpha = 0.42f),
@@ -2599,7 +2627,15 @@ fun SocialCommentsBottomSheet(
                                                 targetContentLabel = "कमेंट: \"${comment.text.take(35)}\"",
                                                 targetUserName = comment.authorName,
                                                 onReportSubmitted = { reason ->
-                                                    onReportComment(comment, reason)
+                                                    val isCsae = reason.contains("Child Safety", ignoreCase = true) ||
+                                                        reason.contains("CSAE", ignoreCase = true) ||
+                                                        reason.contains("बच्चों की सुरक्षा")
+                                                    val flaggedReason = if (isCsae && !reason.startsWith("[URGENT CSAE")) {
+                                                        "[URGENT CSAE • सर्वोच्च प्राथमिकता] $reason"
+                                                    } else {
+                                                        reason
+                                                    }
+                                                    onReportComment(comment, flaggedReason)
                                                 },
                                                 onBlockUserConfirmed = {
                                                     locallyBlockedCommentAuthors = locallyBlockedCommentAuthors + comment.authorName
