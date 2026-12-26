@@ -12,6 +12,8 @@ import com.example.model.AdminEnterpriseSampleRepository
 import com.example.model.AdminExportDatasetType
 import com.example.model.AdminExportFormat
 import com.example.model.AdminPromptPreviewConfig
+import com.example.data.CreatorMetricsListenerHandles
+import com.example.data.CreatorMetricsRepository
 import com.example.data.RealtimeEventType
 import com.example.data.RealtimeSyncEvent
 import com.example.data.RealtimeWebSocketManager
@@ -967,19 +969,7 @@ class SamajViewModel : ViewModel() {
     private val localRecentContentViews: ConcurrentHashMap<String, Long> = ConcurrentHashMap()
 
     @Transient
-    private var creatorMetricsListener: ListenerRegistration? = null
-
-    @Transient
-    private var monetizationRequestListener: ListenerRegistration? = null
-
-    @Transient
-    private var monetizationConfigListener: ListenerRegistration? = null
-
-    @Transient
-    private var myPayoutRequestsListener: ListenerRegistration? = null
-
-    @Transient
-    private var brandCollabsListener: ListenerRegistration? = null
+    private val creatorMetricsHandles = CreatorMetricsListenerHandles()
 
     @Transient
     private var adminMonetizationRequestsListener: ListenerRegistration? = null
@@ -1221,12 +1211,6 @@ class SamajViewModel : ViewModel() {
     @Transient
     private var hasExitedAdminDashboardToUserApp: Boolean = false
 
-    private fun adminExitPrefs(context: android.content.Context?) =
-        context?.applicationContext?.getSharedPreferences("admin_dashboard_prefs", android.content.Context.MODE_PRIVATE)
-
-    private fun adminExitPrefKey(uid: String?): String =
-        "super_admin_exited_to_user_app_${uid?.takeIf { it.isNotBlank() } ?: AUTHORIZED_SUPER_ADMIN_UID}"
-
     private fun setAdminExitedToUserApp(
         exited: Boolean,
         context: android.content.Context? = appContextRef,
@@ -1236,17 +1220,12 @@ class SamajViewModel : ViewModel() {
         val resolvedUid = uid?.takeIf { it.isNotBlank() }
             ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: _uiState.value.firebaseAuthUid?.takeIf { it.isNotBlank() }
-        runCatching {
-            val prefs = adminExitPrefs(context) ?: return@runCatching
-            val editor = prefs.edit()
-            if (exited) {
-                editor.putBoolean(adminExitPrefKey(resolvedUid), true)
-            } else {
-                editor.remove(adminExitPrefKey(resolvedUid))
-                editor.remove(adminExitPrefKey(AUTHORIZED_SUPER_ADMIN_UID))
-            }
-            editor.apply()
-        }
+        SuperAdminSessionHelper.persistExitFlag(
+            context = context,
+            uid = resolvedUid,
+            fallbackUid = AUTHORIZED_SUPER_ADMIN_UID,
+            exited = exited
+        )
     }
 
     private fun hasAdminExitedToUserApp(
@@ -1257,9 +1236,11 @@ class SamajViewModel : ViewModel() {
         val resolvedUid = uid?.takeIf { it.isNotBlank() }
             ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: _uiState.value.firebaseAuthUid?.takeIf { it.isNotBlank() }
-        val persisted = runCatching {
-            adminExitPrefs(context)?.getBoolean(adminExitPrefKey(resolvedUid), false) ?: false
-        }.getOrDefault(false)
+        val persisted = SuperAdminSessionHelper.readExitFlag(
+            context = context,
+            uid = resolvedUid,
+            fallbackUid = AUTHORIZED_SUPER_ADMIN_UID
+        )
         if (persisted) {
             hasExitedAdminDashboardToUserApp = true
         }
@@ -3116,16 +3097,7 @@ class SamajViewModel : ViewModel() {
         bioDataGateFetchJob?.cancel()
         bioDataGateFetchJob = null
         bioDataGateCheckedUid = null
-        creatorMetricsListener?.remove()
-        creatorMetricsListener = null
-        monetizationRequestListener?.remove()
-        monetizationRequestListener = null
-        monetizationConfigListener?.remove()
-        monetizationConfigListener = null
-        myPayoutRequestsListener?.remove()
-        myPayoutRequestsListener = null
-        brandCollabsListener?.remove()
-        brandCollabsListener = null
+        creatorMetricsHandles.clear()
         adminMonetizationRequestsListener?.remove()
         adminMonetizationRequestsListener = null
         adminPayoutRequestsListener?.remove()
@@ -4770,91 +4742,31 @@ class SamajViewModel : ViewModel() {
     private fun _grantSuperAdminSession(
         adminIdentifier: String,
         role: AdminRole = AdminRole.SUPER_ADMIN,
-        stateHindi: String = "संपूर्ण भारत (All India)",
-        districtHindi: String = "समस्त जिले (All Districts)",
+        stateHindi: String = SuperAdminSessionPayload.ALL_INDIA_LABEL,
+        districtHindi: String = SuperAdminSessionPayload.ALL_DISTRICTS_LABEL,
         message: String
     ) {
         cancelOtpResendTimer(clearLastPhone = true)
         adminFailedLoginAttempts = 0
         adminLoginLockedUntilMillis = 0L
-        val effectiveRole = if (role == AdminRole.NONE) AdminRole.SUPER_ADMIN else role
-        val resolvedState = stateHindi.ifBlank { "संपूर्ण भारत (All India)" }
-        val resolvedDistrict = districtHindi.ifBlank { "समस्त जिले (All Districts)" }
         val currentUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        val payload = SuperAdminSessionPayload(
+            adminIdentifier = adminIdentifier,
+            role = role,
+            stateHindi = stateHindi,
+            districtHindi = districtHindi,
+            currentUid = currentUid,
+            message = message
+        )
         setAdminExitedToUserApp(exited = false, uid = currentUid)
-        clearAdminLoginInputsState()
-        applyAdminSessionControlState(effectiveRole, resolvedState, resolvedDistrict, currentUid)
-        applyAdminSessionAuthState(currentUid, adminIdentifier, message)
+        _uiState.update { state -> SuperAdminSessionHelper.applySessionGrant(state, payload) }
         logAnalyticsEvent(
             name = "user_login",
             params = mapOf(
                 "method" to "admin",
-                "role" to effectiveRole.name
+                "role" to payload.effectiveRole.name
             )
         )
-    }
-
-    private fun clearAdminLoginInputsState() {
-        _uiState.update { state ->
-            state.copy(
-                onboarding = state.onboarding.copy(
-                    isAuthenticatingAdminEmail = false,
-                    adminLoginEmailInput = "",
-                    adminLoginPasswordInput = "",
-                    showAdminEmailLoginDialog = false,
-                    isAdminLoginModeOnOtpScreen = false
-                ),
-                adminEmailAuthError = null
-            )
-        }
-    }
-
-    private fun applyAdminSessionControlState(
-        role: AdminRole,
-        stateHindi: String,
-        districtHindi: String,
-        currentUid: String?
-    ) {
-        _uiState.update { state ->
-            state.copy(
-                currentUser = state.currentUser.copy(
-                    adminRole = role,
-                    adminState = stateHindi,
-                    adminDistrict = districtHindi
-                ),
-                adminControl = state.adminControl.copy(
-                    isAdminLoggedIn = true,
-                    isShowingAdminDashboard = true,
-                    adminRole = role,
-                    adminState = stateHindi,
-                    adminDistrict = districtHindi,
-                    verifiedSuperAdminUid = if (role == AdminRole.SUPER_ADMIN && !currentUid.isNullOrBlank()) {
-                        currentUid
-                    } else {
-                        state.verifiedSuperAdminUid
-                    }
-                )
-            )
-        }
-    }
-
-    private fun applyAdminSessionAuthState(
-        currentUid: String?,
-        adminIdentifier: String,
-        message: String
-    ) {
-        _uiState.update { state ->
-            state.copy(
-                auth = state.auth.copy(
-                    firebaseAuthUid = currentUid ?: state.firebaseAuthUid,
-                    firebaseAuthPhoneOrEmail = adminIdentifier,
-                    isShowingLoginScreen = false,
-                    isOtpStep = false
-                ),
-                loginError = null,
-                statusBannerMessage = message
-            )
-        }
     }
 
     /**
@@ -4868,33 +4780,24 @@ class SamajViewModel : ViewModel() {
     ) {
         val currentAuthUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
         val currentAuthEmail = runCatching { Firebase.auth.currentUser?.email?.trim()?.lowercase() }.getOrNull()
-        val isSuperAdmin = _uiState.value.isAdminLoggedIn &&
-                _uiState.value.adminRole == AdminRole.SUPER_ADMIN &&
-                currentAuthUid == AUTHORIZED_SUPER_ADMIN_UID &&
-                currentAuthEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)
-
+        val isSuperAdmin = SuperAdminSessionHelper.isAuthorizedSuperAdmin(
+            isAdminLoggedIn = _uiState.value.isAdminLoggedIn,
+            adminRole = _uiState.value.adminRole,
+            authUid = currentAuthUid,
+            authEmail = currentAuthEmail,
+            authorizedUid = AUTHORIZED_SUPER_ADMIN_UID,
+            authorizedEmail = AUTHORIZED_SUPER_ADMIN_EMAIL
+        )
         if (!isSuperAdmin) {
             Log.w("SamajViewModel", "Unauthorized attempt to switch admin hierarchy role")
             return
         }
-
-        _uiState.update { state ->
-            val effectiveRole = if (role == AdminRole.NONE) AdminRole.SUPER_ADMIN else role
-            state.copy(
-                adminControl = state.adminControl.copy(
-                    isAdminLoggedIn = true,
-                    adminRole = effectiveRole,
-                    adminState = stateHindi,
-                    adminDistrict = districtHindi
-                ),
-                currentUser = state.currentUser.copy(
-                    adminRole = effectiveRole,
-                    adminState = stateHindi,
-                    adminDistrict = districtHindi
-                ),
-                statusBannerMessage = "👑 एडमिन पदानुक्रम मोड बदला गया: ${effectiveRole.hindiBadge} (${if (effectiveRole == AdminRole.DISTRICT_ADMIN) "$districtHindi, $stateHindi" else stateHindi})"
-            )
-        }
+        val payload = AdminRoleSwitchPayload(
+            role = role,
+            stateHindi = stateHindi,
+            districtHindi = districtHindi
+        )
+        _uiState.update { state -> SuperAdminSessionHelper.applyRoleSwitch(state, payload) }
     }
 
     fun setShowAdminDashboard(show: Boolean) {
@@ -4902,63 +4805,31 @@ class SamajViewModel : ViewModel() {
         val currentAuthEmail = runCatching { Firebase.auth.currentUser?.email?.trim()?.lowercase() }.getOrNull()
         if (!show) {
             setAdminExitedToUserApp(exited = true, uid = currentAuthUid)
-            _uiState.update { state -> state.copy(
-                adminControl = state.adminControl.copy(
-                                                            isShowingAdminDashboard = false
-                )
-            ) }
+            _uiState.update { state ->
+                SuperAdminSessionHelper.applyDashboardVisibility(state, show = false, isAuthorized = false)
+            }
             return
         }
-
         val currentState = _uiState.value
-        val isAuthorized = currentState.isAdminLoggedIn &&
-                currentState.adminRole != AdminRole.NONE &&
-                currentAuthUid != null &&
-                (currentState.adminRole != AdminRole.SUPER_ADMIN || (currentAuthUid == AUTHORIZED_SUPER_ADMIN_UID && currentAuthEmail.equals(AUTHORIZED_SUPER_ADMIN_EMAIL, ignoreCase = true)))
-
+        val isAuthorized = SuperAdminSessionHelper.isAuthorizedForDashboard(
+            isAdminLoggedIn = currentState.isAdminLoggedIn,
+            adminRole = currentState.adminRole,
+            authUid = currentAuthUid,
+            authEmail = currentAuthEmail,
+            authorizedUid = AUTHORIZED_SUPER_ADMIN_UID,
+            authorizedEmail = AUTHORIZED_SUPER_ADMIN_EMAIL
+        )
         if (isAuthorized) {
             setAdminExitedToUserApp(exited = false, uid = currentAuthUid)
         }
         _uiState.update { state ->
-            if (!isAuthorized) {
-                // Keep normal member login unobstructed; verify admin privileges via Admin Portal dialog
-                state.copy(
-                    adminControl = state.adminControl.copy(
-                                                                        isShowingAdminDashboard = false
-                    ),
-                    onboarding = state.onboarding.copy(
-                    showAdminEmailLoginDialog = true,
-                    isAdminLoginModeOnOtpScreen = false,
-                    adminLoginEmailInput = "",
-                    adminLoginPasswordInput = ""
-                ),
-                    adminEmailAuthError = null
-                )
-            } else {
-                state.copy(
-                    adminControl = state.adminControl.copy(
-                                                                        isShowingAdminDashboard = true
-                    )
-                )
-            }
+            SuperAdminSessionHelper.applyDashboardVisibility(state, show = true, isAuthorized = isAuthorized)
         }
     }
 
     fun logoutSuperAdmin() {
         setAdminExitedToUserApp(exited = false)
-        _uiState.update {
-            it.copy(
-                currentUser = it.currentUser.copy(
-                    adminRole = AdminRole.NONE
-                ),
-                adminControl = it.adminControl.copy(
-                                                            isAdminLoggedIn = false,
-                    isShowingAdminDashboard = false,
-                    adminRole = AdminRole.NONE
-                ),
-                statusBannerMessage = "एडमिन सत्र सुरक्षित रूप से लॉगआउट कर दिया गया है।"
-            )
-        }
+        _uiState.update { state -> SuperAdminSessionHelper.applyAdminLogout(state) }
     }
 
     fun selectAdminTab(tabIndex: Int) {
@@ -12581,403 +12452,79 @@ class SamajViewModel : ViewModel() {
     // ========================================================================
 
     private fun applyCreatorMonetizationSnapshot(snapshot: com.google.firebase.firestore.DocumentSnapshot) {
-        val totalReach = (snapshot.get("totalReach") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val totalReelViews = (snapshot.get("totalReelViews") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val validViews = (snapshot.get("validMonetizedViews") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val remoteFollowers = (snapshot.get("followersCount") as? Number)?.toInt()?.coerceAtLeast(0)
-        val walletBalance = (snapshot.get("walletBalance") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-        val totalEarned = (snapshot.get("totalEarnedInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-        val totalWithdrawn = (snapshot.get("totalWithdrawnInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-        val isApprovedFlag = snapshot.getBoolean("isMonetizationApproved") == true
-
-        val proMap = snapshot.get("professionalProfile") as? Map<*, *>
-        val parsedProPage = proMap?.let { map ->
-            val uname = ProfessionalPageHelper.normalizeUsername(map["username"]?.toString().orEmpty())
-            if (uname.isNotBlank()) {
-                ProfessionalPageProfile(
-                    ownerUid = snapshot.id,
-                    username = uname,
-                    pageTitle = map["pageTitle"]?.toString().orEmpty(),
-                    pageCategory = map["pageCategory"]?.toString().orEmpty().ifBlank { "डिजिटल क्रिएटर" },
-                    pageBio = map["pageBio"]?.toString().orEmpty(),
-                    pageAvatarUrl = map["pageAvatarUrl"]?.toString().orEmpty(),
-                    followersCount = remoteFollowers ?: (map["followersCount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
-                    totalReach = maxOf(totalReach, (map["totalReach"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L),
-                    totalReelViews = maxOf(totalReelViews, (map["totalReelViews"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L),
-                    validMonetizedViews = maxOf(validViews, (map["validMonetizedViews"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L),
-                    isActive = (map["isActive"] as? Boolean) ?: true,
-                    createdAtMillis = (map["createdAtMillis"] as? Number)?.toLong() ?: 0L,
-                    updatedAtMillis = (map["updatedAtMillis"] as? Number)?.toLong() ?: 0L
-                )
-            } else {
-                null
-            }
-        }
-        val remotePublishAsPro = snapshot.getBoolean("publishAsProfessionalPage")
-        val remoteFollowedProSet = (snapshot.get("followedProfessionalUsernames") as? List<*>)
-            ?.mapNotNull { ProfessionalPageHelper.normalizeUsername(it?.toString().orEmpty()).takeIf { s -> s.isNotBlank() } }
-            ?.toSet()
-
+        val parsed = CreatorMetricsRepository.parseCreatorMonetizationSnapshot(snapshot)
         _uiState.update { state ->
-            val resolvedMyPro = parsedProPage ?: state.myProfessionalPage
-            val updatedPublicList = if (resolvedMyPro != null) {
-                val livePage = resolvedMyPro.copy(
-                    followersCount = maxOf(resolvedMyPro.followersCount, remoteFollowers ?: state.baseFollowersCount),
-                    totalReach = maxOf(resolvedMyPro.totalReach, totalReach),
-                    totalReelViews = maxOf(resolvedMyPro.totalReelViews, totalReelViews),
-                    validMonetizedViews = maxOf(resolvedMyPro.validMonetizedViews, validViews)
-                )
-                val replaced = state.publicProfessionalPages.any { it.normalizedHandle == livePage.normalizedHandle }
-                if (replaced) {
-                    state.publicProfessionalPages.map {
-                        if (it.normalizedHandle == livePage.normalizedHandle) livePage.copy(isActive = it.isActive) else it
-                    }
-                } else {
-                    state.publicProfessionalPages + livePage
-                }
-            } else {
-                state.publicProfessionalPages
-            }
-            state.copy(
-                monetization = state.monetization.copy(
-                    creatorTotalReach = maxOf(totalReach, 0L),
-                    creatorTotalReelViews = maxOf(totalReelViews, 0L),
-                    creatorValidMonetizedViews = maxOf(validViews, 0L),
-                    creatorWalletBalance = walletBalance,
-                    creatorTotalEarnedInr = totalEarned,
-                    creatorTotalWithdrawnInr = totalWithdrawn,
-                    creatorMonetizationStatus = if (isApprovedFlag) {
-                        MonetizationStatus.APPROVED
-                    } else {
-                        state.creatorMonetizationStatus
-                    },
-                    professionalIdentity = state.professionalIdentity.copy(
-                        myProfessionalPage = resolvedMyPro,
-                        publishAsProfessionalPage = remotePublishAsPro ?: state.publishAsProfessionalPage,
-                        followedProfessionalUsernames = remoteFollowedProSet ?: state.followedProfessionalUsernames,
-                        publicProfessionalPages = updatedPublicList
-                    )
-                )
-            )
+            CreatorMetricsRepository.applyCreatorMonetizationToState(state, parsed)
         }
-        if (remoteFollowers != null) {
-            _uiState.update { state ->
-                if (remoteFollowers != state.baseFollowersCount) {
-                    state.copy(feedContent = state.feedContent.copy(baseFollowersCount = remoteFollowers))
-                } else {
-                    state
-                }
-            }
-        }
-        if (parsedProPage != null) {
+        val proPage = parsed.parsedProPage
+        if (proPage != null) {
             syncMyProfessionalPageMetricsToPublicDoc(
-                page = parsedProPage,
-                followersCount = maxOf(parsedProPage.followersCount, remoteFollowers ?: 0),
-                totalReach = maxOf(parsedProPage.totalReach, totalReach),
-                totalReelViews = maxOf(parsedProPage.totalReelViews, totalReelViews),
-                validViews = maxOf(parsedProPage.validMonetizedViews, validViews)
+                page = proPage,
+                followersCount = maxOf(proPage.followersCount, parsed.remoteFollowers ?: 0),
+                totalReach = maxOf(proPage.totalReach, parsed.totalReach),
+                totalReelViews = maxOf(proPage.totalReelViews, parsed.totalReelViews),
+                validViews = maxOf(proPage.validMonetizedViews, parsed.validViews)
             )
         }
     }
 
     private fun applyReferralMetricsSnapshot(uid: String, snapshot: com.google.firebase.firestore.DocumentSnapshot) {
-        val remoteReferralCode = snapshot.getString("referralCode")?.trim()?.uppercase(Locale.US).orEmpty()
-        val remoteReferredByCode = snapshot.getString("referredByCode")?.trim()?.uppercase(Locale.US).orEmpty()
-        val refWalletBalance = (snapshot.get("referralWalletBalance") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-        val refTotalEarned = (snapshot.get("referralTotalEarnedInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-        val refTotalWithdrawn = (snapshot.get("referralTotalWithdrawnInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-        val refActiveDates = (snapshot.get("activeDates") as? List<*>)
-            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
-            ?.distinct()
-            .orEmpty()
-        val refStage1Done = snapshot.getBoolean("profileCompletedRewarded") == true
-        val refStage2Done = snapshot.getBoolean("activeDaysRewarded") == true
-        val remoteTimeWallet = (snapshot.get("timeUsageWalletBalance") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-
+        val parsed = CreatorMetricsRepository.parseReferralMetricsSnapshot(uid, snapshot)
         _uiState.update { state ->
-            val resolvedCode = if (ReferralConfig.isStandardGeneratedCode(remoteReferralCode)) {
-                remoteReferralCode
-            } else {
-                state.myReferralCode.ifBlank { ReferralConfig.generateUniqueReferralCode(uid) }
-            }
-            state.copy(
-                currentUser = state.currentUser.copy(referralCode = resolvedCode),
-                referral = state.referral.copy(
-                    myReferralCode = resolvedCode,
-                    referredByCode = remoteReferredByCode.ifBlank { state.referredByCode },
-                    referralWalletBalance = refWalletBalance,
-                    referralTotalEarnedInr = refTotalEarned,
-                    referralTotalWithdrawnInr = refTotalWithdrawn,
-                    myActiveDates = refActiveDates,
-                    myProfileCompletedRewarded = refStage1Done,
-                    myActiveDaysRewarded = refStage2Done,
-                    timeUsageWalletBalance = remoteTimeWallet
-                )
-            )
+            CreatorMetricsRepository.applyReferralMetricsToState(state, parsed)
         }
         applyReferralTimerSnapshot(snapshot)
     }
 
     private fun applyReferralTimerSnapshot(snapshot: com.google.firebase.firestore.DocumentSnapshot) {
-        val remoteTimeEarned = (snapshot.get("timeUsageTotalEarnedInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-        val remoteTotalActiveSecs = (snapshot.get("totalActiveSeconds") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val remoteDailyMapRaw = snapshot.get("dailyActiveSeconds") as? Map<*, *>
-        val remoteDailyMap = remoteDailyMapRaw?.entries?.mapNotNull { (k, v) ->
-            val key = k?.toString()?.takeIf { s -> s.isNotBlank() } ?: return@mapNotNull null
-            val secs = (v as? Number)?.toLong()?.coerceAtLeast(0L) ?: return@mapNotNull null
-            key to secs
-        }?.toMap().orEmpty()
-        val remotePaidMapRaw = snapshot.get("dailyPaidSeconds") as? Map<*, *>
-        val todayKeyNow = ReferralConfig.todayCalendarDateKey()
-        val remoteTodaySecs = remoteDailyMap[todayKeyNow] ?: 0L
-        val remoteTodayPaidSecs = (remotePaidMapRaw?.get(todayKeyNow) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-
+        val parsed = CreatorMetricsRepository.parseReferralTimerSnapshot(snapshot)
         _uiState.update { state ->
-            val mergedDailyMap = state.myDailyActiveSecondsMap.toMutableMap().apply {
-                remoteDailyMap.forEach { (k, v) ->
-                    put(k, maxOf(get(k) ?: 0L, v))
-                }
-            }
-            val resolvedTodaySecs = maxOf(state.todayActiveSeconds, remoteTodaySecs)
-            val resolvedTotalSecs = maxOf(state.myTotalActiveSeconds, remoteTotalActiveSecs)
-            mergedDailyMap[todayKeyNow] = maxOf(mergedDailyMap[todayKeyNow] ?: 0L, resolvedTodaySecs)
-            state.copy(
-                referral = state.referral.copy(
-                    timer = state.referral.timer.copy(
-                        timeUsageTotalEarnedInr = maxOf(state.timeUsageTotalEarnedInr, remoteTimeEarned),
-                        todayActiveSeconds = resolvedTodaySecs,
-                        todayPaidSeconds = maxOf(state.todayPaidSeconds, remoteTodayPaidSecs),
-                        myTotalActiveSeconds = resolvedTotalSecs,
-                        myDailyActiveSecondsMap = mergedDailyMap
-                    )
-                )
-            )
+            CreatorMetricsRepository.applyReferralTimerToState(state, parsed)
         }
     }
 
     private fun attachCreatorMetricsListeners(context: android.content.Context, uid: String) {
-        creatorMetricsListener?.remove()
-        creatorMetricsListener = null
-        monetizationRequestListener?.remove()
-        monetizationRequestListener = null
-        monetizationConfigListener?.remove()
-        monetizationConfigListener = null
-        myPayoutRequestsListener?.remove()
-        myPayoutRequestsListener = null
-        brandCollabsListener?.remove()
-        brandCollabsListener = null
-
-        val db = runCatching { FirebaseSamajRepository.getFirestoreInstance(context) }.getOrNull() ?: return
-
-        runCatching {
-            creatorMetricsListener = db.collection("users")
-                .document(uid)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w("SamajViewModel", "Creator metrics listener warning: ${error.message}")
-                        return@addSnapshotListener
-                    }
-                    if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
-                    applyCreatorMonetizationSnapshot(snapshot)
-                    applyReferralMetricsSnapshot(uid, snapshot)
+        CreatorMetricsRepository.attachCreatorListeners(
+            context = context,
+            uid = uid,
+            handles = creatorMetricsHandles,
+            onUserMetrics = { snapshot ->
+                applyCreatorMonetizationSnapshot(snapshot)
+                applyReferralMetricsSnapshot(uid, snapshot)
+            },
+            onMonetizationRequest = { reqUpdate ->
+                _uiState.update { state ->
+                    state.copy(
+                        monetization = state.monetization.copy(
+                            creatorMonetizationStatus = reqUpdate.status,
+                            creatorMonetizationRequestId = reqUpdate.requestId,
+                            creatorMonetizationSubmittedAtMillis = reqUpdate.submittedAtMillis
+                        )
+                    )
                 }
-        }.onFailure { t ->
-            Log.w("SamajViewModel", "Failed to attach creator metrics listener: ${t.message}")
-        }
-
+            },
+            onMonetizationConfig = { cfg ->
+                _uiState.update { state ->
+                    state.copy(
+                        monetization = state.monetization.copy(creatorMonetizationConfig = cfg)
+                    )
+                }
+            },
+            onPayoutRequests = { list ->
+                _uiState.update { state ->
+                    state.copy(
+                        monetization = state.monetization.copy(myPayoutRequests = list)
+                    )
+                }
+            },
+            onBrandCollabs = { data ->
+                val myUid = activeSignedInUid().ifBlank { _uiState.value.currentUser.uid }
+                _uiState.update { state ->
+                    CreatorMetricsRepository.applyBrandCollabsToState(state, data, myUid)
+                }
+            }
+        )
         attachReferralListenersAndTrackDailyStreak(context = context, uid = uid)
-
-        val requestId = "mon_$uid"
-        runCatching {
-            monetizationRequestListener = db.collection("monetization_requests")
-                .document(requestId)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w("SamajViewModel", "Monetization request listener warning: ${error.message}")
-                        return@addSnapshotListener
-                    }
-                    if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
-                    val statusRaw = snapshot.getString("status")
-                    val submittedMillis = (snapshot.get("submittedAtMillis") as? Number)?.toLong() ?: 0L
-                    _uiState.update { state ->
-                        state.copy(
-                            monetization = state.monetization.copy(
-                                creatorMonetizationStatus = MonetizationStatus.fromStoredValue(statusRaw),
-                                creatorMonetizationRequestId = snapshot.id,
-                                creatorMonetizationSubmittedAtMillis = submittedMillis
-                            )
-                        )
-                    }
-                }
-        }.onFailure { t ->
-            Log.w("SamajViewModel", "Failed to attach monetization request listener: ${t.message}")
-        }
-
-        // Global Admin Monetization Config (payout rate + ON/OFF toggle)
-        runCatching {
-            monetizationConfigListener = db.collection("admin_config")
-                .document(MonetizationConfig.ADMIN_CONFIG_DOC_ID)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w("SamajViewModel", "Monetization config listener warning: ${error.message}")
-                        return@addSnapshotListener
-                    }
-                    if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
-                    val enabled = snapshot.getBoolean("isGlobalMonetizationEnabled") ?: true
-                    val payoutRate = (snapshot.get("payoutPer1000Views") as? Number)?.toDouble()
-                        ?.coerceAtLeast(0.0) ?: MonetizationConfig.DEFAULT_PAYOUT_PER_1000_VIEWS_INR
-                    val commission = (snapshot.get("platformCommissionPercent") as? Number)?.toDouble()
-                        ?.coerceIn(0.0, 90.0) ?: MonetizationConfig.ADMIN_BRAND_COMMISSION_PERCENT
-                    val followersTarget = (snapshot.get("followersTarget") as? Number)?.toInt()
-                        ?.coerceIn(1, 10_000_000) ?: MonetizationConfig.FOLLOWERS_TARGET
-                    val validViewsTarget = (snapshot.get("validReelViewsTarget") as? Number)?.toLong()
-                        ?.coerceIn(1L, 100_000_000L) ?: MonetizationConfig.VALID_REEL_VIEWS_TARGET.toLong()
-                    val updatedBy = snapshot.getString("updatedByUid").orEmpty()
-                    val updatedAtMillis = (snapshot.get("updatedAtMillis") as? Number)?.toLong() ?: 0L
-                    _uiState.update { state ->
-                        state.copy(
-                            monetization = state.monetization.copy(
-                                creatorMonetizationConfig = CreatorMonetizationConfig(
-                                    isGlobalMonetizationEnabled = enabled,
-                                    payoutPer1000Views = payoutRate,
-                                    platformCommissionPercent = commission,
-                                    followersTarget = followersTarget,
-                                    validReelViewsTarget = validViewsTarget,
-                                    updatedByUid = updatedBy,
-                                    updatedAtMillis = updatedAtMillis
-                                )
-                            )
-                        )
-                    }
-                }
-        }.onFailure { t ->
-            Log.w("SamajViewModel", "Failed to attach monetization config listener: ${t.message}")
-        }
-
-        // Creator's own UPI payout request history
-        runCatching {
-            myPayoutRequestsListener = db.collection("payout_requests")
-                .whereEqualTo("creatorUid", uid)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w("SamajViewModel", "My payout requests listener warning: ${error.message}")
-                        return@addSnapshotListener
-                    }
-                    val list = snapshot?.documents.orEmpty().map { doc ->
-                        PayoutRequest(
-                            id = doc.id,
-                            creatorUid = doc.getString("creatorUid").orEmpty(),
-                            creatorName = doc.getString("creatorName").orEmpty(),
-                            upiId = doc.getString("upiId").orEmpty(),
-                            accountHolderName = doc.getString("accountHolderName").orEmpty(),
-                            amountInr = (doc.get("amountInr") as? Number)?.toDouble() ?: 0.0,
-                            status = doc.getString("status") ?: "PENDING",
-                            utrReferenceId = doc.getString("utrReferenceId").orEmpty(),
-                            adminNote = doc.getString("adminNote").orEmpty(),
-                            requestedAtMillis = (doc.get("requestedAtMillis") as? Number)?.toLong() ?: 0L,
-                            processedAtMillis = (doc.get("processedAtMillis") as? Number)?.toLong() ?: 0L
-                        )
-                    }.sortedByDescending { it.requestedAtMillis }
-                    _uiState.update { it.copy(
-                        monetization = it.monetization.copy(
-                            myPayoutRequests = list
-                        )
-                    ) }
-                }
-        }.onFailure { t ->
-            Log.w("SamajViewModel", "Failed to attach my payout requests listener: ${t.message}")
-        }
-
-        // Local Brand / Shop Promotion Offers & Public Anonymous Professional Pages
-        runCatching {
-            brandCollabsListener = db.collection("brand_collabs")
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w("SamajViewModel", "Brand collabs listener warning: ${error.message}")
-                        return@addSnapshotListener
-                    }
-                    val offerList = mutableListOf<BrandCollabOffer>()
-                    val proPagesList = mutableListOf<ProfessionalPageProfile>()
-                    snapshot?.documents.orEmpty().forEach { doc ->
-                        val docType = doc.getString("docType").orEmpty()
-                        if (docType == "PROFESSIONAL_PAGE" || doc.id.startsWith("propage_")) {
-                            val uname = ProfessionalPageHelper.normalizeUsername(
-                                doc.getString("username").orEmpty().ifBlank { doc.id.removePrefix("propage_") }
-                            )
-                            if (uname.isNotBlank()) {
-                                proPagesList.add(
-                                    ProfessionalPageProfile(
-                                        ownerUid = doc.getString("businessOwnerUid").orEmpty()
-                                            .ifBlank { doc.getString("ownerUid").orEmpty() },
-                                        username = uname,
-                                        pageTitle = doc.getString("pageTitle").orEmpty(),
-                                        pageCategory = doc.getString("pageCategory").orEmpty().ifBlank { "डिजिटल क्रिएटर" },
-                                        pageBio = doc.getString("pageBio").orEmpty(),
-                                        pageAvatarUrl = doc.getString("pageAvatarUrl").orEmpty(),
-                                        followersCount = (doc.get("followersCount") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
-                                        totalReach = (doc.get("totalReach") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
-                                        totalReelViews = (doc.get("totalReelViews") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
-                                        validMonetizedViews = (doc.get("validMonetizedViews") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
-                                        isActive = doc.getBoolean("isActive") ?: true,
-                                        createdAtMillis = (doc.get("createdAtMillis") as? Number)?.toLong() ?: 0L,
-                                        updatedAtMillis = (doc.get("updatedAtMillis") as? Number)?.toLong() ?: 0L
-                                    )
-                                )
-                            }
-                        } else {
-                            val budget = (doc.get("totalBudgetInr") as? Number)?.toDouble() ?: 0.0
-                            val commissionPct = (doc.get("platformCommissionPercent") as? Number)?.toDouble()
-                                ?: MonetizationConfig.ADMIN_BRAND_COMMISSION_PERCENT
-                            val adminComm = (doc.get("adminCommissionInr") as? Number)?.toDouble()
-                                ?: (budget * (commissionPct / 100.0))
-                            val creatorShare = (doc.get("creatorShareInr") as? Number)?.toDouble()
-                                ?: (budget - adminComm).coerceAtLeast(0.0)
-                            offerList.add(
-                                BrandCollabOffer(
-                                    id = doc.id,
-                                    businessName = doc.getString("businessName").orEmpty(),
-                                    businessOwnerUid = doc.getString("businessOwnerUid").orEmpty(),
-                                    businessLocation = doc.getString("businessLocation").orEmpty(),
-                                    offerTitleHindi = doc.getString("offerTitleHindi").orEmpty(),
-                                    offerDescriptionHindi = doc.getString("offerDescriptionHindi").orEmpty(),
-                                    contactPhone = doc.getString("contactPhone").orEmpty(),
-                                    totalBudgetInr = budget,
-                                    platformCommissionPercent = commissionPct,
-                                    adminCommissionInr = adminComm,
-                                    creatorShareInr = creatorShare,
-                                    status = doc.getString("status") ?: "OPEN",
-                                    acceptedByCreatorUid = doc.getString("acceptedByCreatorUid").orEmpty(),
-                                    acceptedByCreatorName = doc.getString("acceptedByCreatorName").orEmpty(),
-                                    createdAtMillis = (doc.get("createdAtMillis") as? Number)?.toLong() ?: 0L
-                                )
-                            )
-                        }
-                    }
-                    val sortedOffers = offerList.sortedByDescending { it.createdAtMillis }
-                    val sortedPages = proPagesList.sortedByDescending { it.followersCount }
-                    val myUid = activeSignedInUid().ifBlank { _uiState.value.currentUser.uid }
-                    _uiState.update { state ->
-                        val myFoundPage = sortedPages.firstOrNull {
-                            myUid.isNotBlank() && it.ownerUid == myUid
-                        } ?: state.myProfessionalPage
-                        val inspected = state.professionalIdentity.selectedPublicPageToInspect?.let { cur ->
-                            sortedPages.firstOrNull { it.normalizedHandle == cur.normalizedHandle } ?: cur
-                        }
-                        state.copy(
-                            monetization = state.monetization.copy(
-                                brandCollabOffers = sortedOffers,
-                                professionalIdentity = state.professionalIdentity.copy(
-                                    myProfessionalPage = myFoundPage,
-                                    publicProfessionalPages = sortedPages,
-                                    selectedPublicPageToInspect = inspected
-                                )
-                            )
-                        )
-                    }
-                }
-        }.onFailure { t ->
-            Log.w("SamajViewModel", "Failed to attach brand collabs listener: ${t.message}")
-        }
     }
 
     fun refreshCreatorMetrics() {
@@ -12986,78 +12533,27 @@ class SamajViewModel : ViewModel() {
         if (uid.isBlank()) return
         viewModelScope.launch(safeSyncExceptionHandler) {
             try {
-                val db = FirebaseSamajRepository.getFirestoreInstance(ctx)
-                val userSnap = db.collection("users").document(uid).get().await()
-                if (userSnap.exists()) {
-                    val totalReach = (userSnap.get("totalReach") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                    val totalReelViews = (userSnap.get("totalReelViews") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                    val validViews = (userSnap.get("validMonetizedViews") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                    val remoteFollowers = (userSnap.get("followersCount") as? Number)?.toInt()?.coerceAtLeast(0)
-                    val walletBalance = (userSnap.get("walletBalance") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-                    val totalEarned = (userSnap.get("totalEarnedInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-                    val totalWithdrawn = (userSnap.get("totalWithdrawnInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-                    val isApprovedFlag = userSnap.getBoolean("isMonetizationApproved") == true
+                val result = CreatorMetricsRepository.fetchCreatorMetricsRefresh(ctx, uid)
+                result.userMetrics?.let { metrics ->
+                    _uiState.update { state ->
+                        CreatorMetricsRepository.applyRefreshedMetricsToState(state, metrics)
+                    }
+                }
+                result.requestUpdate?.let { reqUpdate ->
                     _uiState.update { state ->
                         state.copy(
                             monetization = state.monetization.copy(
-                                creatorTotalReach = totalReach,
-                                creatorTotalReelViews = totalReelViews,
-                                creatorValidMonetizedViews = validViews,
-                                creatorWalletBalance = walletBalance,
-                                creatorTotalEarnedInr = totalEarned,
-                                creatorTotalWithdrawnInr = totalWithdrawn,
-                                creatorMonetizationStatus = if (isApprovedFlag) {
-                                MonetizationStatus.APPROVED
-                            } else {
-                                state.creatorMonetizationStatus
-                            }
-                            ),
-                            feedContent = state.feedContent.copy(
-                                                                                                baseFollowersCount = if (remoteFollowers != null && remoteFollowers > state.baseFollowersCount) {
-                        remoteFollowers
-                    } else {
-                        state.baseFollowersCount
-                    }
+                                creatorMonetizationStatus = reqUpdate.status,
+                                creatorMonetizationRequestId = reqUpdate.requestId,
+                                creatorMonetizationSubmittedAtMillis = reqUpdate.submittedAtMillis
                             )
                         )
                     }
                 }
-                val reqSnap = db.collection("monetization_requests").document("mon_$uid").get().await()
-                if (reqSnap.exists()) {
-                    val statusRaw = reqSnap.getString("status")
-                    val submittedMillis = (reqSnap.get("submittedAtMillis") as? Number)?.toLong() ?: 0L
+                result.configUpdate?.let { cfg ->
                     _uiState.update { state ->
                         state.copy(
-                            monetization = state.monetization.copy(
-                                creatorMonetizationStatus = MonetizationStatus.fromStoredValue(statusRaw),
-                                creatorMonetizationRequestId = reqSnap.id,
-                                creatorMonetizationSubmittedAtMillis = submittedMillis
-                            )
-                        )
-                    }
-                }
-                val cfgSnap = db.collection("admin_config").document(MonetizationConfig.ADMIN_CONFIG_DOC_ID).get().await()
-                if (cfgSnap.exists()) {
-                    val enabled = cfgSnap.getBoolean("isGlobalMonetizationEnabled") ?: true
-                    val payoutRate = (cfgSnap.get("payoutPer1000Views") as? Number)?.toDouble()
-                        ?.coerceAtLeast(0.0) ?: MonetizationConfig.DEFAULT_PAYOUT_PER_1000_VIEWS_INR
-                    val commission = (cfgSnap.get("platformCommissionPercent") as? Number)?.toDouble()
-                        ?.coerceIn(0.0, 90.0) ?: MonetizationConfig.ADMIN_BRAND_COMMISSION_PERCENT
-                    val followersTarget = (cfgSnap.get("followersTarget") as? Number)?.toInt()
-                        ?.coerceIn(1, 10_000_000) ?: MonetizationConfig.FOLLOWERS_TARGET
-                    val validViewsTarget = (cfgSnap.get("validReelViewsTarget") as? Number)?.toLong()
-                        ?.coerceIn(1L, 100_000_000L) ?: MonetizationConfig.VALID_REEL_VIEWS_TARGET.toLong()
-                    _uiState.update { state ->
-                        state.copy(
-                            monetization = state.monetization.copy(
-                                creatorMonetizationConfig = state.creatorMonetizationConfig.copy(
-                                    isGlobalMonetizationEnabled = enabled,
-                                    payoutPer1000Views = payoutRate,
-                                    platformCommissionPercent = commission,
-                                    followersTarget = followersTarget,
-                                    validReelViewsTarget = validViewsTarget
-                                )
-                            )
+                            monetization = state.monetization.copy(creatorMonetizationConfig = cfg)
                         )
                     }
                 }
@@ -14402,6 +13898,17 @@ class SamajViewModel : ViewModel() {
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        val nextConfig = CreatorMonetizationConfig(
+            isGlobalMonetizationEnabled = isGlobalEnabled,
+            payoutPer1000Views = safeRate,
+            platformCommissionPercent = safeCommission,
+            followersTarget = safeFollowersTarget,
+            validReelViewsTarget = safeViewsTarget,
+            updatedByUid = adminUid,
+            updatedAtMillis = nowMillis
+        )
+        val bannerText = "✅ मोनेटाइज़ेशन सेटिंग सेव हुई: ${formatInrAmount(safeRate)} / 1,000 व्यूज़ • लक्ष्य: ${formatMetricCount(safeFollowersTarget.toLong())} फ़ॉलोअर्स / ${formatMetricCount(safeViewsTarget)} व्यूज़"
+
         viewModelScope.launch {
             try {
                 val db = FirebaseSamajRepository.getFirestoreInstance(ctx)
@@ -14410,23 +13917,15 @@ class SamajViewModel : ViewModel() {
                     .set(payload, SetOptions.merge())
                     .await()
 
-                _uiState.update {
-                    it.copy(
-                        monetization = it.monetization.copy(
-                            creatorMonetizationConfig = CreatorMonetizationConfig(
-                                isGlobalMonetizationEnabled = isGlobalEnabled,
-                                payoutPer1000Views = safeRate,
-                                platformCommissionPercent = safeCommission,
-                                followersTarget = safeFollowersTarget,
-                                validReelViewsTarget = safeViewsTarget,
-                                updatedByUid = adminUid,
-                                updatedAtMillis = nowMillis
-                            ),
-                            uiFlags = it.monetization.uiFlags.copy(
+                _uiState.update { state ->
+                    state.copy(
+                        monetization = state.monetization.copy(
+                            creatorMonetizationConfig = nextConfig,
+                            uiFlags = state.monetization.uiFlags.copy(
                                 isSavingMonetizationConfig = false
                             )
                         ),
-                        statusBannerMessage = "✅ मोनेटाइज़ेशन सेटिंग सेव हुई: ${formatInrAmount(safeRate)} / 1,000 व्यूज़ • लक्ष्य: ${formatMetricCount(safeFollowersTarget.toLong())} फ़ॉलोअर्स / ${formatMetricCount(safeViewsTarget)} व्यूज़"
+                        statusBannerMessage = bannerText
                     )
                 }
             } catch (e: CancellationException) {
@@ -14685,41 +14184,10 @@ class SamajViewModel : ViewModel() {
                         return@addSnapshotListener
                     }
                     if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
-                    val enabled = snapshot.getBoolean("isReferralEnabled") ?: true
-                    val stage1 = (snapshot.get("stage1RewardAmount") as? Number)?.toDouble()
-                        ?.coerceAtLeast(0.0) ?: ReferralConfig.DEFAULT_STAGE1_REWARD_INR
-                    val stage2 = (snapshot.get("stage2BonusAmount") as? Number)?.toDouble()
-                        ?.coerceAtLeast(0.0) ?: ReferralConfig.DEFAULT_STAGE2_BONUS_INR
-                    val reqDays = (snapshot.get("requiredActiveDays") as? Number)?.toInt()
-                        ?.coerceAtLeast(1) ?: ReferralConfig.DEFAULT_REQUIRED_ACTIVE_DAYS
-                    val reqActiveMins = (snapshot.get("requiredReferralActiveMinutes") as? Number)?.toInt()
-                        ?.coerceAtLeast(1) ?: ReferralConfig.DEFAULT_REQUIRED_REFERRAL_ACTIVE_MINUTES
-                    val hourlyRate = (snapshot.get("timeEarningRatePerHour") as? Number)?.toDouble()
-                        ?.coerceAtLeast(0.0) ?: ReferralConfig.DEFAULT_TIME_EARNING_RATE_PER_HOUR_INR
-                    val maxPaidMins = (snapshot.get("maxPaidMinutesPerDay") as? Number)?.toInt()
-                        ?.coerceAtLeast(1) ?: ReferralConfig.DEFAULT_MAX_PAID_MINUTES_PER_DAY
-                    val minWithdraw = (snapshot.get("minWithdrawalAmount") as? Number)?.toDouble()
-                        ?.coerceAtLeast(1.0) ?: ReferralConfig.DEFAULT_MIN_WITHDRAWAL_INR
-                    val termsText = snapshot.getString("termsAndConditionsText")
-                        ?.takeIf { it.isNotBlank() } ?: ReferralConfig.DEFAULT_TERMS_AND_CONDITIONS_TEXT
-
-                    _uiState.update {
-                        it.copy(
-                            referral = it.referral.copy(
-                                referralSettings = ReferralSettings(
-                                isReferralEnabled = enabled,
-                                stage1RewardAmount = stage1,
-                                stage2BonusAmount = stage2,
-                                requiredActiveDays = reqDays,
-                                requiredReferralActiveMinutes = reqActiveMins,
-                                timeEarningRatePerHour = hourlyRate,
-                                maxPaidMinutesPerDay = maxPaidMins,
-                                minWithdrawalAmount = minWithdraw,
-                                termsAndConditionsText = termsText,
-                                updatedByUid = snapshot.getString("updatedByUid").orEmpty(),
-                                updatedAtMillis = (snapshot.get("updatedAtMillis") as? Number)?.toLong() ?: 0L
-                            )
-                            )
+                    val parsedSettings = CreatorMetricsRepository.parseReferralSettings(snapshot)
+                    _uiState.update { state ->
+                        state.copy(
+                            referral = state.referral.copy(referralSettings = parsedSettings)
                         )
                     }
                 }
@@ -14736,45 +14204,12 @@ class SamajViewModel : ViewModel() {
                         Log.w("SamajViewModel", "Referred members listener warning: ${error.message}")
                         return@addSnapshotListener
                     }
-                    val list = snapshot?.documents.orEmpty().map { doc ->
-                        val activeSecs = (doc.get("totalActiveSeconds") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                        val activeMins = (doc.get("totalActiveMinutes") as? Number)?.toInt()?.coerceAtLeast(0)
-                            ?: (activeSecs / 60L).toInt()
-                        val dailyMapRaw = doc.get("dailyActiveSeconds") as? Map<*, *>
-                        val dailyMap = dailyMapRaw?.entries?.mapNotNull { (k, v) ->
-                            val key = k?.toString()?.takeIf { s -> s.isNotBlank() } ?: return@mapNotNull null
-                            val sVal = (v as? Number)?.toLong()?.coerceAtLeast(0L) ?: return@mapNotNull null
-                            key to sVal
-                        }?.toMap().orEmpty()
-                        ReferralMemberRecord(
-                            referredUid = doc.getString("referredUid") ?: doc.id,
-                            referredName = doc.getString("referredName").orEmpty(),
-                            referredPhone = doc.getString("referredPhone").orEmpty(),
-                            referredLocation = doc.getString("referredLocation").orEmpty(),
-                            referrerUid = doc.getString("referrerUid").orEmpty(),
-                            referralCodeUsed = doc.getString("referralCodeUsed").orEmpty(),
-                            deviceIdHash = doc.getString("deviceIdHash").orEmpty(),
-                            profileCompleted = doc.getBoolean("profileCompleted") == true,
-                            profileCompletedRewarded = doc.getBoolean("profileCompletedRewarded") == true,
-                            activeDates = (doc.get("activeDates") as? List<*>)
-                                ?.mapNotNull { it?.toString()?.takeIf { d -> d.isNotBlank() } }
-                                ?.distinct()
-                                .orEmpty(),
-                            totalActiveMinutes = activeMins,
-                            totalActiveSeconds = activeSecs,
-                            dailyActiveSecondsMap = dailyMap,
-                            activeDaysRewarded = doc.getBoolean("activeDaysRewarded") == true,
-                            stage1AmountCredited = (doc.get("stage1AmountCredited") as? Number)?.toDouble() ?: 0.0,
-                            stage2AmountCredited = (doc.get("stage2AmountCredited") as? Number)?.toDouble() ?: 0.0,
-                            isBlocked = doc.getBoolean("isBlocked") == true,
-                            createdAtMillis = (doc.get("createdAtMillis") as? Number)?.toLong() ?: 0L
+                    val list = CreatorMetricsRepository.parseReferredMembers(snapshot?.documents.orEmpty())
+                    _uiState.update { state ->
+                        state.copy(
+                            referral = state.referral.copy(referredMembers = list)
                         )
-                    }.sortedByDescending { it.createdAtMillis }
-                    _uiState.update { it.copy(
-                        referral = it.referral.copy(
-                            referredMembers = list
-                        )
-                    ) }
+                    }
                 }
         }.onFailure { t ->
             Log.w("SamajViewModel", "Failed to attach referred members listener: ${t.message}")
@@ -14789,28 +14224,12 @@ class SamajViewModel : ViewModel() {
                         Log.w("SamajViewModel", "Referral payout history listener warning: ${error.message}")
                         return@addSnapshotListener
                     }
-                    val list = snapshot?.documents.orEmpty().map { doc ->
-                        ReferralPayoutRequest(
-                            id = doc.id,
-                            userUid = doc.getString("userUid").orEmpty(),
-                            userName = doc.getString("userName").orEmpty(),
-                            upiId = doc.getString("upiId").orEmpty(),
-                            accountHolderName = doc.getString("accountHolderName").orEmpty(),
-                            amountInr = (doc.get("amountInr") as? Number)?.toDouble() ?: 0.0,
-                            referralPortionInr = (doc.get("referralPortionInr") as? Number)?.toDouble() ?: 0.0,
-                            timeUsagePortionInr = (doc.get("timeUsagePortionInr") as? Number)?.toDouble() ?: 0.0,
-                            status = doc.getString("status") ?: "PENDING",
-                            utrReferenceId = doc.getString("utrReferenceId").orEmpty(),
-                            adminNote = doc.getString("adminNote").orEmpty(),
-                            requestedAtMillis = (doc.get("requestedAtMillis") as? Number)?.toLong() ?: 0L,
-                            processedAtMillis = (doc.get("processedAtMillis") as? Number)?.toLong() ?: 0L
+                    val list = CreatorMetricsRepository.parseReferralPayoutRequests(snapshot?.documents.orEmpty())
+                    _uiState.update { state ->
+                        state.copy(
+                            referral = state.referral.copy(referralPayoutRequests = list)
                         )
-                    }.sortedByDescending { it.requestedAtMillis }
-                    _uiState.update { it.copy(
-                        referral = it.referral.copy(
-                            referralPayoutRequests = list
-                        )
-                    ) }
+                    }
                 }
         }.onFailure { t ->
             Log.w("SamajViewModel", "Failed to attach referral payout requests listener: ${t.message}")
@@ -16115,6 +15534,21 @@ class SamajViewModel : ViewModel() {
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        val nextSettings = ReferralSettings(
+            isReferralEnabled = isEnabled,
+            stage1RewardAmount = safeStage1,
+            stage2BonusAmount = safeStage2,
+            requiredActiveDays = safeDays,
+            requiredReferralActiveMinutes = safeReqMinutes,
+            timeEarningRatePerHour = safeHourlyRate,
+            maxPaidMinutesPerDay = safeMaxPaidMins,
+            minWithdrawalAmount = safeMinWithdraw,
+            termsAndConditionsText = safeTerms,
+            updatedByUid = adminUid,
+            updatedAtMillis = nowMillis
+        )
+        val bannerText = "✅ रेफ़र व टाइम कमाई सेटिंग सेव हुई: ${if (isEnabled) "ON" else "OFF"} • स्टेज1: ${formatWholeOrDecimalInr(safeStage1)} • $safeDays दिन / $safeReqMinutes मिनट • बोनस: ${formatWholeOrDecimalInr(safeStage2)} • टाइम रेट: ${formatInrAmount(safeHourlyRate)}/घंटा ($safeMaxPaidMins मि./दिन)"
+
         viewModelScope.launch {
             try {
                 val db = FirebaseSamajRepository.getFirestoreInstance(ctx)
@@ -16123,27 +15557,15 @@ class SamajViewModel : ViewModel() {
                     .set(payload, SetOptions.merge())
                     .await()
 
-                _uiState.update {
-                    it.copy(
-                        referral = it.referral.copy(
-                            referralSettings = ReferralSettings(
-                            isReferralEnabled = isEnabled,
-                            stage1RewardAmount = safeStage1,
-                            stage2BonusAmount = safeStage2,
-                            requiredActiveDays = safeDays,
-                            requiredReferralActiveMinutes = safeReqMinutes,
-                            timeEarningRatePerHour = safeHourlyRate,
-                            maxPaidMinutesPerDay = safeMaxPaidMins,
-                            minWithdrawalAmount = safeMinWithdraw,
-                            termsAndConditionsText = safeTerms,
-                            updatedByUid = adminUid,
-                            updatedAtMillis = nowMillis
-                        ),
-                            uiFlags = it.referral.uiFlags.copy(
+                _uiState.update { state ->
+                    state.copy(
+                        referral = state.referral.copy(
+                            referralSettings = nextSettings,
+                            uiFlags = state.referral.uiFlags.copy(
                                 isSavingReferralSettings = false
                             )
                         ),
-                        statusBannerMessage = "✅ रेफ़र व टाइम कमाई सेटिंग सेव हुई: ${if (isEnabled) "ON" else "OFF"} • स्टेज1: ${formatWholeOrDecimalInr(safeStage1)} • $safeDays दिन / $safeReqMinutes मिनट • बोनस: ${formatWholeOrDecimalInr(safeStage2)} • टाइम रेट: ${formatInrAmount(safeHourlyRate)}/घंटा ($safeMaxPaidMins मि./दिन)"
+                        statusBannerMessage = bannerText
                     )
                 }
             } catch (e: CancellationException) {
@@ -17361,46 +16783,9 @@ class SamajViewModel : ViewModel() {
         selfPrivacyStatusListener = db.collection("users").document(uid)
             .addSnapshotListener { snap, err ->
                 if (err != null || snap == null || !snap.exists()) return@addSnapshotListener
-                val samajVer = snap.getBoolean("samajVerified") == true ||
-                    snap.getBoolean("isVerified") == true ||
-                    snap.getString("verificationStatus")?.equals("VERIFIED", ignoreCase = true) == true
-                val genderVer = snap.getBoolean("genderVerified") ?: false
-                val blocked = snap.getBoolean("femalePrivacyBlocked") ?: false
-                val spoofFlagged = snap.getBoolean("deviceSpoofFlagged") ?: false
-                val spoofReason = snap.getString("deviceSpoofReason").orEmpty()
-                val liveGender = snap.getString("gender").orEmpty().trim().uppercase(Locale.ROOT)
-                val acctStatus = snap.getString("accountStatus").orEmpty().trim().uppercase(Locale.ROOT).ifBlank { "ACTIVE" }
-                val suspendedFlag = snap.getBoolean("isSuspended") == true || acctStatus == "SUSPENDED"
-                val deletedFlag = snap.getBoolean("isDeleted") == true || acctStatus == "DELETED"
-                val suspReason = snap.getString("suspensionReason").orEmpty()
-                val suspAt = (snap.get("suspendedAt") as? Number)?.toLong() ?: 0L
-                val appealMsg = snap.getString("appealMessage").orEmpty()
-                val appealSt = snap.getString("appealStatus").orEmpty().trim().uppercase(Locale.ROOT).ifBlank { "NONE" }
-                val appealAt = (snap.get("appealSentAt") as? Number)?.toLong() ?: 0L
+                val parsed = CreatorMetricsRepository.parseSelfPrivacyStatus(snap)
                 _uiState.update { st ->
-                    st.copy(
-                        currentUser = if (liveGender == "MALE" || liveGender == "FEMALE") {
-                            val parsedGender = if (liveGender == "FEMALE") MemberGender.FEMALE else MemberGender.MALE
-                            st.currentUser.copy(gender = parsedGender)
-                        } else st.currentUser,
-                        auth = st.auth.copy(
-                            accountStatus = acctStatus,
-                            isSuspended = suspendedFlag,
-                            isDeletedAccount = deletedFlag,
-                            suspensionReason = suspReason,
-                            suspendedAt = suspAt,
-                            appealMessage = appealMsg,
-                            appealStatus = appealSt,
-                            appealSentAt = appealAt
-                        ),
-                        adminControl = st.adminControl.copy(
-                            currentUserSamajVerified = samajVer,
-                            currentUserGenderVerified = genderVer,
-                            currentUserFemalePrivacyBlocked = blocked,
-                            currentUserDeviceSpoofFlagged = spoofFlagged,
-                            currentUserDeviceSpoofReason = spoofReason
-                        )
-                    )
+                    CreatorMetricsRepository.applySelfPrivacyStatusToState(st, parsed)
                 }
             }
 

@@ -132,6 +132,7 @@ class SamajApplication : Application(), ImageLoaderFactory {
                 Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
             }
             runCatching {
+                com.example.ui.components.AdMobConfig.prepareWebViewCacheDirectories(this@SamajApplication)
                 com.example.ui.components.AdConfig.initFromResources(this@SamajApplication)
                 com.example.ui.components.SafeAdManager.clearStaleCircuitBreakerFlags(this@SamajApplication)
                 com.example.ui.components.SafeAdManager.initializeSdk(this@SamajApplication)

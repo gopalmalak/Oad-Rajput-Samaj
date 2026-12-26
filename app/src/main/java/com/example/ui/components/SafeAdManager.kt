@@ -810,9 +810,9 @@ object SafeAdManager {
 
         mainHandler.post {
             try {
+                AdMobConfig.prepareWebViewCacheDirectories(appContext)
                 applyDebugTestConfiguration(config)
                 initializeMediationAdaptersSafely(appContext, config)
-                AdMobConfig.prepareWebViewCacheDirectories(appContext)
                 MobileAds.initialize(appContext) { status ->
                     Log.d(TAG, "MobileAds mediation initialized: ${status.adapterStatusMap}")
                     val map = status.adapterStatusMap

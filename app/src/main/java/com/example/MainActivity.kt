@@ -262,6 +262,19 @@ class MainActivity : ComponentActivity() {
             runCatching { SafeAdManager.initializeSdk(applicationContext) }
         }
 
+        val safeSamajViewModel = try {
+            androidx.lifecycle.ViewModelProvider(
+                this,
+                androidx.lifecycle.ViewModelProvider.NewInstanceFactory()
+            )[SamajViewModel::class.java]
+        } catch (t: Throwable) {
+            android.util.Log.e("MainActivity", "SamajViewModel initialization failed", t)
+            runCatching {
+                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance().recordException(t)
+            }
+            null
+        }
+
         setContent {
             val isFemalePrivacySecureActive by com.example.model.FlagSecureLiveBridge.isSecureActive.collectAsStateWithLifecycle()
             androidx.compose.runtime.LaunchedEffect(isFemalePrivacySecureActive) {
@@ -273,23 +286,65 @@ class MainActivity : ComponentActivity() {
             }
             MyApplicationTheme {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    OadRajputSamajAppRoot(
-                        pendingCallAction = pendingCallAction,
-                        onConsumePendingCallAction = { pendingCallAction = null },
-                        pendingNotificationDeepLink = pendingNotificationDeepLink,
-                        onConsumePendingNotificationDeepLink = { pendingNotificationDeepLink = null },
-                        onCheckForPlayUpdate = { onResult ->
-                            val ctrl = playInAppUpdateController
-                            if (ctrl != null) {
-                                ctrl.checkForFlexibleUpdate(
-                                    isManualCheck = true,
-                                    onManualCheckResult = onResult
+                    if (safeSamajViewModel != null) {
+                        OadRajputSamajAppRoot(
+                            samajViewModel = safeSamajViewModel,
+                            pendingCallAction = pendingCallAction,
+                            onConsumePendingCallAction = { pendingCallAction = null },
+                            pendingNotificationDeepLink = pendingNotificationDeepLink,
+                            onConsumePendingNotificationDeepLink = { pendingNotificationDeepLink = null },
+                            onCheckForPlayUpdate = { onResult ->
+                                val ctrl = playInAppUpdateController
+                                if (ctrl != null) {
+                                    ctrl.checkForFlexibleUpdate(
+                                        isManualCheck = true,
+                                        onManualCheckResult = onResult
+                                    )
+                                } else {
+                                    onResult("गूगल प्ले अपडेट सेवा उपलब्ध नहीं है।")
+                                }
+                            }
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(WarmSandSurface)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = "ऐप लोड चेतावनी",
+                                    tint = AlertCrimson,
+                                    modifier = Modifier.size(48.dp)
                                 )
-                            } else {
-                                onResult("गूगल प्ले अपडेट सेवा उपलब्ध नहीं है।")
+                                Text(
+                                    text = "ऐप को शुरू करने में समस्या आई। कृपया पुनः प्रयास करें।",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextDarkBrown,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = { recreate() },
+                                    modifier = Modifier.testTag("retry_app_init_button"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("पुनः प्रयास करें")
+                                }
                             }
                         }
-                    )
+                    }
                     if (updateController != null) {
                         val playUpdateState by updateController.uiState.collectAsStateWithLifecycle()
                         PlayFlexibleUpdateOverlayBanner(

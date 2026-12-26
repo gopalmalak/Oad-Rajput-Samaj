@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.system.Os
 import android.util.Log
 import android.view.ViewGroup
 import androidx.compose.foundation.background
@@ -83,6 +84,8 @@ object AdMobConfig {
         get() = BANNER_AD_UNIT_ID
 
     private val initStarted = AtomicBoolean(false)
+    private val webViewCachePrepared = AtomicBoolean(false)
+    private val webViewCacheLock = Any()
     private val _isSdkInitialized = MutableStateFlow(false)
     val isSdkInitialized: StateFlow<Boolean> = _isSdkInitialized.asStateFlow()
 
@@ -163,58 +166,107 @@ object AdMobConfig {
     }
 
     /**
-     * Pre-creates Chromium WebView HTTP/Code Cache directories with explicit owner
-     * read/write/execute permissions before MobileAds boots WebView, preventing
-     * `Simple Cache Backend: cache directory inaccessible right after creation` errors.
+     * Pre-creates Chromium WebView HTTP/Code Cache directories once per process with
+     * atomic owner read/write/execute (0700) permissions before MobileAds/mediation SDKs
+     * boot WebView, preventing `Simple Cache Backend: cache directory inaccessible right
+     * after creation` errors caused by concurrent threads or non-atomic chmod calls.
      */
     fun prepareWebViewCacheDirectories(context: Context) {
-        try {
-            val appContext = context.applicationContext
-            val cacheRoot = appContext.cacheDir
-            if (cacheRoot != null) {
-                val requiredRelativePaths = listOf(
-                    "WebView",
-                    "WebView/Default",
-                    "WebView/Default/HTTP Cache",
-                    "WebView/Default/HTTP Cache/Cache_Data",
-                    "WebView/Default/HTTP Cache/Code Cache",
-                    "WebView/Default/HTTP Cache/Code Cache/js",
-                    "WebView/Default/HTTP Cache/Code Cache/wasm"
-                )
-                ensureDirectoryAccessible(cacheRoot)
-                for (relPath in requiredRelativePaths) {
-                    ensureDirectoryAccessible(File(cacheRoot, relPath))
-                }
+        val appContext = context.applicationContext ?: context
+        if (webViewCachePrepared.get()) {
+            val fastCacheRoot = appContext.cacheDir
+            val fastWasmDir = fastCacheRoot?.let {
+                File(it, "WebView/Default/HTTP Cache/Code Cache/wasm")
             }
-            // Clear any empty/truncated Chromium variations seed files that cause Seed missing signature errors
-            val dataDirPath = appContext.applicationInfo?.dataDir
-            if (!dataDirPath.isNullOrBlank()) {
-                val webViewDataDir = File(dataDirPath, "app_webview")
-                if (webViewDataDir.exists() && webViewDataDir.isDirectory) {
-                    listOf("variations_seed", "variations_seed_new", "variations_stamp").forEach { seedName ->
-                        val seedFile = File(webViewDataDir, seedName)
-                        if (seedFile.exists() && seedFile.isFile && seedFile.length() == 0L) {
-                            runCatching { seedFile.delete() }
+            if (fastWasmDir != null && isDirAccessible(fastWasmDir)) {
+                return
+            }
+        }
+        synchronized(webViewCacheLock) {
+            try {
+                val cacheRoot = appContext.cacheDir ?: run {
+                    val dataDir = appContext.applicationInfo?.dataDir
+                    if (!dataDir.isNullOrBlank()) File(dataDir, "cache") else null
+                }
+                if (cacheRoot != null) {
+                    val requiredRelativePaths = listOf(
+                        "WebView",
+                        "WebView/Default",
+                        "WebView/Default/HTTP Cache",
+                        "WebView/Default/HTTP Cache/Cache_Data",
+                        "WebView/Default/HTTP Cache/Code Cache",
+                        "WebView/Default/HTTP Cache/Code Cache/js",
+                        "WebView/Default/HTTP Cache/Code Cache/wasm"
+                    )
+                    val leafPaths = setOf(
+                        "WebView/Default/HTTP Cache/Cache_Data",
+                        "WebView/Default/HTTP Cache/Code Cache/js",
+                        "WebView/Default/HTTP Cache/Code Cache/wasm"
+                    )
+                    var allOk = ensureDirectoryAccessible(cacheRoot, allowRecreate = false)
+                    for (relPath in requiredRelativePaths) {
+                        val target = File(cacheRoot, relPath)
+                        val ok = ensureDirectoryAccessible(target, allowRecreate = relPath in leafPaths)
+                        if (!ok) allOk = false
+                    }
+                    // Guard against empty/truncated Chromium variations seed files
+                    val dataDirPath = appContext.applicationInfo?.dataDir
+                    if (!dataDirPath.isNullOrBlank()) {
+                        val webViewDataDir = File(dataDirPath, "app_webview")
+                        if (webViewDataDir.exists() && webViewDataDir.isDirectory) {
+                            listOf("variations_seed", "variations_seed_new", "variations_stamp").forEach { seedName ->
+                                val seedFile = File(webViewDataDir, seedName)
+                                if (seedFile.exists() && seedFile.isFile && seedFile.length() == 0L) {
+                                    runCatching { seedFile.delete() }
+                                }
+                            }
                         }
                     }
+                    webViewCachePrepared.set(allOk)
                 }
+            } catch (t: Throwable) {
+                Log.w("AdMobConfig", "WebView cache directory prep warning: ${t.message}")
             }
-        } catch (t: Throwable) {
-            Log.w("AdMobConfig", "WebView cache directory prep warning: ${t.message}")
         }
     }
 
-    private fun ensureDirectoryAccessible(dir: File) {
-        try {
+    private fun isDirAccessible(dir: File): Boolean {
+        return try {
+            dir.exists() && dir.isDirectory && dir.canRead() && dir.canWrite() && dir.canExecute()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun applyOwnerRwx(dir: File) {
+        runCatching {
+            Os.chmod(dir.absolutePath, 0x1c0) // 0700 (S_IRWXU) atomically
+        }.onFailure {
+            runCatching { dir.setExecutable(true, true) }
+            runCatching { dir.setWritable(true, true) }
+            runCatching { dir.setReadable(true, true) }
+        }
+    }
+
+    private fun ensureDirectoryAccessible(dir: File, allowRecreate: Boolean): Boolean {
+        return try {
+            if (dir.exists() && !dir.isDirectory) {
+                dir.delete()
+            }
             if (!dir.exists()) {
                 dir.mkdirs()
             }
-            if (dir.exists() && dir.isDirectory) {
-                dir.setReadable(true, true)
-                dir.setWritable(true, true)
-                dir.setExecutable(true, true)
+            if (dir.exists() && dir.isDirectory && !isDirAccessible(dir)) {
+                applyOwnerRwx(dir)
             }
+            if (!isDirAccessible(dir) && allowRecreate) {
+                runCatching { dir.deleteRecursively() }
+                runCatching { dir.mkdirs() }
+                applyOwnerRwx(dir)
+            }
+            isDirAccessible(dir)
         } catch (_: Throwable) {
+            false
         }
     }
 
