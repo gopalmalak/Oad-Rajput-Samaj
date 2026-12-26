@@ -97,10 +97,10 @@ object SamajRepository {
      * Initializes local SharedPreferences persistence and restores any previously saved records.
      */
     fun initPersistence(context: Context) {
-        if (prefs != null) return
         val sharedPrefs = runCatching {
             (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }.getOrNull() ?: return
+        if (prefs === sharedPrefs) return
         prefs = sharedPrefs
 
         sharedPrefs.safeString(KEY_USER_BLOOD_GROUP)?.let { savedBg ->

@@ -190,6 +190,7 @@ dependencies {
   // Google Mobile Ads Mediation Adapters (Meta Audience Network & InMobi Bidding)
   implementation("com.google.ads.mediation:facebook:6.18.0.0")
   implementation("com.google.ads.mediation:inmobi:10.8.0.0")
+  implementation(libs.androidx.window)
   implementation(libs.play.app.update)
   implementation(libs.play.app.update.ktx)
   implementation(libs.play.billing.ktx)

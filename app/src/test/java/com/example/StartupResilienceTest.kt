@@ -69,10 +69,10 @@ class StartupResilienceTest {
     }
 
     @Test
-    fun `version control defaults stay aligned with release version 23 and 1_0_23`() {
+    fun `version control defaults stay aligned with current release build config`() {
         val defaults = AppVersionControlConfig()
-        assertEquals(23, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.23", BuildConfig.VERSION_NAME)
+        assertEquals(37, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.37", BuildConfig.VERSION_NAME)
         assertEquals(BuildConfig.VERSION_CODE, defaults.currentClientVersionCode)
         assertEquals(BuildConfig.VERSION_NAME, defaults.latestPlayStoreVersionName)
     }

@@ -966,10 +966,10 @@ data class AppMaintenanceConfig(
 
 // 2) Force Update Version Controller
 data class AppVersionControlConfig(
-    val currentClientVersionCode: Int = 23,
+    val currentClientVersionCode: Int = com.example.BuildConfig.VERSION_CODE,
     val minimumSupportedVersionCode: Int = 1,
-    val latestPlayStoreVersionName: String = "1.0.23",
-    val releaseNotesHindi: String = "नवीनतम क्रैश-सेफ स्टार्टअप फिक्स, रोबस्ट डेटाबेस फॉलबैक और वर्जन 23 अपडेट",
+    val latestPlayStoreVersionName: String = com.example.BuildConfig.VERSION_NAME,
+    val releaseNotesHindi: String = "नवीनतम क्रैश-सेफ स्टार्टअप फिक्स, रोबस्ट डेटाबेस फॉलबैक और वर्जन ${com.example.BuildConfig.VERSION_CODE} अपडेट",
     val isForceUpdateActive: Boolean = false,
     val playStoreUrl: String = "https://play.google.com/store/apps/details?id=com.aistudio.oadrajputsamaj.kxmzpq"
 )

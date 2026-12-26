@@ -20,18 +20,21 @@ class AdMobConfigTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
         assertEquals(
-            "ca-app-pub-3940256099942544~3347511713",
+            "ca-app-pub-4698236314295289~8792021865",
             context.getString(R.string.admob_app_id)
         )
         assertEquals(
-            "ca-app-pub-4698236314295289/6418780987",
+            "ca-app-pub-4698236314295289/3477657995",
             AdMobConfig.resolveBannerAdUnitId(context)
         )
         assertEquals(
-            "",
+            "ca-app-pub-4698236314295289/3477657995",
             AdMobConfig.resolveSecondaryBannerAdUnitId(context)
         )
-        assertEquals("", AdMobConfig.resolveInterstitialAdUnitId(context))
+        assertEquals(
+            "ca-app-pub-4698236314295289/6418780987",
+            AdMobConfig.resolveInterstitialAdUnitId(context)
+        )
     }
 
     @Test
