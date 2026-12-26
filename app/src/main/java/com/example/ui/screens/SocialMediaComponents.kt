@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import com.example.ui.components.AppRuntimeConfigManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -140,7 +141,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import com.example.ui.components.SafeDrawableImage
+import com.example.ui.components.rememberSafeDrawablePainter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -722,8 +724,9 @@ private fun _StoryAvatarCircleItem(
                 contentAlignment = Alignment.Center
             ) {
                 if (story.useMaaJasmaPhoto) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
+                    SafeDrawableImage(
+                        resId = R.drawable.img_maa_jasma_shrine,
+                        fallbackResId = R.drawable.ic_oad_rajput_logo,
                         contentDescription = displayLabel,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -955,8 +958,9 @@ fun FullScreenStoryViewerDialog(
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
+                    SafeDrawableImage(
+                        resId = R.drawable.img_maa_jasma_shrine,
+                        fallbackResId = R.drawable.ic_oad_rajput_logo,
                         contentDescription = cleanStoryTitle.ifBlank { "स्टोरी" },
                         contentScale = ContentScale.Fit,
                         colorFilter = storyFilter.toColorFilter(),
@@ -2063,8 +2067,9 @@ fun SocialTimelinePostCard(
                     .clickable { onToggleLike() },
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_maa_jasma_shrine),
+                SafeDrawableImage(
+                    resId = R.drawable.img_maa_jasma_shrine,
+                    fallbackResId = R.drawable.ic_oad_rajput_logo,
                     contentDescription = cleanBannerTitle.ifBlank { "माता जसमा दर्शन" },
                     contentScale = ContentScale.Fit,
                     colorFilter = postFilter.toColorFilter(),
@@ -8420,22 +8425,53 @@ fun OfficialAppLogoAvatar(
     size: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
+    val runtimeConfig by AppRuntimeConfigManager.configFlow.collectAsState()
+    if (runtimeConfig.disableSocialAvatars) {
+        Surface(
+            shape = CircleShape,
+            color = Color(0xFFE3F2FD),
+            border = BorderStroke(1.5.dp, Color(0xFF1E88E5)),
+            modifier = modifier.size(size)
+        ) {
+            SafeDrawableImage(
+                resId = R.drawable.ic_oad_rajput_logo,
+                fallbackResId = R.drawable.img_maa_jasma_shrine,
+                contentDescription = OFFICIAL_APP_DISPLAY_NAME,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
+    val cleanUrl = logoUrl?.trim().orEmpty()
+    val fallbackPainter = rememberSafeDrawablePainter(
+        resId = R.drawable.ic_oad_rajput_logo,
+        fallbackResId = R.drawable.img_maa_jasma_shrine
+    )
+    var hasLoadError by remember(cleanUrl) { mutableStateOf(false) }
+    val showRemote = cleanUrl.isNotBlank() && isRenderableMediaUrl(cleanUrl) && !hasLoadError
+
     Surface(
         shape = CircleShape,
         color = Color(0xFFE3F2FD),
         border = BorderStroke(1.5.dp, Color(0xFF1E88E5)),
         modifier = modifier.size(size)
     ) {
-        if (!logoUrl.isNullOrBlank() && isRenderableMediaUrl(logoUrl)) {
+        if (showRemote) {
             AsyncImage(
-                model = logoUrl,
+                model = toCoilImageModel(cleanUrl),
                 contentDescription = OFFICIAL_APP_DISPLAY_NAME,
+                placeholder = fallbackPainter,
+                error = fallbackPainter,
+                fallback = fallbackPainter,
+                onError = { hasLoadError = true },
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            Image(
-                painter = painterResource(id = R.mipmap.ic_launcher),
+            SafeDrawableImage(
+                resId = R.drawable.ic_oad_rajput_logo,
+                fallbackResId = R.drawable.img_maa_jasma_shrine,
                 contentDescription = OFFICIAL_APP_DISPLAY_NAME,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -8649,7 +8685,7 @@ fun OfficialAppPublicPageModalDialog(
                             )
                         }
                     } else {
-                        items(officialPosts, key = { "off_post_${it.id}" }) { post ->
+                        itemsIndexed(officialPosts, key = { idx, item -> "off_post_${idx}_${item.id}" }) { _, post ->
                             val isPinned = OfficialAppHelper.isPinnedOfficialPost(post, bridgeState.officialMetaByPostId)
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = CardPureWhite),
@@ -8670,7 +8706,7 @@ fun OfficialAppPublicPageModalDialog(
                                         )
                                     }
                                     Text(
-                                        text = post.bannerTitleHindi,
+                                        text = post.bannerTitleHindi.ifBlank { OFFICIAL_APP_DISPLAY_NAME },
                                         color = RoyalMaroon,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 14.sp
@@ -8678,7 +8714,7 @@ fun OfficialAppPublicPageModalDialog(
                                     if (post.mediaUrl.isNotBlank() && isRenderableMediaUrl(post.mediaUrl)) {
                                         AsyncImage(
                                             model = post.mediaUrl,
-                                            contentDescription = post.bannerTitleHindi,
+                                            contentDescription = post.bannerTitleHindi.ifBlank { OFFICIAL_APP_DISPLAY_NAME },
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -8713,7 +8749,7 @@ fun OfficialAppPublicPageModalDialog(
                             )
                         }
                     } else {
-                        items(officialReels, key = { "off_reel_${it.id}" }) { reel ->
+                        itemsIndexed(officialReels, key = { idx, item -> "off_reel_${idx}_${item.id}" }) { _, reel ->
                             val isPinned = OfficialAppHelper.isPinnedOfficialReel(reel, bridgeState.officialMetaByReelId)
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = CardPureWhite),
@@ -8725,8 +8761,9 @@ fun OfficialAppPublicPageModalDialog(
                                     modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    val reelTitle = reel.reelTitleHindi.ifBlank { OFFICIAL_APP_DISPLAY_NAME }
                                     Text(
-                                        text = if (isPinned) "📌 पिन की गई रील • ${reel.reelTitleHindi}" else "🎬 ${reel.reelTitleHindi}",
+                                        text = if (isPinned) "📌 पिन की गई रील • $reelTitle" else "🎬 $reelTitle",
                                         color = Color(0xFF0D47A1),
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 13.5.sp

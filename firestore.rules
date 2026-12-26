@@ -77,41 +77,23 @@ service cloud.firestore {
     }
 
     function isBlueTickFieldsUnchanged() {
-      return incoming().get('hasBlueTick', false) == existing().get('hasBlueTick', false)
-        && incoming().get('blueTickPlanId', '') == existing().get('blueTickPlanId', '')
-        && incoming().get('blueTickPlanName', '') == existing().get('blueTickPlanName', '')
-        && incoming().get('blueTickDurationDays', 0) == existing().get('blueTickDurationDays', 0)
-        && incoming().get('blueTickStartAtMillis', 0) == existing().get('blueTickStartAtMillis', 0)
-        && incoming().get('blueTickExpiryAtMillis', 0) == existing().get('blueTickExpiryAtMillis', 0)
-        && incoming().get('blueTickGrantedBy', '') == existing().get('blueTickGrantedBy', '')
-        && incoming().get('blueTickVerificationId', '') == existing().get('blueTickVerificationId', '');
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'hasBlueTick', 'blueTickPlanId', 'blueTickPlanName', 'blueTickDurationDays',
+        'blueTickStartAtMillis', 'blueTickExpiryAtMillis', 'blueTickGrantedBy', 'blueTickVerificationId'
+      ]);
     }
 
     function isProtectedUserAdminFieldsUnchanged() {
-      return incoming().get('walletBalance', 0) == existing().get('walletBalance', 0)
-        && incoming().get('totalEarnedInr', 0) == existing().get('totalEarnedInr', 0)
-        && incoming().get('totalWithdrawnInr', 0) == existing().get('totalWithdrawnInr', 0)
-        && incoming().get('isMonetizationApproved', false) == existing().get('isMonetizationApproved', false)
-        && incoming().get('referralWalletBalance', 0) == existing().get('referralWalletBalance', 0)
-        && incoming().get('referralTotalEarnedInr', 0) == existing().get('referralTotalEarnedInr', 0)
-        && incoming().get('referralTotalWithdrawnInr', 0) == existing().get('referralTotalWithdrawnInr', 0)
-        && incoming().get('isReferralBlocked', false) == existing().get('isReferralBlocked', false)
-        && incoming().get('isSuspended', false) == existing().get('isSuspended', false)
-        && incoming().get('isBlocked', false) == existing().get('isBlocked', false)
-        && incoming().get('isDeleted', false) == existing().get('isDeleted', false)
-        && incoming().get('samajVerified', false) == existing().get('samajVerified', false)
-        && incoming().get('isVerified', false) == existing().get('isVerified', false)
-        && incoming().get('isVerifiedMember', false) == existing().get('isVerifiedMember', false)
-        && incoming().get('verificationStatus', '') == existing().get('verificationStatus', '')
-        && incoming().get('verifiedAt', 0) == existing().get('verifiedAt', 0)
-        && incoming().get('verifiedBy', '') == existing().get('verifiedBy', '')
-        && incoming().get('accountStatus', '') == existing().get('accountStatus', '')
-        && incoming().get('suspensionReason', '') == existing().get('suspensionReason', '')
-        && incoming().get('suspendedAt', 0) == existing().get('suspendedAt', 0)
-        && incoming().get('deletedAt', 0) == existing().get('deletedAt', 0)
-        && incoming().get('genderVerified', false) == existing().get('genderVerified', false)
-        && incoming().get('femalePrivacyBlocked', false) == existing().get('femalePrivacyBlocked', false)
-        && incoming().get('deviceSpoofFlagged', false) == existing().get('deviceSpoofFlagged', false);
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'walletBalance', 'totalEarnedInr', 'totalWithdrawnInr', 'isMonetizationApproved',
+        'referralWalletBalance', 'referralTotalEarnedInr', 'referralTotalWithdrawnInr',
+        'isReferralBlocked', 'referralBlocked', 'referralBlockedByUid', 'referralBlockedAtMillis',
+        'isSuspended', 'isBlocked', 'isDeleted',
+        'samajVerified', 'isVerified', 'isVerifiedMember', 'verificationStatus',
+        'verifiedAt', 'verifiedAtMillis', 'verifiedBy', 'verifiedByUid',
+        'accountStatus', 'suspensionReason', 'suspendedAt', 'deletedAt',
+        'genderVerified', 'femalePrivacyBlocked', 'deviceSpoofFlagged'
+      ]);
     }
 
     function isProtectedMemberVerificationFieldsUnchanged() {
@@ -427,6 +409,9 @@ service cloud.firestore {
           && !('referralTotalEarnedInr' in incoming())
           && !('referralTotalWithdrawnInr' in incoming())
           && !('isReferralBlocked' in incoming())
+          && !('referralBlocked' in incoming())
+          && !('referralBlockedByUid' in incoming())
+          && !('referralBlockedAtMillis' in incoming())
           && !('isSuspended' in incoming())
           && !('isBlocked' in incoming())
           && !('isDeleted' in incoming())
@@ -435,7 +420,9 @@ service cloud.firestore {
           && !('isVerifiedMember' in incoming())
           && !('verificationStatus' in incoming())
           && !('verifiedAt' in incoming())
+          && !('verifiedAtMillis' in incoming())
           && !('verifiedBy' in incoming())
+          && !('verifiedByUid' in incoming())
           && !('accountStatus' in incoming())
           && !('suspensionReason' in incoming())
           && !('suspendedAt' in incoming())
@@ -446,93 +433,162 @@ service cloud.firestore {
           && !('genderVerified' in incoming())
         ));
       allow update: if isValidId(userId) && (
+        // 1. OWNER UPDATES (grouped under single isOwner check so non-owners skip immediately)
         (
-          isOwner(userId)
-          && isValidUserProfile(incoming(), userId)
-          && incoming().uid == existing().uid
-          && incoming().createdAt == existing().createdAt
-          && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
-          && (isProtectedUserAdminFieldsUnchanged() || isSuperAdmin())
-          && (
-            isBlueTickFieldsUnchanged()
-            || isBlueTickExpiredCleanup()
-            || isVerifiedPlayBillingBlueTickActivation(userId)
-            || isSuperAdmin()
+          isOwner(userId) && (
+            // 1A. Lightweight owner partial updates: presence, telemetry, FCM, GPS, pro-page, referral/timer, device binding
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'isOnline', 'lastSeen', 'lastActiveAt', 'lastActiveAtMillis', 'appVersion',
+                'fcmToken',
+                'latitude', 'longitude', 'locationUpdatedAt', 'locationUpdatedAtMillis', 'liveLocationLabel',
+                'publishAsProfessionalPage', 'professionalProfile', 'followedProfessionalUsernames',
+                'referralCode', 'referredByCode', 'referredByUid', 'deviceIdHash', 'activeDates',
+                'totalActiveSeconds', 'totalActiveMinutes', 'dailyActiveSeconds', 'dailyPaidSeconds',
+                'timeUsageWalletBalance', 'timeUsageTotalEarnedInr', 'lastActiveDateKey', 'lastTimerSyncAtMillis',
+                'profileCompletedRewarded', 'activeDaysRewarded',
+                'registeredAndroidId', 'updatedAt', 'updatedAtMillis'
+              ])
+              && (!('isOnline' in incoming()) || incoming().isOnline is bool)
+              && (!('lastSeen' in incoming()) || incoming().lastSeen is int || incoming().lastSeen is float)
+              && isOptionalString(incoming(), 'appVersion', 60)
+              && isOptionalString(incoming(), 'fcmToken', 512)
+              && isOptionalString(incoming(), 'liveLocationLabel', 180)
+              && (!('latitude' in incoming()) || ((incoming().latitude is int || incoming().latitude is float) && incoming().latitude >= -90 && incoming().latitude <= 90))
+              && (!('longitude' in incoming()) || ((incoming().longitude is int || incoming().longitude is float) && incoming().longitude >= -180 && incoming().longitude <= 180))
+              && (!('publishAsProfessionalPage' in incoming()) || incoming().publishAsProfessionalPage is bool)
+              && (!('professionalProfile' in incoming()) || incoming().professionalProfile is map)
+              && (!('followedProfessionalUsernames' in incoming()) || incoming().followedProfessionalUsernames is list)
+              && isOptionalString(incoming(), 'registeredAndroidId', 128)
+              && (!('updatedAt' in incoming()) || isValidTimestamp(incoming().updatedAt))
+            )
+            // 1B. Anti-spoofing self-lock trigger
+            || (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'femalePrivacyBlocked', 'deviceSpoofFlagged', 'deviceSpoofReason',
+                'registeredAndroidId', 'updatedAt'
+              ])
+              && incoming().get('femalePrivacyBlocked', false) == true
+              && incoming().get('deviceSpoofFlagged', false) == true
+            )
+            // 1C. Suspended owner appeal submission
+            || (
+              (existing().get('isSuspended', false) == true || existing().get('accountStatus', '') == 'SUSPENDED')
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'appealMessage', 'appealStatus', 'appealSentAt', 'updatedAt'
+              ])
+              && incoming().appealStatus == 'PENDING'
+              && isOptionalString(incoming(), 'appealMessage', 1500)
+            )
+            // 1D. Full profile update by owner, preserving locked gender & immutable fields
+            || (
+              isValidUserProfile(incoming(), userId)
+              && (!('uid' in existing()) || incoming().uid == existing().uid)
+              && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+              && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
+              && (isProtectedUserAdminFieldsUnchanged() || isAdmin())
+              && (
+                isBlueTickFieldsUnchanged()
+                || isBlueTickExpiredCleanup()
+                || isVerifiedPlayBillingBlueTickActivation(userId)
+                || isSuperAdmin()
+              )
+            )
           )
-        ) || (
-          isOwner(userId)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActiveAt', 'lastActiveAtMillis', 'appVersion', 'updatedAt'])
-          && isOptionalString(incoming(), 'appVersion', 60)
-          && (!('lastActiveAtMillis' in incoming()) || incoming().lastActiveAtMillis is int || incoming().lastActiveAtMillis is float)
-          && (!('lastActiveAt' in incoming()) || isValidTimestamp(incoming().lastActiveAt))
-          && isValidTimestamp(incoming().updatedAt)
-        ) || (
-          isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['gender', 'genderLocked', 'updatedAt'])
-          && incoming().gender in ['MALE', 'FEMALE']
-          && (!('genderLocked' in incoming()) || incoming().genderLocked is bool)
-          && isValidTimestamp(incoming().updatedAt)
-        ) || (
-          isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'hasBlueTick', 'blueTickPlanId', 'blueTickPlanName', 'blueTickDurationDays',
-            'blueTickStartAtMillis', 'blueTickExpiryAtMillis', 'blueTickGrantedBy',
-            'blueTickVerificationId', 'updatedAt'
-          ])
-          && isValidBlueTickOptionalFields(incoming())
-          && isValidTimestamp(incoming().updatedAt)
-        ) || (
-          isOwner(userId)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'referralCode', 'referredByCode', 'activeDates',
-            'totalActiveSeconds', 'totalActiveMinutes',
-            'dailyActiveSeconds', 'dailyPaidSeconds',
-            'timeUsageWalletBalance', 'timeUsageTotalEarnedInr',
-            'lastActiveDateKey', 'lastTimerSyncAtMillis', 'updatedAt', 'updatedAtMillis'
-          ])
-        ) || (
-          isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'totalReach', 'totalReelViews', 'validMonetizedViews',
-            'followersCount', 'updatedAt', 'updatedAtMillis'
-          ])
-        ) || (
-          isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'walletBalance', 'totalEarnedInr', 'totalWithdrawnInr',
-            'isMonetizationApproved', 'referralWalletBalance',
-            'referralTotalEarnedInr', 'referralTotalWithdrawnInr',
-            'timeUsageWalletBalance', 'timeUsageTotalEarnedInr',
-            'profileCompletedRewarded', 'activeDaysRewarded',
-            'isReferralBlocked', 'updatedAt', 'updatedAtMillis'
-          ])
-        ) || (
-          isOwner(userId)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'femalePrivacyBlocked', 'deviceSpoofFlagged', 'deviceSpoofReason',
-            'registeredAndroidId', 'updatedAt'
-          ])
-          && incoming().get('femalePrivacyBlocked', false) == true
-          && incoming().get('deviceSpoofFlagged', false) == true
-        ) || (
-          isOwner(userId)
-          && (existing().get('isSuspended', false) == true || existing().get('accountStatus', '') == 'SUSPENDED')
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'appealMessage', 'appealStatus', 'appealSentAt', 'updatedAt'
-          ])
-          && incoming().appealStatus == 'PENDING'
-          && isOptionalString(incoming(), 'appealMessage', 1500)
-        ) || (
-          isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'samajVerified', 'isVerified', 'isVerifiedMember', 'verificationStatus',
-            'verifiedAt', 'verifiedBy', 'verifiedAtMillis', 'verifiedByUid',
-            'accountStatus', 'isSuspended', 'suspensionReason', 'suspendedAt',
-            'appealStatus', 'appealMessage', 'appealSentAt', 'isDeleted', 'deletedAt',
-            'genderVerified', 'femalePrivacyBlocked',
-            'deviceSpoofFlagged', 'deviceSpoofReason', 'gender', 'genderLocked',
-            'updatedAt', 'updatedAtMillis'
-          ])
+        )
+        // 2. VERIFIED ADMIN & SUPER ADMIN UPDATES (grouped so regular users skip immediately)
+        || (
+          isAdmin() && (
+            // 2A. Admin & Super Admin member verification, suspension, recovery, privacy & referral-block moderation
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'samajVerified', 'isVerified', 'isVerifiedMember', 'verificationStatus',
+              'verifiedAt', 'verifiedBy', 'verifiedAtMillis', 'verifiedByUid',
+              'accountStatus', 'isSuspended', 'isBlocked', 'suspensionReason', 'suspendedAt',
+              'appealStatus', 'appealMessage', 'appealSentAt', 'isDeleted', 'deletedAt',
+              'genderVerified', 'femalePrivacyBlocked',
+              'deviceSpoofFlagged', 'deviceSpoofReason', 'gender', 'genderLocked',
+              'referralBlocked', 'referralBlockedByUid', 'referralBlockedAtMillis', 'isReferralBlocked',
+              'updatedAt', 'updatedAtMillis'
+            ])
+            // 2B. Super Admin gender unlock/correction
+            || (
+              isSuperAdmin()
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['gender', 'genderLocked', 'updatedAt'])
+              && incoming().gender in ['MALE', 'FEMALE']
+              && (!('genderLocked' in incoming()) || incoming().genderLocked is bool)
+              && isValidTimestamp(incoming().updatedAt)
+            )
+            // 2C. Super Admin Blue Tick grant/revoke
+            || (
+              isSuperAdmin()
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'hasBlueTick', 'blueTickPlanId', 'blueTickPlanName', 'blueTickDurationDays',
+                'blueTickStartAtMillis', 'blueTickExpiryAtMillis', 'blueTickGrantedBy',
+                'blueTickVerificationId', 'updatedAt'
+              ])
+              && isValidBlueTickOptionalFields(incoming())
+              && isValidTimestamp(incoming().updatedAt)
+            )
+            // 2D. Super Admin wallet, payout & monetization controls
+            || (
+              isSuperAdmin()
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'walletBalance', 'totalEarnedInr', 'totalWithdrawnInr',
+                'isMonetizationApproved', 'referralWalletBalance',
+                'referralTotalEarnedInr', 'referralTotalWithdrawnInr',
+                'timeUsageWalletBalance', 'timeUsageTotalEarnedInr',
+                'profileCompletedRewarded', 'activeDaysRewarded',
+                'isReferralBlocked', 'referralBlocked', 'referralBlockedByUid', 'referralBlockedAtMillis',
+                'updatedAt', 'updatedAtMillis'
+              ])
+            )
+          )
+        )
+        // 3. SIGNED-IN PEER UPDATES (creator reach/views/followers & referred-user bonus credit)
+        || (
+          isSignedIn() && (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'totalReach', 'totalReelViews', 'validMonetizedViews',
+              'followersCount', 'updatedAt', 'updatedAtMillis'
+            ])
+            || (
+              existing().get('isMonetizationApproved', false) == true
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'totalReach', 'totalReelViews', 'validMonetizedViews',
+                'walletBalance', 'totalEarnedInr', 'updatedAt', 'updatedAtMillis'
+              ])
+              && (!('walletBalance' in incoming()) || (
+                (incoming().walletBalance is int || incoming().walletBalance is float)
+                && incoming().walletBalance >= existing().get('walletBalance', 0)
+                && incoming().walletBalance <= existing().get('walletBalance', 0) + 100
+              ))
+              && (!('totalEarnedInr' in incoming()) || (
+                (incoming().totalEarnedInr is int || incoming().totalEarnedInr is float)
+                && incoming().totalEarnedInr >= existing().get('totalEarnedInr', 0)
+                && incoming().totalEarnedInr <= existing().get('totalEarnedInr', 0) + 100
+              ))
+            )
+            || (
+              request.auth.uid != userId
+              && exists(/databases/$(database)/documents/referrals/$(request.auth.uid))
+              && get(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId
+              && get(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.get('isBlocked', false) == false
+              && existing().get('referralBlocked', false) == false
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'referralWalletBalance', 'referralTotalEarnedInr', 'updatedAt', 'updatedAtMillis'
+              ])
+              && (!('referralWalletBalance' in incoming()) || (
+                (incoming().referralWalletBalance is int || incoming().referralWalletBalance is float)
+                && incoming().referralWalletBalance >= existing().get('referralWalletBalance', 0)
+                && incoming().referralWalletBalance <= existing().get('referralWalletBalance', 0) + 1000
+              ))
+              && (!('referralTotalEarnedInr' in incoming()) || (
+                (incoming().referralTotalEarnedInr is int || incoming().referralTotalEarnedInr is float)
+                && incoming().referralTotalEarnedInr >= existing().get('referralTotalEarnedInr', 0)
+                && incoming().referralTotalEarnedInr <= existing().get('referralTotalEarnedInr', 0) + 1000
+              ))
+            )
+          )
         )
       );
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());

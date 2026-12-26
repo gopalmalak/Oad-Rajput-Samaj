@@ -1608,6 +1608,8 @@ data class AdminControlState(
     val blockedAuthorNames: Set<String> = emptySet(),
     val officialAppProfile: OfficialAppProfileConfig = OfficialAppProfileConfig(),
     val officialNotifications: List<OfficialAnnouncementNotification> = emptyList(),
+    val isLoadingOfficialAppDashboard: Boolean = false,
+    val officialAppDashboardLoadError: String? = null,
     val isPublishingOfficialAnnouncement: Boolean = false,
     val officialAnnouncementStatusMessage: String? = null,
     val officialAnnouncementErrorMessage: String? = null,

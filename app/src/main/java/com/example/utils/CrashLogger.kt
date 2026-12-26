@@ -204,9 +204,95 @@ object CrashLogger {
         onCrashCapturedListener = null
     }
 
+    /**
+     * Detects Robolectric / JVM shadow unit-test runtimes so test-harness artifacts
+     * (e.g. `SQLiteConnection.$$robo$$nativeOpen$nativeBinding` in `SQLiteEventStore`)
+     * are never persisted to production `crash_logs` or `app_error_logs`.
+     */
+    fun isRobolectricEnvironment(): Boolean {
+        val fingerprint = Build.FINGERPRINT.orEmpty()
+        val hardware = Build.HARDWARE.orEmpty()
+        val product = Build.PRODUCT.orEmpty()
+        val device = Build.DEVICE.orEmpty()
+        val model = Build.MODEL.orEmpty()
+        if (fingerprint.contains("robolectric", ignoreCase = true) ||
+            hardware.contains("robolectric", ignoreCase = true) ||
+            product.contains("robolectric", ignoreCase = true) ||
+            device.contains("robolectric", ignoreCase = true) ||
+            model.contains("robolectric", ignoreCase = true)
+        ) {
+            return true
+        }
+        return runCatching {
+            Class.forName("org.robolectric.Robolectric", false, CrashLogger::class.java.classLoader)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Returns true when a throwable, log message, stack trace, or device metadata belongs
+     * to Robolectric or shadow test-harness noise rather than a real production device error.
+     */
+    fun isTestHarnessNoise(
+        throwable: Throwable? = null,
+        message: String = "",
+        stackTrace: String = "",
+        deviceModel: String = "",
+        locationLabel: String = "",
+        className: String = ""
+    ): Boolean {
+        val throwableText = buildString {
+            var current = throwable
+            var depth = 0
+            while (current != null && depth < 8) {
+                append(current.javaClass.name).append(' ')
+                append(current.message.orEmpty()).append(' ')
+                current.stackTrace.take(15).forEach { frame ->
+                    append(frame.className).append('.').append(frame.methodName).append(' ')
+                }
+                current = current.cause
+                depth++
+            }
+        }
+        val combined = "$throwableText $message $stackTrace $deviceModel $locationLabel $className"
+            .lowercase(Locale.US)
+        if (combined.isBlank()) return false
+
+        if (combined.contains("\$\$robo\$\$") ||
+            combined.contains("nativeopen\$nativebinding") ||
+            combined.contains("org.robolectric.") ||
+            combined.contains("robolectric") ||
+            combined.contains("shadowpausedlooper") ||
+            combined.contains("sandboxclassloader")
+        ) {
+            return true
+        }
+
+        val isSqliteTransportBindingError =
+            combined.contains("unsatisfiedlinkerror") &&
+                (combined.contains("sqliteconnection") ||
+                    combined.contains("sqliteeventstore") ||
+                    combined.contains("workinitializer") ||
+                    combined.contains("datatransport"))
+        return isSqliteTransportBindingError
+    }
+
+    fun isTestHarnessReport(report: CrashDiagnosticReport): Boolean =
+        isTestHarnessNoise(
+            message = "${report.rootExceptionType} ${report.rootExceptionMessage} ${report.topExceptionSummary}",
+            stackTrace = report.stackTrace,
+            deviceModel = report.deviceModel,
+            locationLabel = report.locationLabel,
+            className = report.className
+        ) || report.errorType.equals("TEST_HARNESS_NOISE", ignoreCase = true)
+
     fun install(context: Context) {
         val appCtx = context.applicationContext ?: context
         appContextRef = appCtx
+        if (isRobolectricEnvironment()) {
+            Log.d(TAG, "Skipping CrashLogger production uncaught handler under Robolectric test harness")
+            return
+        }
         if (!isInstalled.compareAndSet(false, true)) return
 
         runCatching {
@@ -220,6 +306,21 @@ object CrashLogger {
                         threadName = thread.name.orEmpty().ifBlank { "unknown" },
                         errorType = if (isStartup) "STARTUP_CRASH" else "UNCAUGHT_CRASH"
                     )
+                    if (isRobolectricEnvironment() || isTestHarnessNoise(
+                            throwable = throwable,
+                            message = "${report.rootExceptionType}: ${report.rootExceptionMessage}",
+                            stackTrace = report.stackTrace,
+                            deviceModel = report.deviceModel,
+                            locationLabel = report.locationLabel,
+                            className = report.className
+                        )
+                    ) {
+                        Log.w(
+                            TAG,
+                            "Ignored test-harness exception at ${report.locationLabel}: ${report.rootExceptionType}"
+                        )
+                        return@setDefaultUncaughtExceptionHandler
+                    }
                     // Persist silently & synchronously BEFORE process exit for Super Admin Crash Monitor
                     saveLastCrashReport(appCtx, report, markUnshown = false)
                     Log.e(
@@ -503,6 +604,7 @@ object CrashLogger {
     }
 
     fun saveLastCrashReport(context: Context, report: CrashDiagnosticReport, markUnshown: Boolean = false) {
+        if (isRobolectricEnvironment() || isTestHarnessReport(report)) return
         runCatching {
             val prefs = context.getSharedPreferences(REPORT_PREFS_NAME, Context.MODE_PRIVATE)
             val existingArr = runCatching {
@@ -544,13 +646,14 @@ object CrashLogger {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val report = runCatching { CrashDiagnosticReport.fromJson(obj) }.getOrNull() ?: continue
+                    if (isTestHarnessReport(report)) continue
                     if (report.id.isBlank() || seenIds.add(report.id)) {
                         result.add(report)
                     }
                 }
             }
             val latest = getLastCrashReport(context)
-            if (latest != null && (latest.id.isBlank() || seenIds.add(latest.id))) {
+            if (latest != null && !isTestHarnessReport(latest) && (latest.id.isBlank() || seenIds.add(latest.id))) {
                 result.add(0, latest)
             }
             result.sortedByDescending { it.timestampMillis }
@@ -678,6 +781,7 @@ object CrashLogger {
         throwable: Throwable? = null,
         errorType: String = "HANDLED"
     ) {
+        if (isRobolectricEnvironment()) return
         runCatching {
             val ctx = appContextRef ?: return
             // Avoid infinite recursion if logging itself fails
@@ -695,13 +799,23 @@ object CrashLogger {
             val rawMessage = message.trim().ifBlank {
                 throwable?.let { "${it.javaClass.simpleName}: ${it.message.orEmpty()}" } ?: "Unknown error"
             }.take(MAX_MESSAGE_LEN)
+            val stackText = throwable?.let { formatStackTrace(it) }?.take(MAX_STACK_LEN).orEmpty()
+
+            if (isTestHarnessNoise(
+                    throwable = throwable,
+                    message = "$cleanScreen $rawMessage",
+                    stackTrace = stackText,
+                    deviceModel = deviceModelLabel()
+                )
+            ) {
+                return
+            }
 
             val now = System.currentTimeMillis()
             if (!allowByRateLimit(normalizedFeature, cleanScreen, rawMessage, now)) {
                 return
             }
 
-            val stackText = throwable?.let { formatStackTrace(it) }?.take(MAX_STACK_LEN).orEmpty()
             val uid = currentUidSafe()
             val entryJson = buildLegacyJsonEntry(
                 screenName = cleanScreen,
@@ -729,6 +843,7 @@ object CrashLogger {
     }
 
     fun flushPendingLogs() {
+        if (isRobolectricEnvironment()) return
         val ctx = appContextRef ?: return
         if (!isFlushingPending.compareAndSet(false, true)) return
 
@@ -751,6 +866,7 @@ object CrashLogger {
                                 obj.put("userId", uid)
                             }
                             val report = CrashDiagnosticReport.fromJson(obj)
+                            if (isTestHarnessReport(report)) continue
                             runCatching { writeCrashReportToFirestoreNow(ctx, report) }
                                 .onFailure { Log.w(TAG, "Pending app_crash_logs flush failed: ${it.message}") }
                         }
@@ -767,6 +883,14 @@ object CrashLogger {
                             val limit = array.length().coerceAtMost(MAX_PENDING_LOCAL)
                             for (i in 0 until limit) {
                                 val obj = array.optJSONObject(i) ?: continue
+                                if (isTestHarnessNoise(
+                                        message = obj.optString("message"),
+                                        stackTrace = obj.optString("stackTrace"),
+                                        deviceModel = obj.optString("deviceModel")
+                                    )
+                                ) {
+                                    continue
+                                }
                                 if (obj.optString("userId").isBlank()) obj.put("userId", uid)
                                 runCatching { writeLegacyJsonToFirestoreNow(ctx, obj) }
                                     .onFailure { Log.w(TAG, "Pending app_error_logs flush failed: ${it.message}") }
@@ -866,6 +990,7 @@ object CrashLogger {
     }
 
     private fun writeCrashReportToFirestoreNow(context: Context, report: CrashDiagnosticReport) {
+        if (isRobolectricEnvironment() || isTestHarnessReport(report)) return
         val docId = report.id.ifBlank { "crash_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}" }
         val data = hashMapOf<String, Any>(
             "id" to docId,
@@ -898,6 +1023,14 @@ object CrashLogger {
     }
 
     private fun writeLegacyJsonToFirestoreNow(context: Context, obj: JSONObject) {
+        if (isRobolectricEnvironment() || isTestHarnessNoise(
+                message = obj.optString("message"),
+                stackTrace = obj.optString("stackTrace"),
+                deviceModel = obj.optString("deviceModel")
+            )
+        ) {
+            return
+        }
         val docId = obj.optString("id").ifBlank {
             "err_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
         }

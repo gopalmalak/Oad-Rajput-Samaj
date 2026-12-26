@@ -18,6 +18,15 @@ enum class OperationType(val value: String) {
 object FirestoreErrorHandler {
     private const val TAG = "FirestoreError"
 
+    fun isPermissionDenied(exception: Throwable?): Boolean {
+        if (exception == null) return false
+        val fsException = exception as? com.google.firebase.firestore.FirebaseFirestoreException
+        if (fsException?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            return true
+        }
+        return exception.message?.contains("PERMISSION_DENIED", ignoreCase = true) == true
+    }
+
     fun handleFirestoreError(
         exception: Throwable,
         operationType: OperationType,
@@ -50,6 +59,12 @@ object FirestoreErrorHandler {
         }
 
         val jsonText = payload.toString()
+        val permissionDenied = isPermissionDenied(exception)
+        if (permissionDenied) {
+            Log.w(TAG, "Firestore permission skipped (${operationType.value} ${path.orEmpty()}): ${exception.message}")
+            return jsonText
+        }
+
         Log.e(TAG, "Firestore Error: $jsonText", exception)
         runCatching {
             com.example.utils.CrashLogger.logError(

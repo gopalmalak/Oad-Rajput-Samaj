@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -81,17 +82,20 @@ object AppAnalyticsTracker {
                 val nowMs = System.currentTimeMillis()
                 val version = appVersionString()
 
-                // 1. Update users/{uid} (merge so we never wipe existing profile fields)
+                // 1. Update users/{uid} only if profile doc exists (never create an incomplete stub)
                 runCatching {
-                    db.collection("users").document(cleanUid).set(
-                        mapOf(
-                            "lastActiveAt" to FieldValue.serverTimestamp(),
-                            "lastActiveAtMillis" to nowMs,
-                            "appVersion" to version,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    )
+                    val userRef = db.collection("users").document(cleanUid)
+                    val userSnap = userRef.get().await()
+                    if (userSnap.exists()) {
+                        userRef.update(
+                            mapOf(
+                                "lastActiveAt" to FieldValue.serverTimestamp(),
+                                "lastActiveAtMillis" to nowMs,
+                                "appVersion" to version,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
                 }.onFailure { err ->
                     Log.w(TAG, "users lastActiveAt update skipped: ${err.message}")
                 }
@@ -109,7 +113,9 @@ object AppAnalyticsTracker {
                             "updatedAtMillis" to nowMs
                         ),
                         SetOptions.merge()
-                    )
+                    ).addOnFailureListener { err ->
+                        Log.w(TAG, "daily activeUsers update skipped: ${err.message}")
+                    }
                     prefs.edit().putString(prefKey, today).apply()
                 }
             } catch (t: Throwable) {
@@ -231,6 +237,9 @@ object AppAnalyticsTracker {
             db.collection(COLLECTION_DAILY).document(today).set(payload, SetOptions.merge())
                 .addOnSuccessListener {
                     _impressionsFlushedNonce.value = System.currentTimeMillis()
+                }
+                .addOnFailureListener { err ->
+                    Log.w(TAG, "flushAdImpressionsNow skipped: ${err.message}")
                 }
         } catch (t: Throwable) {
             Log.w(TAG, "flushAdImpressionsNow warning: ${t.message}")

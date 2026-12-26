@@ -111,25 +111,31 @@ class SamajApplication : Application(), ImageLoaderFactory {
             Log.w(TAG, "NetworkQualityMonitor registration warning: ${t.message}")
         }
 
-        runCatching {
-            FirebaseAnalytics.getInstance(this).setAnalyticsCollectionEnabled(true)
-        }.onFailure { t ->
-            Log.w(TAG, "FirebaseAnalytics init skipped safely: ${t.message}")
+        val isRobolectricTestRun = CrashLogger.isRobolectricEnvironment()
+
+        if (!isRobolectricTestRun) {
+            runCatching {
+                FirebaseAnalytics.getInstance(this).setAnalyticsCollectionEnabled(true)
+            }.onFailure { t ->
+                Log.w(TAG, "FirebaseAnalytics init skipped safely: ${t.message}")
+            }
         }
 
         _pendingInstallReferrerCode.value = getPendingReferredByCode(this)
 
         appIoScope.launch {
-            runCatching {
-                CrashLogger.flushPendingLogs()
-            }.onFailure { t ->
-                Log.w(TAG, "CrashLogger pending flush warning: ${t.message}")
-            }
-            runCatching {
-                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                    .setCrashlyticsCollectionEnabled(true)
-            }.onFailure { t ->
-                Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
+            if (!isRobolectricTestRun) {
+                runCatching {
+                    CrashLogger.flushPendingLogs()
+                }.onFailure { t ->
+                    Log.w(TAG, "CrashLogger pending flush warning: ${t.message}")
+                }
+                runCatching {
+                    com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                        .setCrashlyticsCollectionEnabled(true)
+                }.onFailure { t ->
+                    Log.w(TAG, "Crashlytics init skipped safely: ${t.message}")
+                }
             }
             runCatching {
                 com.example.ui.components.AdMobConfig.prepareWebViewCacheDirectories(this@SamajApplication)
@@ -137,6 +143,7 @@ class SamajApplication : Application(), ImageLoaderFactory {
                 com.example.ui.components.SafeAdManager.clearStaleCircuitBreakerFlags(this@SamajApplication)
                 com.example.ui.components.SafeAdManager.initializeSdk(this@SamajApplication)
                 com.example.ui.components.AdConfigManager.startListening(this@SamajApplication)
+                com.example.ui.components.AppRuntimeConfigManager.startListening(this@SamajApplication)
             }.onFailure { t ->
                 Log.w(TAG, "Safe AdMob startup init warning: ${t.message}")
             }

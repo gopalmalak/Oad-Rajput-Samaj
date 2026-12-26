@@ -74,9 +74,11 @@ import com.example.model.AdConfigAuditEntry
 import com.example.model.AdMediationDefaults
 import com.example.model.AdNetwork
 import com.example.model.AdType
+import com.example.model.AppRuntimeConfig
 import com.example.model.RemoteAdControlConfig
 import com.example.ui.components.AdConfig
 import com.example.ui.components.AdConfigManager
+import com.example.ui.components.AppRuntimeConfigManager
 import com.example.ui.components.SafeAdManager
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BrightGold
@@ -227,6 +229,9 @@ fun AdminAdMobControlCard(
             .testTag("admin_admob_control_screen"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Remote Kill-Switch & Safe Recovery Card
+        AdminRuntimeKillSwitchCard(samajViewModel = samajViewModel)
+
         // 1. Royal Header & Master Ads Switch
         Card(
             shape = RoundedCornerShape(18.dp),
@@ -1446,5 +1451,209 @@ private fun _AdTypeControlCard(
                     .testTag("ad_control_id_input_${adType.key}")
             )
         }
+    }
+}
+
+@Composable
+fun AdminRuntimeKillSwitchCard(
+    samajViewModel: SamajViewModel
+) {
+    val context = LocalContext.current
+    val runtimeConfig by AppRuntimeConfigManager.configFlow.collectAsState()
+    val configSource by AppRuntimeConfigManager.configSourceFlow.collectAsState()
+
+    var disableOfficialApp by remember(runtimeConfig.disableOfficialAppCard) { mutableStateOf(runtimeConfig.disableOfficialAppCard) }
+    var disableSocialAvatars by remember(runtimeConfig.disableSocialAvatars) { mutableStateOf(runtimeConfig.disableSocialAvatars) }
+    var forceSafeMode by remember(runtimeConfig.forceSafeMode) { mutableStateOf(runtimeConfig.forceSafeMode) }
+    var isSaving by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.5.dp, AlertCrimson.copy(alpha = 0.8f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_runtime_kill_switch_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = AlertCrimson,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "⚡ रिमोट किल-स्विच व सेफ रिकवरी कंट्रोल",
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = "स्रोत: $configSource • app_runtime_config/global",
+                            color = TextMutedBrown,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            // Toggles
+            _KillSwitchToggleRow(
+                title = "डिसेबल ओड राजपूत ऑफिशियल ऐप कार्ड",
+                subtitle = "सक्रिय होने पर ऑफिशियल ऐप डैशबोर्ड और पब्लिक पेज छिपा दिए जाएंगे",
+                checked = disableOfficialApp,
+                onCheckedChange = { disableOfficialApp = it },
+                tag = "toggle_disable_official_app"
+            )
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f))
+
+            _KillSwitchToggleRow(
+                title = "डिसेबल सोशल अवतार इमेजेस (सेफ फॉलबैक)",
+                subtitle = "सक्रिय होने पर सभी यूज़र/सोशल अवतार नेटवर्किंग इमेजेस की जगह सेफ लोगो फॉलबैक दिखाएगा",
+                checked = disableSocialAvatars,
+                onCheckedChange = { disableSocialAvatars = it },
+                tag = "toggle_disable_social_avatars"
+            )
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f))
+
+            _KillSwitchToggleRow(
+                title = "फ़ोर्स सेफ़ मोड (Force Safe Mode)",
+                subtitle = "सक्रिय होने पर भारी एनिमेशन, रील्स व वेबव्यू कंपोनेंट्स सुरक्षित रूप से रोक दिए जाएंगे",
+                checked = forceSafeMode,
+                onCheckedChange = { forceSafeMode = it },
+                tag = "toggle_force_safe_mode"
+            )
+
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
+
+            // Action Buttons: Save & Clear Cache Nonce
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        isSaving = true
+                        samajViewModel.triggerRemoteCacheClearNonce { res ->
+                            isSaving = false
+                            res.onSuccess { nonce ->
+                                statusMessage = "✅ कैश साफ़ करने का सिग्नल भेजा गया (Nonce: $nonce)"
+                                Toast.makeText(context, "कैश साफ़ हो गया!", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                statusMessage = "❌ त्रुटि: ${err.message}"
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.2.dp, DeepSaffron),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_remote_clear_cache")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("कैश साफ़ करें", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RoyalMaroon)
+                }
+
+                Button(
+                    onClick = {
+                        isSaving = true
+                        val updated = runtimeConfig.copy(
+                            disableOfficialAppCard = disableOfficialApp,
+                            disableSocialAvatars = disableSocialAvatars,
+                            forceSafeMode = forceSafeMode
+                        )
+                        samajViewModel.saveAppRuntimeConfig(updated, auditSummary = "Updated Kill-Switch & Recovery Toggles") { res ->
+                            isSaving = false
+                            res.onSuccess {
+                                statusMessage = "✅ किल-स्विच सेटिंग्स सफलतापूर्वक सहेजी गईं!"
+                                Toast.makeText(context, "सेव हो गया!", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                statusMessage = "❌ सेव नहीं हो सका: ${err.message}"
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_save_kill_switches")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("सहेज रहा है...", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("किल-स्विच सहेजें", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            statusMessage?.let { msg ->
+                Surface(
+                    color = if (msg.startsWith("✅")) Color(0xFFE8F5E9) else Color(0xFFFFEBEE),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (msg.startsWith("✅")) EmeraldVerified else AlertCrimson)
+                ) {
+                    Text(
+                        text = msg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (msg.startsWith("✅")) EmeraldVerified else AlertCrimson,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _KillSwitchToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = TextDarkBrown)
+            Text(text = subtitle, fontSize = 10.5.sp, color = TextMutedBrown)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = AlertCrimson
+            ),
+            modifier = Modifier.testTag(tag)
+        )
     }
 }

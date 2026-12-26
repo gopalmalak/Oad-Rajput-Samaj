@@ -80,8 +80,14 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
     );
 
     await assertSucceeds(aliceDb.collection("users").doc("alice").get());
-    await assertFails(bobDb.collection("users").doc("alice").get());
-    await assertFails(bobDb.collection("users").get());
+    await assertSucceeds(bobDb.collection("users").doc("alice").get());
+    await assertFails(
+      bobDb.collection("users").doc("alice").update({
+        fullName: "Tampered Name",
+        updatedAt: now,
+      })
+    );
+    await assertFails(bobDb.collection("users").doc("alice").delete());
 
     // Anti-escalation: user cannot set adminRole
     await assertFails(
@@ -975,6 +981,146 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
         blueTickStartAtMillis: 0,
         blueTickExpiryAtMillis: 0,
         blueTickGrantedBy: "SUPER_ADMIN_REVOKE",
+        updatedAt: pastDate(),
+      })
+    );
+  });
+
+  it("allows owner presence/GPS/FCM/referral/device updates and verified admin moderation on /users/{userId}", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const bobDb = testEnv.authenticatedContext("bob").firestore();
+    const eveDb = testEnv.authenticatedContext("eve").firestore();
+    const subAdminDb = testEnv.authenticatedContext("subadmin_1").firestore();
+    const now = pastDate();
+
+    // Seed /users/alice, /users/bob, and verified admin /admins/subadmin_1 via security-rules-disabled context
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminFs = ctx.firestore();
+      await adminFs.collection("admins").doc("subadmin_1").set({
+        uid: "subadmin_1",
+        role: "STATE_ADMIN",
+        isActive: true,
+      });
+    });
+
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").set({
+        uid: "alice",
+        fullName: "कुंवर एलिस सिंह",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertSucceeds(
+      bobDb.collection("users").doc("bob").set({
+        uid: "bob",
+        fullName: "बॉब सिंह",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // 1. Owner presence (isOnline, lastSeen), FCM token, GPS & pro-page config succeed
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        isOnline: true,
+        lastSeen: Date.now(),
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        fcmToken: "sample_fcm_tok_987",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        latitude: 26.9124,
+        longitude: 75.7873,
+        locationUpdatedAt: pastDate(),
+        locationUpdatedAtMillis: Date.now(),
+        liveLocationLabel: "जयपुर",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        publishAsProfessionalPage: true,
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        registeredAndroidId: "android_dev_001",
+        updatedAt: pastDate(),
+      })
+    );
+
+    // 2. Owner referral linking + Stage 1/2 referrer reward crediting
+    await assertSucceeds(
+      bobDb.collection("users").doc("bob").update({
+        referredByCode: "OAD12345",
+        referredByUid: "alice",
+        deviceIdHash: "dev_hash_bob",
+        activeDates: ["2026-12-26"],
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      bobDb.collection("referrals").doc("bob").set({
+        referredUid: "bob",
+        referrerUid: "alice",
+        referralCodeUsed: "OAD12345",
+        deviceIdHash: "dev_hash_bob",
+        createdAtMillis: Date.now(),
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      bobDb.collection("users").doc("bob").update({
+        profileCompletedRewarded: true,
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      bobDb.collection("users").doc("alice").update({
+        referralWalletBalance: 5,
+        referralTotalEarnedInr: 5,
+        updatedAt: pastDate(),
+      })
+    );
+
+    // Unlinked Eve CANNOT inflate Alice's referralWalletBalance
+    await assertFails(
+      eveDb.collection("users").doc("alice").update({
+        referralWalletBalance: 500,
+        referralTotalEarnedInr: 500,
+        updatedAt: pastDate(),
+      })
+    );
+
+    // 3. Verified Admin can verify & toggle referral block; regular user Bob cannot
+    await assertFails(
+      bobDb.collection("users").doc("alice").update({
+        samajVerified: true,
+        isVerified: true,
+        isVerifiedMember: true,
+        verificationStatus: "VERIFIED",
+        updatedAt: pastDate(),
+      })
+    );
+    await assertSucceeds(
+      subAdminDb.collection("users").doc("alice").update({
+        samajVerified: true,
+        isVerified: true,
+        isVerifiedMember: true,
+        verificationStatus: "VERIFIED",
+        verifiedAtMillis: Date.now(),
+        verifiedByUid: "subadmin_1",
+        referralBlocked: false,
+        referralBlockedByUid: "subadmin_1",
+        referralBlockedAtMillis: Date.now(),
         updatedAt: pastDate(),
       })
     );

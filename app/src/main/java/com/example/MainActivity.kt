@@ -736,12 +736,12 @@ fun OadRajputSamajAppRoot(
             onEndOrDeclineCall = samajViewModel::endActiveCall
         )
     } else if (uiState.isShowingAdminDashboard) {
-        BackHandler { samajViewModel.setShowAdminDashboard(false) }
+        BackHandler { runCatching { samajViewModel.setShowAdminDashboard(false) } }
         AdminDashboardScreen(
             uiState = uiState,
             samajViewModel = samajViewModel,
-            onExitToUserApp = { samajViewModel.setShowAdminDashboard(false) },
-            onLogoutAdmin = samajViewModel::logoutSuperAdmin
+            onExitToUserApp = { runCatching { samajViewModel.setShowAdminDashboard(false) } },
+            onLogoutAdmin = { runCatching { samajViewModel.logoutSuperAdmin() } }
         )
     } else if (isAccountDeletedLocked) {
         DeletedAccountLockedScreen(

@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import com.example.ui.components.AppRuntimeConfigManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -190,16 +191,20 @@ fun AdminDashboardScreen(
     var selectedSection by remember { mutableStateOf("MEMBERS") }
 
     BackHandler {
-        onExitToUserApp()
+        if (selectedSection != "MEMBERS") {
+            selectedSection = "MEMBERS"
+        } else {
+            runCatching { onExitToUserApp() }
+        }
     }
 
     Scaffold(
         topBar = {
             _AdminTopStickyBar(
                 isRefreshing = uiState.isRefreshing,
-                onRefresh = { samajViewModel.forceRefreshAllData(context) },
-                onExitToUserApp = onExitToUserApp,
-                onLogoutAdmin = onLogoutAdmin
+                onRefresh = { runCatching { samajViewModel.forceRefreshAllData(context) } },
+                onExitToUserApp = { runCatching { onExitToUserApp() } },
+                onLogoutAdmin = { runCatching { onLogoutAdmin() } }
             )
         },
         containerColor = IvoryBackground
@@ -290,7 +295,10 @@ fun AdminDashboardScreen(
                         add("FEMALE_PRIVACY" to "🛡️ महिला सुरक्षा व डिवाइस जांच ($privacyPendingCount)")
                         add("SUSPENDED_APPEALS" to "⛔ सस्पेंड व अपील संदेश (${uiState.suspendedUsersAndAppeals.size})")
                         add("DELETED_RECOVERY" to "🗑️ डिलीट खाते व रिकवरी (${uiState.deletedAccountsForRecovery.size})")
-                        add("CRASH_MONITOR" to "🐞 क्रैश व बग (${uiState.appErrorLogs.count { !it.resolved }})")
+                        val unresolvedProdErrors = uiState.appErrorLogs.count {
+                            !it.resolved && !com.example.model.CrashMonitorHelper.isTestHarnessNoise(it)
+                        }
+                        add("CRASH_MONITOR" to "🐞 क्रैश व बग ($unresolvedProdErrors)")
                     }
                     add("AD_CONTROL" to "📺 AdMob कंट्रोल")
                     add("CREATOR_MONETIZATION" to "💸 क्रिएटर मोनेटाइज़ेशन व पेआउट (${uiState.pendingMonetizationRequestsCount + uiState.pendingPayoutRequestsCount})")
@@ -383,11 +391,48 @@ fun AdminDashboardScreen(
                     )
                 }
                 "OFFICIAL_APP" -> {
-                    if (uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN) {
+                    val runtimeConfig by AppRuntimeConfigManager.configFlow.collectAsState()
+                    if (runtimeConfig.disableOfficialAppCard) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                            border = BorderStroke(1.dp, AlertCrimson),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "⛔ रिमोट किल-स्विच सक्रिय (Remote Kill-Switch Active)",
+                                    color = AlertCrimson,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "सुपर एडमिन द्वारा 'disable_official_app_card' किल-स्विच चालू किया गया है। यह डैशबोर्ड अस्थायी रूप से बंद है।",
+                                    color = TextDarkBrown,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    } else if (uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN) {
                         AdminOfficialAppDashboardCard(
                             uiState = uiState,
                             samajViewModel = samajViewModel
                         )
+                    } else {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+                            border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "यह ऑफ़िशियल ऐप डैशबोर्ड केवल सत्यापित सुपर एडमिन के लिए उपलब्ध है।",
+                                color = AlertCrimson,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
                     }
                 }
                 "FEMALE_PRIVACY" -> {
@@ -448,6 +493,12 @@ fun AdminDashboardScreen(
                 }
                 "ANALYTICS" -> {
                     AdminAppHealthRevenueCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                else -> {
+                    AdminGeographicalDirectoryConsoleCard(
                         uiState = uiState,
                         samajViewModel = samajViewModel
                     )
@@ -6209,20 +6260,46 @@ private fun AdminOfficialAppDashboardCard(
     uiState: SamajUiState,
     samajViewModel: SamajViewModel
 ) {
+    val hasSuperAdminAccess = uiState.isCurrentUserVerifiedSuperAdmin ||
+        uiState.adminRole == AdminRole.SUPER_ADMIN
+    if (!hasSuperAdminAccess) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_official_app_access_denied")
+        ) {
+            Text(
+                text = "यह ऑफ़िशियल ऐप डैशबोर्ड (@oadrajputsamajapp) केवल सत्यापित सुपर एडमिन के लिए उपलब्ध है।",
+                color = AlertCrimson,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+        return
+    }
+
     val officialProfile = uiState.officialAppProfile
     val postsMeta = uiState.officialMetaByPostId
     val reelsMeta = uiState.officialMetaByReelId
     val officialPosts = remember(uiState.posts, postsMeta) {
-        com.example.model.OfficialAppHelper.sortPostsWithPinnedFirst(
-            posts = uiState.posts.filter { com.example.model.OfficialAppHelper.isOfficialPost(it, postsMeta) },
-            metaById = postsMeta
-        )
+        runCatching {
+            com.example.model.OfficialAppHelper.sortPostsWithPinnedFirst(
+                posts = uiState.posts.filter { com.example.model.OfficialAppHelper.isOfficialPost(it, postsMeta) },
+                metaById = postsMeta
+            )
+        }.getOrDefault(emptyList())
     }
     val officialReels = remember(uiState.reels, reelsMeta) {
-        com.example.model.OfficialAppHelper.sortReelsWithPinnedFirst(
-            reels = uiState.reels.filter { com.example.model.OfficialAppHelper.isOfficialReel(it, reelsMeta) },
-            metaById = reelsMeta
-        )
+        runCatching {
+            com.example.model.OfficialAppHelper.sortReelsWithPinnedFirst(
+                reels = uiState.reels.filter { com.example.model.OfficialAppHelper.isOfficialReel(it, reelsMeta) },
+                metaById = reelsMeta
+            )
+        }.getOrDefault(emptyList())
     }
     val totalViews = remember(postsMeta, reelsMeta, officialProfile.totalViews) {
         (postsMeta.values.sumOf { it.viewsCount } + reelsMeta.values.sumOf { it.viewsCount })
@@ -6260,12 +6337,52 @@ private fun AdminOfficialAppDashboardCard(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (uiState.isLoadingOfficialAppDashboard) {
+                    LinearProgressIndicator(
+                        color = Color(0xFF1565C0),
+                        trackColor = Color(0xFFE3F2FD),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("official_app_dashboard_loading")
+                    )
+                }
+
+                if (!uiState.officialAppDashboardLoadError.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFFFFF8E1),
+                        border = BorderStroke(1.dp, DeepSaffron),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("official_app_dashboard_error")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "⚠️ ${uiState.officialAppDashboardLoadError.orEmpty()}",
+                                color = RoyalMaroon,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { runCatching { samajViewModel.refreshOfficialAppDashboard() } }
+                            ) {
+                                Text("पुनः प्रयास", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OfficialAppLogoAvatar(
-                        logoUrl = officialProfile.logoUrl.takeIf { it.isNotBlank() },
+                        logoUrl = officialProfile.logoUrl.trim().takeIf { it.isNotBlank() },
                         size = 56.dp
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -6328,7 +6445,8 @@ private fun AdminOfficialAppDashboardCard(
                 }
 
                 // Status & Error Banners
-                if (!uiState.officialAnnouncementStatusMessage.isNullOrBlank()) {
+                val statusMsg = uiState.officialAnnouncementStatusMessage.orEmpty()
+                if (statusMsg.isNotBlank()) {
                     Surface(
                         color = Color(0xFFE8F5E9),
                         border = BorderStroke(1.dp, EmeraldVerified),
@@ -6341,7 +6459,7 @@ private fun AdminOfficialAppDashboardCard(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = uiState.officialAnnouncementStatusMessage!!,
+                                text = statusMsg,
                                 color = EmeraldVerified,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -6355,7 +6473,8 @@ private fun AdminOfficialAppDashboardCard(
                         }
                     }
                 }
-                if (!uiState.officialAnnouncementErrorMessage.isNullOrBlank()) {
+                val errMsg = uiState.officialAnnouncementErrorMessage.orEmpty()
+                if (errMsg.isNotBlank()) {
                     Surface(
                         color = Color(0xFFFFEBEE),
                         border = BorderStroke(1.dp, AlertCrimson),
@@ -6363,7 +6482,7 @@ private fun AdminOfficialAppDashboardCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "⚠️ ${uiState.officialAnnouncementErrorMessage}",
+                            text = "⚠️ $errMsg",
                             color = AlertCrimson,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -6513,7 +6632,7 @@ private fun AdminOfficialAppDashboardCard(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = (if (isPinned) "📌 " else "") + post.bannerTitleHindi,
+                                    text = (if (isPinned) "📌 " else "") + post.bannerTitleHindi.ifBlank { com.example.model.OFFICIAL_APP_DISPLAY_NAME },
                                     color = RoyalMaroon,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
@@ -6601,7 +6720,7 @@ private fun AdminOfficialAppDashboardCard(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = (if (isPinned) "📌 " else "🎬 ") + reel.reelTitleHindi,
+                                    text = (if (isPinned) "📌 " else "🎬 ") + reel.reelTitleHindi.ifBlank { com.example.model.OFFICIAL_APP_DISPLAY_NAME },
                                     color = RoyalMaroon,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp

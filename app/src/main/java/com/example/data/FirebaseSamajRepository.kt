@@ -5477,6 +5477,47 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
+    suspend fun saveAppRuntimeConfig(config: com.example.model.AppRuntimeConfig): Result<Unit> = try {
+        val payload = hashMapOf<String, Any>(
+            "disableOfficialAppCard" to config.disableOfficialAppCard,
+            "disable_official_app_card" to config.disableOfficialAppCard,
+            "disableSocialAvatars" to config.disableSocialAvatars,
+            "disable_social_avatars" to config.disableSocialAvatars,
+            "forceSafeMode" to config.forceSafeMode,
+            "force_safe_mode" to config.forceSafeMode,
+            "clearCacheNonce" to config.clearCacheNonce,
+            "clear_cache_nonce" to config.clearCacheNonce,
+            "adsMasterEnabled" to config.adsMasterEnabled,
+            "ads_master_enabled" to config.adsMasterEnabled,
+            "admobEnabled" to config.admobEnabled,
+            "admob_enabled" to config.admobEnabled,
+            "metaEnabled" to config.metaEnabled,
+            "meta_enabled" to config.metaEnabled,
+            "inmobiEnabled" to config.inmobiEnabled,
+            "inmobi_enabled" to config.inmobiEnabled,
+            "bannerEnabled" to config.bannerEnabled,
+            "banner_enabled" to config.bannerEnabled,
+            "interstitialEnabled" to config.interstitialEnabled,
+            "interstitial_enabled" to config.interstitialEnabled,
+            "nativeEnabled" to config.nativeEnabled,
+            "native_enabled" to config.nativeEnabled,
+            "lastUpdatedByUid" to config.lastUpdatedByUid,
+            "lastUpdatedByEmail" to config.lastUpdatedByEmail,
+            "lastUpdatedAtMillis" to config.lastUpdatedAtMillis,
+            "lastAuditSummary" to config.lastAuditSummary,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("app_runtime_config").document("global")
+            .set(payload, SetOptions.merge())
+            .await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("FirebaseSamajRepo", "saveAppRuntimeConfig failed: ${e.message}", e)
+        Result.failure(e)
+    }
+
     // =========================================================================
     // REMOTE APP MANAGER / SERVER-DRIVEN UI (admin_config/remote_ui)
     // =========================================================================

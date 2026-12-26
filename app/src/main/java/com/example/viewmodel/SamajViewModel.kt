@@ -419,6 +419,8 @@ data class SamajUiState(
     val officialMetaByReelId: Map<String, OfficialAnnouncementMeta> get() = feedContent.officialMetaByReelId
     val officialAppProfile: OfficialAppProfileConfig get() = adminControl.officialAppProfile
     val officialNotifications: List<OfficialAnnouncementNotification> get() = adminControl.officialNotifications
+    val isLoadingOfficialAppDashboard: Boolean get() = adminControl.isLoadingOfficialAppDashboard
+    val officialAppDashboardLoadError: String? get() = adminControl.officialAppDashboardLoadError
     val isPublishingOfficialAnnouncement: Boolean get() = adminControl.isPublishingOfficialAnnouncement
     val officialAnnouncementStatusMessage: String? get() = adminControl.officialAnnouncementStatusMessage
     val officialAnnouncementErrorMessage: String? get() = adminControl.officialAnnouncementErrorMessage
@@ -7672,22 +7674,27 @@ class SamajViewModel : ViewModel() {
 
         _uiState.update { state ->
             state.copy(
+                currentTab = MainTab.REELS,
+                feedContent = state.feedContent.copy(
+                    reels = listOf(newReel) + state.feedContent.reels.filterNot { it.id == reelId },
+                    focusedReelId = reelId
+                ),
                 adminControl = state.adminControl.copy(
-                                                            isShowingAdminDashboard = false
+                    isShowingAdminDashboard = false
                 ),
                 adMobMedia = state.adMobMedia.copy(
-                                                            isUploadingReel = true,
+                    isUploadingReel = true,
                     reelUploadProgress = 0.03f,
                     reelUploadError = null,
                     reelUploadStatusLabel = if (initialReelMediaType == "VIDEO") {
-            "वीडियो तैयार किया जा रहा है..."
-        } else if (initialReelMediaType == "IMAGE") {
-            "फोटो अपलोड हो रही है..."
-        } else {
-            "रील प्रकाशित हो रही है..."
-        }
+                        "वीडियो तैयार किया जा रहा है..."
+                    } else if (initialReelMediaType == "IMAGE") {
+                        "फोटो अपलोड हो रही है..."
+                    } else {
+                        "रील प्रकाशित हो रही है..."
+                    }
                 ),
-                statusBannerMessage = "📤 आपकी रील अपलोड हो रही है..."
+                statusBannerMessage = "📤 आपकी रील ऑप्टिमिस्टिक फीड में जोड़ी गई, अपलोड हो रही है..."
             )
         }
 
@@ -7736,11 +7743,11 @@ class SamajViewModel : ViewModel() {
                         }
                         val verifiedVideoFile: java.io.File = run {
                             // 1. Prefer verified persistent file in pending_reels
-                            if (trackedPendingFile != null) {
+                            if (trackedPendingFile != null && trackedPendingFile.exists() && trackedPendingFile.length() > 0L) {
                                 localVideoFileToDeleteOnSuccess = trackedPendingFile
                                 return@run trackedPendingFile
                             }
-                            // 2. If passed URI is explicitly file://, verify that real local file (never content://!)
+                            // 2. If passed URI is explicitly file://, verify that real local file
                             if (localUri != null && localUri.scheme.equals("file", ignoreCase = true)) {
                                 val filePath = localUri.path.orEmpty()
                                 val candidate = if (filePath.isNotBlank()) java.io.File(filePath) else null
@@ -7750,11 +7757,11 @@ class SamajViewModel : ViewModel() {
                                     return@run candidate
                                 }
                             }
-                            // 3. Fallback copy from original content:// URI via ContentResolver before showing any error
+                            // 3. Fallback copy from original content:// URI via ContentResolver
                             val contentUri = fallbackContentUriStr?.let {
                                 runCatching { android.net.Uri.parse(it) }.getOrNull()
-                            }
-                            if (appCtx != null && contentUri != null && contentUri.scheme.equals("content", ignoreCase = true)) {
+                            } ?: localUri
+                            if (appCtx != null && contentUri != null) {
                                 val fileSize = runCatching {
                                     appCtx.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { it.length } ?: -1L
                                 }.getOrDefault(-1L)
@@ -7770,7 +7777,7 @@ class SamajViewModel : ViewModel() {
                                     return@run copied
                                 }
                             }
-                            throw IllegalStateException("वीडियो फ़ाइल उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।")
+                            throw IllegalStateException("रील फ़ाइल उपलब्ध नहीं है या समाप्त हो गई है। कृपया गैलरी से दोबारा चुनें या पुनः प्रयास करें।")
                         }
                         val uploadUri = android.net.Uri.fromFile(verifiedVideoFile)
                         val storageInstance = com.google.firebase.storage.FirebaseStorage.getInstance()
@@ -7913,8 +7920,16 @@ class SamajViewModel : ViewModel() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "नेटवर्क या स्टोरेज अनुमति जाँच कर पुनः प्रयास करें।"
+                val rawMsg = t.localizedMessage.orEmpty()
+                val errMsg = if (rawMsg.contains("does not exist", ignoreCase = true) ||
+                    rawMsg.contains("not found", ignoreCase = true) ||
+                    rawMsg.contains("object does not exist", ignoreCase = true) ||
+                    rawMsg.contains("null")
+                ) {
+                    "रील फ़ाइल उपलब्ध नहीं है या समाप्त हो गई है। कृपया गैलरी से दोबारा चुनें या पुनः प्रयास करें।"
+                } else {
+                    rawMsg.takeIf { it.isNotBlank() } ?: "नेटवर्क या स्टोरेज अनुमति जाँच कर पुनः प्रयास करें।"
+                }
                 Log.w("SamajViewModel", "Reel upload failed safely: $errMsg", t)
                 _uiState.update { state ->
                     state.copy(
@@ -11903,6 +11918,53 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    fun saveAppRuntimeConfig(
+        config: com.example.model.AppRuntimeConfig,
+        auditSummary: String = "",
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
+        val repo = firebaseRepo ?: appContextRef?.let { ensureRepo(it) } ?: run {
+            onResult?.invoke(Result.failure(IllegalStateException("सर्वर से कनेक्शन उपलब्ध नहीं है।")))
+            return
+        }
+        val adminUid = currentAdminOrSuperUid()
+        val adminEmail = runCatching { Firebase.auth.currentUser?.email.orEmpty() }.getOrDefault("")
+        val now = System.currentTimeMillis()
+        val updated = config.copy(
+            lastUpdatedByUid = adminUid,
+            lastUpdatedByEmail = adminEmail,
+            lastUpdatedAtMillis = now,
+            lastAuditSummary = auditSummary.ifBlank { "Remote Kill-Switch & Safe Recovery updated" }
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repo.saveAppRuntimeConfig(updated)
+            if (res.isSuccess) {
+                appContextRef?.let { ctx ->
+                    com.example.ui.components.AppRuntimeConfigManager.publishConfig(ctx, updated, persistToCache = true, sourceLabel = "SUPER_ADMIN_EDIT")
+                }
+            }
+            withContext(Dispatchers.Main) {
+                onResult?.invoke(res)
+            }
+        }
+    }
+
+    fun triggerRemoteCacheClearNonce(onResult: ((Result<Long>) -> Unit)? = null) {
+        val current = com.example.ui.components.AppRuntimeConfigManager.getCurrentConfig()
+        val nextNonce = System.currentTimeMillis()
+        val updated = current.copy(
+            clearCacheNonce = nextNonce,
+            lastAuditSummary = "Triggered remote image & temp cache clear (Nonce: $nextNonce)"
+        )
+        saveAppRuntimeConfig(updated, auditSummary = "Cleared cache via remote nonce $nextNonce") { res ->
+            if (res.isSuccess) {
+                onResult?.invoke(Result.success(nextNonce))
+            } else {
+                onResult?.invoke(Result.failure(res.exceptionOrNull() ?: Exception("Failed")))
+            }
+        }
+    }
+
     fun toggleMasterAdsRemote(enabled: Boolean) {
         saveRemoteAdControlConfig(
             _uiState.value.adControlConfig.copy(masterAdsEnabled = enabled),
@@ -13032,13 +13094,17 @@ class SamajViewModel : ViewModel() {
             viewModelScope.launch {
                 runCatching {
                     val db = FirebaseSamajRepository.getFirestoreInstance(ctx)
-                    db.collection("users").document(uid).set(
-                        hashMapOf<String, Any>(
-                            "publishAsProfessionalPage" to useProfessionalPage,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    ).await()
+                    val userRef = db.collection("users").document(uid)
+                    if (userRef.get().await().exists()) {
+                        userRef.update(
+                            mapOf(
+                                "publishAsProfessionalPage" to useProfessionalPage,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }.onFailure { err ->
+                    Log.w("SamajViewModel", "publishAsProfessionalPage update skipped: ${err.message}")
                 }
             }
         }
@@ -13309,13 +13375,17 @@ class SamajViewModel : ViewModel() {
             val db = runCatching { FirebaseSamajRepository.getFirestoreInstance(ctx) }.getOrNull() ?: return@launch
             if (viewerUid.isNotBlank() && isBioDataComplete(stateNow.currentUser)) {
                 runCatching {
-                    db.collection("users").document(viewerUid).set(
-                        hashMapOf<String, Any>(
-                            "followedProfessionalUsernames" to nextFollowed.toList(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    ).await()
+                    val viewerRef = db.collection("users").document(viewerUid)
+                    if (viewerRef.get().await().exists()) {
+                        viewerRef.update(
+                            mapOf(
+                                "followedProfessionalUsernames" to nextFollowed.toList(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }.onFailure { err ->
+                    Log.w("SamajViewModel", "followedProfessionalUsernames update skipped: ${err.message}")
                 }
             }
             if (ownerUid.isNotBlank()) {
@@ -13326,6 +13396,8 @@ class SamajViewModel : ViewModel() {
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
+                }.onFailure { err ->
+                    Log.w("SamajViewModel", "followersCount update skipped: ${err.message}")
                 }
             }
         }
@@ -14261,13 +14333,12 @@ class SamajViewModel : ViewModel() {
                 ReferralConfig.generateUniqueReferralCode(uid)
             }
 
-            if (existingCode != resolvedCode) {
-                userRef.set(
+            if (snap.exists() && existingCode != resolvedCode) {
+                userRef.update(
                     mapOf(
                         "referralCode" to resolvedCode,
                         "updatedAt" to FieldValue.serverTimestamp()
-                    ),
-                    SetOptions.merge()
+                    )
                 ).await()
             }
 
@@ -14716,13 +14787,14 @@ class SamajViewModel : ViewModel() {
                 val userRef = db.collection("users").document(uid)
                 val referralRef = db.collection("referrals").document(uid)
 
-                userRef.set(
-                    mapOf(
-                        "activeDates" to FieldValue.arrayUnion(todayKey),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    ),
-                    SetOptions.merge()
-                ).await()
+                if (userRef.get().await().exists()) {
+                    userRef.update(
+                        mapOf(
+                            "activeDates" to FieldValue.arrayUnion(todayKey),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
 
                 val refSnap = referralRef.get().await()
                 if (refSnap.exists()) {
@@ -15867,8 +15939,53 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    fun refreshOfficialAppDashboard() {
+        val uid = activeSignedInUid()
+        if (uid.isBlank()) {
+            _uiState.update { state ->
+                state.copy(
+                    adminControl = state.adminControl.copy(
+                        isLoadingOfficialAppDashboard = false,
+                        officialAppDashboardLoadError = "कृपया पहले लॉगिन सत्र सत्यापित करें।"
+                    )
+                )
+            }
+            return
+        }
+        attachOfficialAppListeners(uid)
+    }
+
+    private fun officialAppDb(): com.google.firebase.firestore.FirebaseFirestore {
+        val ctx = appContextRef
+        return if (ctx != null) {
+            FirebaseSamajRepository.getFirestoreInstance(ctx)
+        } else {
+            Firebase.firestore
+        }
+    }
+
     private fun attachOfficialAppListeners(uid: String) {
-        val db = runCatching { Firebase.firestore }.getOrNull() ?: return
+        if (uid.isBlank()) return
+        val db = runCatching { officialAppDb() }.getOrElse { err ->
+            _uiState.update { state ->
+                state.copy(
+                    adminControl = state.adminControl.copy(
+                        isLoadingOfficialAppDashboard = false,
+                        officialAppDashboardLoadError = "डेटाबेस प्रारंभ नहीं हुआ: ${err.localizedMessage ?: "पुनः प्रयास करें"}"
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                adminControl = state.adminControl.copy(
+                    isLoadingOfficialAppDashboard = true,
+                    officialAppDashboardLoadError = null
+                )
+            )
+        }
 
         // 1. Official App Public Profile (admin_config/official_app_profile)
         officialProfileListener?.remove()
@@ -15877,9 +15994,25 @@ class SamajViewModel : ViewModel() {
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     Log.w("SamajViewModel", "official_app_profile listener warning: ${err.message}")
+                    _uiState.update { state ->
+                        state.copy(
+                            adminControl = state.adminControl.copy(
+                                isLoadingOfficialAppDashboard = false,
+                                officialAppDashboardLoadError = err.localizedMessage ?: "प्रोफ़ाइल लोड नहीं हो सकी।"
+                            )
+                        )
+                    }
                     return@addSnapshotListener
                 }
                 if (snap == null || !snap.exists()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            adminControl = state.adminControl.copy(
+                                isLoadingOfficialAppDashboard = false,
+                                officialAppDashboardLoadError = null
+                            )
+                        )
+                    }
                     if (isVerifiedSuperAdminSession()) {
                         val defaultMap = hashMapOf<String, Any>(
                             "displayName" to OFFICIAL_APP_DISPLAY_NAME,
@@ -15893,30 +16026,52 @@ class SamajViewModel : ViewModel() {
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                         runCatching {
-                            db.collection("admin_config").document(OFFICIAL_APP_DOC_ID).set(defaultMap)
+                            db.collection("admin_config").document(OFFICIAL_APP_DOC_ID)
+                                .set(defaultMap)
+                                .addOnFailureListener { writeErr ->
+                                    Log.w("SamajViewModel", "official_app_profile seed skipped: ${writeErr.message}")
+                                }
                         }
                     }
                     return@addSnapshotListener
                 }
-                val updatedAtMs = (snap.getTimestamp("updatedAt")?.toDate()?.time) ?: 0L
-                val parsedProfile = OfficialAppProfileConfig(
-                    displayName = OFFICIAL_APP_DISPLAY_NAME,
-                    username = OFFICIAL_APP_USERNAME,
-                    logoUrl = snap.getString("logoUrl").orEmpty().trim(),
-                    bioHindi = snap.getString("bioHindi")?.takeIf { it.isNotBlank() }
-                        ?: OfficialAppProfileConfig().bioHindi,
-                    isBlueTickVerified = true,
-                    totalReach = snap.getLong("totalReach") ?: 0L,
-                    totalViews = snap.getLong("totalViews") ?: 0L,
-                    followersCount = snap.getLong("followersCount") ?: 0L,
-                    updatedAtMillis = updatedAtMs
-                )
-                _uiState.update { state ->
-                    state.copy(
-                        adminControl = state.adminControl.copy(
-                            officialAppProfile = parsedProfile
-                        )
+                runCatching {
+                    val updatedAtMs = runCatching { snap.getTimestamp("updatedAt")?.toDate()?.time }.getOrNull()
+                        ?: (snap.get("updatedAtMillis") as? Number)?.toLong()
+                        ?: 0L
+                    val rawLogoUrl = (snap.get("logoUrl") as? String).orEmpty().trim()
+                    val rawBioHindi = (snap.get("bioHindi") as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        ?: OfficialAppProfileConfig().bioHindi
+                    val parsedProfile = OfficialAppProfileConfig(
+                        displayName = OFFICIAL_APP_DISPLAY_NAME,
+                        username = OFFICIAL_APP_USERNAME,
+                        logoUrl = rawLogoUrl,
+                        bioHindi = rawBioHindi,
+                        isBlueTickVerified = true,
+                        totalReach = (snap.get("totalReach") as? Number)?.toLong() ?: 0L,
+                        totalViews = (snap.get("totalViews") as? Number)?.toLong() ?: 0L,
+                        followersCount = (snap.get("followersCount") as? Number)?.toLong() ?: 0L,
+                        updatedAtMillis = updatedAtMs
                     )
+                    _uiState.update { state ->
+                        state.copy(
+                            adminControl = state.adminControl.copy(
+                                officialAppProfile = parsedProfile,
+                                isLoadingOfficialAppDashboard = false,
+                                officialAppDashboardLoadError = null
+                            )
+                        )
+                    }
+                }.onFailure { parseErr ->
+                    Log.w("SamajViewModel", "official_app_profile parse fallback: ${parseErr.message}")
+                    _uiState.update { state ->
+                        state.copy(
+                            adminControl = state.adminControl.copy(
+                                isLoadingOfficialAppDashboard = false,
+                                officialAppDashboardLoadError = null
+                            )
+                        )
+                    }
                 }
             }
 
@@ -15931,24 +16086,26 @@ class SamajViewModel : ViewModel() {
                 }
                 val nextMeta = mutableMapOf<String, OfficialAnnouncementMeta>()
                 snap?.documents?.forEach { doc ->
-                    val createdMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
-                    val commentsList = doc.get("comments") as? List<*>
-                    nextMeta[doc.id] = OfficialAnnouncementMeta(
-                        targetId = doc.id,
-                        mediaType = "POST",
-                        isOfficialAnnouncement = true,
-                        isPinnedTop = doc.getBoolean("isPinnedTop") ?: false,
-                        isBlueTickVerified = true,
-                        authorName = OFFICIAL_APP_DISPLAY_NAME,
-                        authorUsername = OFFICIAL_APP_USERNAME,
-                        title = doc.getString("bannerTitleHindi").orEmpty(),
-                        caption = doc.getString("captionHindi").orEmpty(),
-                        mediaUrl = doc.getString("mediaUrl").orEmpty(),
-                        viewsCount = doc.getLong("viewsCount") ?: 0L,
-                        likesCount = doc.getLong("likesCount") ?: 0L,
-                        commentsCount = commentsList?.size ?: 0,
-                        createdAtMillis = createdMs
-                    )
+                    runCatching {
+                        val createdMs = runCatching { doc.getTimestamp("createdAt")?.toDate()?.time }.getOrNull() ?: 0L
+                        val commentsList = doc.get("comments") as? List<*>
+                        nextMeta[doc.id] = OfficialAnnouncementMeta(
+                            targetId = doc.id,
+                            mediaType = "POST",
+                            isOfficialAnnouncement = true,
+                            isPinnedTop = (doc.get("isPinnedTop") as? Boolean) ?: false,
+                            isBlueTickVerified = true,
+                            authorName = OFFICIAL_APP_DISPLAY_NAME,
+                            authorUsername = OFFICIAL_APP_USERNAME,
+                            title = (doc.get("bannerTitleHindi") as? String).orEmpty(),
+                            caption = (doc.get("captionHindi") as? String).orEmpty(),
+                            mediaUrl = (doc.get("mediaUrl") as? String).orEmpty(),
+                            viewsCount = (doc.get("viewsCount") as? Number)?.toLong() ?: 0L,
+                            likesCount = (doc.get("likesCount") as? Number)?.toLong() ?: 0L,
+                            commentsCount = commentsList?.size ?: 0,
+                            createdAtMillis = createdMs
+                        )
+                    }
                 }
                 _uiState.update { state ->
                     val reSortedPosts = OfficialAppHelper.sortPostsWithPinnedFirst(
@@ -15975,24 +16132,26 @@ class SamajViewModel : ViewModel() {
                 }
                 val nextMeta = mutableMapOf<String, OfficialAnnouncementMeta>()
                 snap?.documents?.forEach { doc ->
-                    val createdMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
-                    val commentsList = doc.get("comments") as? List<*>
-                    nextMeta[doc.id] = OfficialAnnouncementMeta(
-                        targetId = doc.id,
-                        mediaType = "REEL",
-                        isOfficialAnnouncement = true,
-                        isPinnedTop = doc.getBoolean("isPinnedTop") ?: false,
-                        isBlueTickVerified = true,
-                        authorName = OFFICIAL_APP_DISPLAY_NAME,
-                        authorUsername = OFFICIAL_APP_USERNAME,
-                        title = doc.getString("reelTitleHindi").orEmpty(),
-                        caption = doc.getString("captionHindi").orEmpty(),
-                        mediaUrl = doc.getString("mediaUrl").orEmpty(),
-                        viewsCount = doc.getLong("viewsCount") ?: 0L,
-                        likesCount = doc.getLong("likesCount") ?: 0L,
-                        commentsCount = commentsList?.size ?: 0,
-                        createdAtMillis = createdMs
-                    )
+                    runCatching {
+                        val createdMs = runCatching { doc.getTimestamp("createdAt")?.toDate()?.time }.getOrNull() ?: 0L
+                        val commentsList = doc.get("comments") as? List<*>
+                        nextMeta[doc.id] = OfficialAnnouncementMeta(
+                            targetId = doc.id,
+                            mediaType = "REEL",
+                            isOfficialAnnouncement = true,
+                            isPinnedTop = (doc.get("isPinnedTop") as? Boolean) ?: false,
+                            isBlueTickVerified = true,
+                            authorName = OFFICIAL_APP_DISPLAY_NAME,
+                            authorUsername = OFFICIAL_APP_USERNAME,
+                            title = (doc.get("reelTitleHindi") as? String).orEmpty(),
+                            caption = (doc.get("captionHindi") as? String).orEmpty(),
+                            mediaUrl = (doc.get("mediaUrl") as? String).orEmpty(),
+                            viewsCount = (doc.get("viewsCount") as? Number)?.toLong() ?: 0L,
+                            likesCount = (doc.get("likesCount") as? Number)?.toLong() ?: 0L,
+                            commentsCount = commentsList?.size ?: 0,
+                            createdAtMillis = createdMs
+                        )
+                    }
                 }
                 _uiState.update { state ->
                     val reSortedReels = OfficialAppHelper.sortReelsWithPinnedFirst(
@@ -16019,19 +16178,21 @@ class SamajViewModel : ViewModel() {
                     return@addSnapshotListener
                 }
                 val list = snap?.documents?.mapNotNull { doc ->
-                    val createdMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
-                    OfficialAnnouncementNotification(
-                        id = doc.id,
-                        targetId = doc.getString("targetId").orEmpty(),
-                        mediaType = doc.getString("mediaType").orEmpty().ifBlank { "POST" },
-                        title = doc.getString("title").orEmpty(),
-                        message = doc.getString("message").orEmpty(),
-                        authorName = OFFICIAL_APP_DISPLAY_NAME,
-                        authorUsername = OFFICIAL_APP_USERNAME,
-                        isBlueTickVerified = true,
-                        isPinnedTop = doc.getBoolean("isPinnedTop") ?: true,
-                        createdAtMillis = createdMs
-                    )
+                    runCatching {
+                        val createdMs = runCatching { doc.getTimestamp("createdAt")?.toDate()?.time }.getOrNull() ?: 0L
+                        OfficialAnnouncementNotification(
+                            id = doc.id,
+                            targetId = (doc.get("targetId") as? String).orEmpty(),
+                            mediaType = (doc.get("mediaType") as? String).orEmpty().ifBlank { "POST" },
+                            title = (doc.get("title") as? String).orEmpty(),
+                            message = (doc.get("message") as? String).orEmpty(),
+                            authorName = OFFICIAL_APP_DISPLAY_NAME,
+                            authorUsername = OFFICIAL_APP_USERNAME,
+                            isBlueTickVerified = true,
+                            isPinnedTop = (doc.get("isPinnedTop") as? Boolean) ?: true,
+                            createdAtMillis = createdMs
+                        )
+                    }.getOrNull()
                 }.orEmpty()
 
                 val ctx = appContextRef
@@ -16044,13 +16205,15 @@ class SamajViewModel : ViewModel() {
                     fresh.forEach { notif ->
                         knownOfficialNotifIds.add(notif.id)
                         if (ctx != null && notif.targetId.isNotBlank()) {
-                            SamajNotificationHelper.showOfficialAnnouncementNotification(
-                                context = ctx,
-                                targetId = notif.targetId,
-                                mediaType = notif.mediaType,
-                                title = notif.title,
-                                body = notif.message
-                            )
+                            runCatching {
+                                SamajNotificationHelper.showOfficialAnnouncementNotification(
+                                    context = ctx,
+                                    targetId = notif.targetId,
+                                    mediaType = notif.mediaType,
+                                    title = notif.title,
+                                    body = notif.message
+                                )
+                            }
                         }
                     }
                 }
@@ -16090,7 +16253,8 @@ class SamajViewModel : ViewModel() {
             state.copy(
                 adminControl = state.adminControl.copy(
                     officialAnnouncementStatusMessage = null,
-                    officialAnnouncementErrorMessage = null
+                    officialAnnouncementErrorMessage = null,
+                    officialAppDashboardLoadError = null
                 )
             )
         }
@@ -16100,9 +16264,12 @@ class SamajViewModel : ViewModel() {
         if (targetId.isBlank()) return
         val col = if (targetType.equals("REEL", ignoreCase = true)) "reels" else "posts"
         runCatching {
-            Firebase.firestore.collection(col)
+            officialAppDb().collection(col)
                 .document(targetId)
                 .update("viewsCount", FieldValue.increment(1L))
+                .addOnFailureListener { err ->
+                    Log.w("SamajViewModel", "recordOfficialAnnouncementView skipped: ${err.message}")
+                }
         }
     }
 
@@ -16120,7 +16287,7 @@ class SamajViewModel : ViewModel() {
                     "isBlueTickVerified" to true,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                Firebase.firestore.collection("admin_config")
+                officialAppDb().collection("admin_config")
                     .document(OFFICIAL_APP_DOC_ID)
                     .set(payload, com.google.firebase.firestore.SetOptions.merge())
                     .await()
@@ -16198,7 +16365,7 @@ class SamajViewModel : ViewModel() {
                     }
                 }
 
-                val db = Firebase.firestore
+                val db = officialAppDb()
                 val designationMarker = if (isPinnedTop) OFFICIAL_APP_DESIGNATION_PINNED else OFFICIAL_APP_DESIGNATION_UNPINNED
                 val postData = hashMapOf<String, Any>(
                     "ownerUid" to uid, // Firestore ownership compliance only — never displayed publicly!
@@ -16402,19 +16569,22 @@ class SamajViewModel : ViewModel() {
                             }
                         }
                         val uploadSnap = uploadTask.await()
-                        if (uploadSnap.error != null) throw uploadSnap.error!!
+                        uploadSnap.error?.let { throw it }
                         finalMediaUrl = uploadSnap.storage.downloadUrl.await().toString()
-                    } else if (localUri != null && firebaseRepo != null) {
-                        firebaseRepo!!.uploadSocialMedia(localUri, "reels_media", uid)
-                            .onSuccess { (uploadedUrl, detectedType) ->
-                                finalMediaUrl = uploadedUrl
-                                finalMediaType = detectedType
-                            }
-                            .onFailure { throw it }
+                    } else {
+                        val repo = firebaseRepo
+                        if (localUri != null && repo != null) {
+                            repo.uploadSocialMedia(localUri, "reels_media", uid)
+                                .onSuccess { (uploadedUrl, detectedType) ->
+                                    finalMediaUrl = uploadedUrl
+                                    finalMediaType = detectedType
+                                }
+                                .onFailure { throw it }
+                        }
                     }
                 }
 
-                val db = Firebase.firestore
+                val db = officialAppDb()
                 val locationMarker = if (isPinnedTop) "$OFFICIAL_APP_USERNAME • PINNED" else OFFICIAL_APP_USERNAME
                 val reelData = hashMapOf<String, Any>(
                     "ownerUid" to uid, // Firestore ownership compliance only — never displayed publicly!
@@ -16549,7 +16719,7 @@ class SamajViewModel : ViewModel() {
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 }
-                Firebase.firestore.collection(collection)
+                officialAppDb().collection(collection)
                     .document(targetId)
                     .update(updates)
                     .await()
@@ -16601,7 +16771,7 @@ class SamajViewModel : ViewModel() {
         val collection = if (isReel) "reels" else "posts"
         viewModelScope.launch {
             runCatching {
-                Firebase.firestore.collection(collection).document(targetId).delete().await()
+                officialAppDb().collection(collection).document(targetId).delete().await()
             }.onSuccess {
                 _uiState.update { state ->
                     if (isReel) {
@@ -16708,7 +16878,7 @@ class SamajViewModel : ViewModel() {
 
         viewModelScope.launch {
             runCatching {
-                val db = Firebase.firestore
+                val db = officialAppDb()
                 val regRef = db.collection("device_gender_registry").document(androidId)
                 val snap = regRef.get().await()
                 if (!snap.exists()) {
@@ -16725,13 +16895,15 @@ class SamajViewModel : ViewModel() {
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     regRef.set(initMap).await()
-                    db.collection("users").document(uid).set(
-                        hashMapOf<String, Any>(
-                            "registeredAndroidId" to androidId,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    )
+                    val userRef = db.collection("users").document(uid)
+                    if (runCatching { userRef.get().await().exists() }.getOrDefault(false)) {
+                        userRef.update(
+                            mapOf(
+                                "registeredAndroidId" to androidId,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
                 } else {
                     val firstGender = snap.getString("firstGender").orEmpty().trim().uppercase(Locale.ROOT)
                     val firstPhone = snap.getString("firstPhone").orEmpty().trim()
@@ -16776,7 +16948,7 @@ class SamajViewModel : ViewModel() {
     }
 
     private fun attachProPageDmAndPrivacyListeners(uid: String) {
-        val db = runCatching { Firebase.firestore }.getOrNull() ?: return
+        val db = runCatching { officialAppDb() }.getOrNull() ?: return
 
         // 1. Live self verification & spoof status from users/{uid}
         selfPrivacyStatusListener?.remove()

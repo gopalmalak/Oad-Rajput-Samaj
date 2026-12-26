@@ -119,13 +119,15 @@ fun AdminCrashMonitorCard(
         local: List<CrashDiagnosticReport>
     ): List<CrashDiagnosticReport> {
         val byId = LinkedHashMap<String, CrashDiagnosticReport>()
-        (primary + legacy + local).forEach { report ->
-            val key = report.id.ifBlank { "${report.timestampMillis}_${report.locationLabel}" }
-            val existing = byId[key]
-            if (existing == null || (report.resolved && !existing.resolved)) {
-                byId[key] = report
+        (primary + legacy + local)
+            .filterNot { CrashLogger.isTestHarnessReport(it) }
+            .forEach { report ->
+                val key = report.id.ifBlank { "${report.timestampMillis}_${report.locationLabel}" }
+                val existing = byId[key]
+                if (existing == null || (report.resolved && !existing.resolved)) {
+                    byId[key] = report
+                }
             }
-        }
         return byId.values.sortedByDescending { it.timestampMillis }
     }
 
@@ -196,12 +198,22 @@ fun AdminCrashMonitorCard(
         }
     }
 
-    val allGroups = remember(uiState.appErrorLogs) {
-        CrashMonitorHelper.groupErrors(uiState.appErrorLogs)
+    val productionErrorLogs = remember(uiState.appErrorLogs) {
+        CrashMonitorHelper.filterProductionErrors(uiState.appErrorLogs)
     }
-    val totalErrors = uiState.appErrorLogs.size + liveCrashLogs.size
-    val unresolvedErrors = remember(uiState.appErrorLogs, liveCrashLogs) {
-        uiState.appErrorLogs.count { !it.resolved } + liveCrashLogs.count { !it.resolved }
+    val ignoredTestNoiseCount = remember(uiState.appErrorLogs, productionErrorLogs, primaryCrashLogs, legacyCrashLogs, localCrashLogs) {
+        val ignoredErrors = (uiState.appErrorLogs.size - productionErrorLogs.size).coerceAtLeast(0)
+        val ignoredCrashReports = (primaryCrashLogs + legacyCrashLogs + localCrashLogs)
+            .distinctBy { it.id.ifBlank { "${it.timestampMillis}_${it.locationLabel}" } }
+            .count { CrashLogger.isTestHarnessReport(it) }
+        ignoredErrors + ignoredCrashReports
+    }
+    val allGroups = remember(productionErrorLogs) {
+        CrashMonitorHelper.groupErrors(productionErrorLogs)
+    }
+    val totalErrors = productionErrorLogs.size + liveCrashLogs.size
+    val unresolvedErrors = remember(productionErrorLogs, liveCrashLogs) {
+        productionErrorLogs.count { !it.resolved } + liveCrashLogs.count { !it.resolved }
     }
     val affectedModules = remember(allGroups, liveCrashLogs) {
         (allGroups.filter { it.unresolvedCount > 0 }.map { it.featureName } +
@@ -620,7 +632,7 @@ fun AdminCrashMonitorCard(
                         modifier = Modifier.size(38.dp)
                     )
                     Text(
-                        text = if (uiState.appErrorLogs.isEmpty() && liveCrashLogs.isEmpty()) {
+                        text = if (productionErrorLogs.isEmpty() && liveCrashLogs.isEmpty()) {
                             "कोई क्रैश या एरर रिपोर्ट नहीं मिली"
                         } else {
                             "इस फ़िल्टर में कोई सक्रिय एरर नहीं है"
@@ -629,6 +641,13 @@ fun AdminCrashMonitorCard(
                         fontSize = 14.5.sp,
                         color = RoyalMaroon
                     )
+                    if (ignoredTestNoiseCount > 0) {
+                        Text(
+                            text = "Robolectric / टेस्ट-हार्नेस शोर फ़िल्टर्ड: $ignoredTestNoiseCount",
+                            fontSize = 11.sp,
+                            color = TextMutedBrown
+                        )
+                    }
                     Text(
                         text = "CrashLogger बैकग्राउंड में सक्रिय है। जैसे ही कोई क्रैश या त्रुटि होगी, सटीक फ़ाइल/लाइन और Hindi कारण यहाँ तुरंत दिखेगा।",
                         fontSize = 12.sp,

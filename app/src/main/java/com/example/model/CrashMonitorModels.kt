@@ -85,6 +85,29 @@ object CrashMonitorHelper {
         }
     }
 
+    fun isTestHarnessNoise(entry: AppErrorLogEntry): Boolean {
+        val combined = "${entry.screenName} ${entry.featureName} ${entry.message} ${entry.stackTrace} ${entry.deviceModel}"
+            .lowercase(java.util.Locale.US)
+        if (combined.isBlank()) return false
+        if (combined.contains("\$\$robo\$\$") ||
+            combined.contains("nativeopen\$nativebinding") ||
+            combined.contains("org.robolectric.") ||
+            combined.contains("robolectric") ||
+            combined.contains("shadowpausedlooper") ||
+            combined.contains("sandboxclassloader")
+        ) {
+            return true
+        }
+        return combined.contains("unsatisfiedlinkerror") &&
+            (combined.contains("sqliteconnection") ||
+                combined.contains("sqliteeventstore") ||
+                combined.contains("workinitializer") ||
+                combined.contains("datatransport"))
+    }
+
+    fun filterProductionErrors(logs: List<AppErrorLogEntry>): List<AppErrorLogEntry> =
+        logs.filterNot { isTestHarnessNoise(it) }
+
     fun groupErrors(logs: List<AppErrorLogEntry>): List<ErrorGroupSummary> {
         return logs
             .groupBy { entry ->
