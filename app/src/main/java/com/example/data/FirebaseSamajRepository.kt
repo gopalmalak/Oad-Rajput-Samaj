@@ -92,6 +92,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.storage.FirebaseStorage
@@ -106,6 +107,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed class AdminPrivilegeCheckResult {
     data class Authorized(
@@ -133,7 +135,12 @@ class FirebaseSamajRepository(context: Context) {
 
     companion object {
         const val NAMED_FIRESTORE_DATABASE_ID = "(default)"
-        const val DEFAULT_PAGE_SIZE = 20L
+        const val POSTS_PAGE_SIZE = 15L
+        const val REELS_PAGE_SIZE = 15L
+        const val DIRECTORY_PAGE_SIZE = 25L
+        const val STORIES_PAGE_SIZE = 25L
+        const val DEFAULT_PAGE_SIZE = POSTS_PAGE_SIZE
+        const val PROFILE_SERVER_TIMEOUT_MS = 4000L
         const val AUTHORIZED_SUPER_ADMIN_UID = "6H9FiZlPbmd6PTg3RrJ54hljcSC2"
         const val AUTHORIZED_SUPER_ADMIN_EMAIL = "gopalmalak71@gmail.com"
 
@@ -1000,18 +1007,58 @@ class FirebaseSamajRepository(context: Context) {
                 emit(null)
             }
 
-    suspend fun fetchUserProfileOnce(uid: String): Result<SamajMember?> = try {
-        val doc = db.collection("users").document(uid).get().await()
-        if (!doc.exists()) {
-            Result.success(null)
-        } else {
-            Result.success(doc.toSamajMember(fallbackUid = uid))
+    suspend fun fetchUserProfileFromCache(uid: String): SamajMember? {
+        if (uid.isBlank()) return null
+        return try {
+            val doc = withTimeoutOrNull(400L) {
+                db.collection("users").document(uid).get(Source.CACHE).await()
+            }
+            if (doc != null && doc.exists()) {
+                doc.toSamajMember(fallbackUid = uid)
+            } else {
+                null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d("FirebaseSamajRepo", "Source.CACHE profile miss for $uid: ${e.message}")
+            null
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "users/$uid")
-        Result.failure(e)
+    }
+
+    suspend fun fetchUserProfileFromServerWithTimeout(
+        uid: String,
+        timeoutMs: Long = PROFILE_SERVER_TIMEOUT_MS
+    ): Result<SamajMember?> {
+        if (uid.isBlank()) return Result.success(null)
+        return try {
+            val doc = withTimeoutOrNull(timeoutMs) {
+                db.collection("users").document(uid).get(Source.SERVER).await()
+            }
+            if (doc == null) {
+                com.example.SamajApplication.markTemporarySlowServerWindow(appContext)
+                Result.failure(java.util.concurrent.TimeoutException("Profile server fetch timed out after ${timeoutMs}ms"))
+            } else {
+                com.example.SamajApplication.clearTemporarySlowServerWindow(appContext)
+                if (!doc.exists()) {
+                    Result.success(null)
+                } else {
+                    Result.success(doc.toSamajMember(fallbackUid = uid))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.example.SamajApplication.markTemporarySlowServerWindow(appContext)
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUserProfileOnce(uid: String): Result<SamajMember?> {
+        val cached = fetchUserProfileFromCache(uid)
+        if (cached != null) return Result.success(cached)
+        return fetchUserProfileFromServerWithTimeout(uid, PROFILE_SERVER_TIMEOUT_MS)
     }
 
     private fun normalizePhoneForStorage(rawPhone: String?): String {
@@ -1212,7 +1259,6 @@ class FirebaseSamajRepository(context: Context) {
             "photoUrl" to cleanPhoto,
             "photoStatusLabel" to cleanPhoto,
             "avatarStyleId" to member.avatarStyleId,
-            "isVerifiedMember" to member.isVerifiedMember,
             "referralCode" to member.referralCode.ifBlank { "OAD-${uid.take(6).uppercase()}" },
             "createdAt" to memberCreatedAt,
             "updatedAt" to FieldValue.serverTimestamp()
@@ -1223,6 +1269,274 @@ class FirebaseSamajRepository(context: Context) {
         throw e
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "users/$uid")
+        Result.failure(e)
+    }
+
+    /**
+     * Atomically updates the canonical verification flags in both users/{targetUid}
+     * and (if present) members/{targetUid} using SetOptions.merge().
+     * Only verified Super Admins are permitted by Firestore rules to modify these fields.
+     */
+    suspend fun setMemberVerificationStatusAtomic(
+        targetUid: String,
+        verified: Boolean,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanTargetUid = targetUid.trim()
+        if (cleanTargetUid.isBlank()) {
+            Result.failure(IllegalArgumentException("Target UID is blank"))
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val payload = if (verified) {
+                mapOf<String, Any>(
+                    "samajVerified" to true,
+                    "isVerified" to true,
+                    "isVerifiedMember" to true,
+                    "verificationStatus" to "VERIFIED",
+                    "verifiedAt" to nowMs,
+                    "verifiedAtMillis" to nowMs,
+                    "verifiedBy" to adminUid,
+                    "verifiedByUid" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                mapOf<String, Any>(
+                    "samajVerified" to false,
+                    "isVerified" to false,
+                    "isVerifiedMember" to false,
+                    "verificationStatus" to "UNVERIFIED",
+                    "verifiedAtMillis" to 0L,
+                    "verifiedByUid" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
+            val userRef = db.collection("users").document(cleanTargetUid)
+            val memberRef = db.collection("members").document(cleanTargetUid)
+            val userExists = runCatching { userRef.get().await().exists() }.getOrDefault(false)
+            val memberExists = runCatching { memberRef.get().await().exists() }.getOrDefault(false)
+            val batch = db.batch()
+            if (userExists || !memberExists) {
+                batch.set(userRef, payload, SetOptions.merge())
+            }
+            if (memberExists) {
+                batch.set(memberRef, payload, SetOptions.merge())
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+        Result.failure(e)
+    }
+
+    suspend fun suspendUserAccount(
+        targetUid: String,
+        reason: String,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanUid = targetUid.trim()
+        val cleanReason = reason.trim().take(1000)
+        if (cleanUid.isBlank() || cleanReason.isBlank()) {
+            Result.failure(IllegalArgumentException("UID and suspension reason are required"))
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val payload = mapOf<String, Any>(
+                "accountStatus" to "SUSPENDED",
+                "isSuspended" to true,
+                "suspensionReason" to cleanReason,
+                "suspendedAt" to nowMs,
+                "appealStatus" to "NONE",
+                "appealMessage" to "",
+                "appealSentAt" to 0L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val userRef = db.collection("users").document(cleanUid)
+            val memberRef = db.collection("members").document(cleanUid)
+            val batch = db.batch()
+            batch.set(userRef, payload, SetOptions.merge())
+            if (runCatching { memberRef.get().await().exists() }.getOrDefault(false)) {
+                batch.set(
+                    memberRef,
+                    mapOf(
+                        "accountStatus" to "SUSPENDED",
+                        "isSuspended" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+        Result.failure(e)
+    }
+
+    suspend fun unsuspendUserAccount(
+        targetUid: String,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanUid = targetUid.trim()
+        if (cleanUid.isBlank()) {
+            Result.failure(IllegalArgumentException("UID is blank"))
+        } else {
+            val userRef = db.collection("users").document(cleanUid)
+            val memberRef = db.collection("members").document(cleanUid)
+            val appealRef = db.collection("suspension_appeals").document(cleanUid)
+            val batch = db.batch()
+            batch.set(
+                userRef,
+                mapOf(
+                    "accountStatus" to "ACTIVE",
+                    "isSuspended" to false,
+                    "suspensionReason" to "",
+                    "suspendedAt" to 0L,
+                    "appealStatus" to "APPROVED",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            if (runCatching { memberRef.get().await().exists() }.getOrDefault(false)) {
+                batch.set(
+                    memberRef,
+                    mapOf(
+                        "accountStatus" to "ACTIVE",
+                        "isSuspended" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            }
+            if (runCatching { appealRef.get().await().exists() }.getOrDefault(false)) {
+                batch.set(
+                    appealRef,
+                    mapOf(
+                        "status" to "APPROVED",
+                        "resolvedBy" to adminUid,
+                        "resolvedAt" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+        Result.failure(e)
+    }
+
+    suspend fun submitSuspensionAppeal(
+        uid: String,
+        message: String,
+        fullName: String,
+        phone: String
+    ): Result<Unit> = try {
+        val cleanUid = uid.trim()
+        val cleanMsg = message.trim().take(1500)
+        if (cleanUid.isBlank() || cleanMsg.isBlank()) {
+            Result.failure(IllegalArgumentException("Appeal message cannot be empty"))
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val appealRef = db.collection("suspension_appeals").document(cleanUid)
+            val userRef = db.collection("users").document(cleanUid)
+            appealRef.set(
+                mapOf(
+                    "uid" to cleanUid,
+                    "fullName" to fullName.trim().take(120),
+                    "phone" to phone.trim().take(32),
+                    "appealMessage" to cleanMsg,
+                    "status" to "PENDING",
+                    "appealSentAt" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+            userRef.update(
+                mapOf(
+                    "appealMessage" to cleanMsg,
+                    "appealStatus" to "PENDING",
+                    "appealSentAt" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "suspension_appeals/$uid")
+        Result.failure(e)
+    }
+
+    suspend fun softDeleteUserAccount(
+        targetUid: String,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanUid = targetUid.trim()
+        if (cleanUid.isBlank()) {
+            Result.failure(IllegalArgumentException("UID is blank"))
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val payload = mapOf<String, Any>(
+                "isDeleted" to true,
+                "accountStatus" to "DELETED",
+                "deletedAt" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val userRef = db.collection("users").document(cleanUid)
+            val memberRef = db.collection("members").document(cleanUid)
+            val batch = db.batch()
+            batch.set(userRef, payload, SetOptions.merge())
+            if (runCatching { memberRef.get().await().exists() }.getOrDefault(false)) {
+                batch.set(memberRef, payload, SetOptions.merge())
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+        Result.failure(e)
+    }
+
+    suspend fun recoverDeletedUserAccount(
+        targetUid: String,
+        adminUid: String
+    ): Result<Unit> = try {
+        val cleanUid = targetUid.trim()
+        if (cleanUid.isBlank()) {
+            Result.failure(IllegalArgumentException("UID is blank"))
+        } else {
+            val payload = mapOf<String, Any>(
+                "isDeleted" to false,
+                "accountStatus" to "ACTIVE",
+                "deletedAt" to 0L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val userRef = db.collection("users").document(cleanUid)
+            val memberRef = db.collection("members").document(cleanUid)
+            val batch = db.batch()
+            batch.set(userRef, payload, SetOptions.merge())
+            if (runCatching { memberRef.get().await().exists() }.getOrDefault(false)) {
+                batch.set(memberRef, payload, SetOptions.merge())
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
         Result.failure(e)
     }
 
@@ -1238,14 +1552,45 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
-    fun observeDirectoryMembers(limit: Long = DEFAULT_PAGE_SIZE): Flow<List<SamajMember>> {
+    data class DirectorySyncedMember(
+        val member: SamajMember,
+        val createdAtMillis: Long = 0L,
+        val updatedAtMillis: Long = 0L
+    )
+
+    private fun DocumentSnapshot.isActiveDirectoryDocument(): Boolean {
+        if (boolVal("isDeleted", false) || boolVal("deleted", false)) return false
+        val status = str("accountStatus").trim().uppercase(java.util.Locale.ROOT)
+        if (status == "DELETED" || status == "SUSPENDED") return false
+        if (boolVal("isSuspended", false)) return false
+        val nameVal = str("fullName").ifBlank { str("name") }.trim()
+        val phoneVal = extractPhoneFromSnapshot(this)
+        return nameVal.isNotBlank() || phoneVal.isNotBlank()
+    }
+
+    private fun DocumentSnapshot.toDirectorySyncedMember(): DirectorySyncedMember? {
+        if (!isActiveDirectoryDocument()) return null
+        val createdMs = getTimestamp("createdAt")?.toDate()?.time
+            ?: longVal("createdAtMillis", 0L)
+        val updatedMs = getTimestamp("updatedAt")?.toDate()?.time
+            ?: longVal("updatedAtMillis", 0L)
+        return DirectorySyncedMember(
+            member = toSamajMember(fallbackUid = id),
+            createdAtMillis = createdMs,
+            updatedAtMillis = updatedMs
+        )
+    }
+
+    fun observeDirectoryMembers(limit: Long = DIRECTORY_PAGE_SIZE): Flow<List<SamajMember>> {
         val baseQuery = db.collection("members")
             .whereEqualTo("visibility", "PUBLIC")
         val query = if (limit > 0L) baseQuery.limit(limit) else baseQuery
         return query
             .snapshots()
             .map { snapshot ->
-                snapshot.documents.map { it.toSamajMember(fallbackUid = it.id) }
+                snapshot.documents.mapNotNull { doc ->
+                    if (!doc.isActiveDirectoryDocument()) null else doc.toSamajMember(fallbackUid = doc.id)
+                }
             }
             .catch { e ->
                 if (e is CancellationException) throw e
@@ -1254,11 +1599,28 @@ class FirebaseSamajRepository(context: Context) {
             }
     }
 
+    fun observeAllUsersForDirectory(): Flow<List<DirectorySyncedMember>> =
+        db.collection("users")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents
+                    .mapNotNull { it.toDirectorySyncedMember() }
+                    .sortedByDescending { maxOf(it.createdAtMillis, it.updatedAtMillis) }
+            }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "users")
+                emit(emptyList())
+            }
+
     fun observeAllUsersForAdmin(): Flow<List<SamajMember>> =
         db.collection("users")
             .snapshots()
             .map { snapshot ->
-                snapshot.documents.map { it.toSamajMember(fallbackUid = it.id) }
+                snapshot.documents
+                    .mapNotNull { doc ->
+                        if (!doc.isActiveDirectoryDocument()) null else doc.toSamajMember(fallbackUid = doc.id)
+                    }
             }
             .catch { e ->
                 if (e is CancellationException) throw e
@@ -1365,10 +1727,29 @@ class FirebaseSamajRepository(context: Context) {
         val storedMobile = str("mobileNumber").ifBlank { phoneVal }
         val storedAge = intVal("age", 0)
         val profileCompletedVal = boolVal("profileCompleted", false)
+        val resolvedFullName = str("fullName").ifBlank { str("name") }.trim().ifBlank { "समाज सदस्य" }
+
+        val rawVerStatus = str("verificationStatus").trim().uppercase(java.util.Locale.ROOT)
+        val isSamajVer = getBoolean("samajVerified")
+        val isVerFlag = getBoolean("isVerified")
+        val isLegacyVer = getBoolean("isVerifiedMember")
+        val canonicalVerified = when {
+            rawVerStatus == "UNVERIFIED" && isSamajVer != true && isVerFlag != true -> false
+            isSamajVer == true || isVerFlag == true || rawVerStatus == "VERIFIED" -> true
+            rawVerStatus.isBlank() && isLegacyVer == true -> true
+            else -> false
+        }
+        val resolvedVerStatus = when {
+            canonicalVerified -> "VERIFIED"
+            rawVerStatus == "UNVERIFIED" || isSamajVer == false || isVerFlag == false -> "UNVERIFIED"
+            else -> rawVerStatus
+        }
+        val resolvedVerifiedAt = longVal("verifiedAt", longVal("verifiedAtMillis", 0L))
+        val resolvedVerifiedBy = str("verifiedBy").ifBlank { str("verifiedByUid") }
 
         return SamajMember(
             uid = resolvedUid,
-            fullName = str("fullName", "सदस्य"),
+            fullName = resolvedFullName,
             gotraOrLineage = str("gotraOrLineage"),
             age = storedAge,
             education = str("education"),
@@ -1385,7 +1766,7 @@ class FirebaseSamajRepository(context: Context) {
             maskedPhoneHint = masked,
             publicPhoneIfAllowed = phoneVal.ifBlank { storedMobile },
             referralCode = str("referralCode", "OAD-${fallbackUid.take(6).uppercase()}"),
-            isVerifiedMember = boolVal("isVerifiedMember", false),
+            isVerifiedMember = canonicalVerified,
             avatarStyleId = intVal("avatarStyleId", 0),
             photoStatusLabel = storedPhoto.takeIf { it.isNotBlank() },
             adminRole = resolvedAdminRole,
@@ -1402,7 +1783,10 @@ class FirebaseSamajRepository(context: Context) {
             blueTickExpiryAtMillis = longVal("blueTickExpiryAtMillis", 0L),
             blueTickGrantedBy = str("blueTickGrantedBy"),
             blueTickVerificationId = str("blueTickVerificationId"),
-            profileCompleted = profileCompletedVal
+            profileCompleted = profileCompletedVal,
+            verificationStatus = resolvedVerStatus,
+            verifiedAt = resolvedVerifiedAt,
+            verifiedBy = resolvedVerifiedBy
         )
     }
 
@@ -1450,7 +1834,7 @@ class FirebaseSamajRepository(context: Context) {
             .map { it.second }
     }
 
-    fun observePosts(currentUid: String, limit: Long = DEFAULT_PAGE_SIZE): Flow<List<SocialPost>> {
+    fun observePosts(currentUid: String, limit: Long = POSTS_PAGE_SIZE): Flow<List<SocialPost>> {
         val baseQuery = db.collection("posts")
             .whereEqualTo("visibility", "PUBLIC")
         val indexedQuery = baseQuery.orderBy("createdAt", Query.Direction.DESCENDING)
@@ -1617,82 +2001,107 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
-    fun observeReels(currentUid: String): Flow<List<SocialReel>> =
-        db.collection("reels")
-            .whereEqualTo("visibility", "PUBLIC")
-            .snapshots()
-            .map { snap ->
-                snap.documents.map { doc ->
-                    val likedBy = doc.strList("likedByUids")
-                    val views = doc.intVal("viewsCount", 0)
-                    val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    val sortKey = ts?.toDate()?.time ?: 0L
-                    val rawMediaUrl = doc.str("mediaUrl")
-                        .ifBlank { doc.str("videoUrl") }
-                        .ifBlank { doc.str("reelVideoUrl") }
-                        .ifBlank { doc.str("mediaUri") }
-                        .ifBlank { doc.str("url") }
-                        .trim()
-                    val rawVideoUrl = doc.str("videoUrl")
-                        .ifBlank { doc.str("reelVideoUrl") }
-                        .trim()
-                    val rawThumbnailUrl = doc.str("thumbnailUrl")
-                        .ifBlank { doc.str("thumbUrl") }
-                        .ifBlank { doc.str("coverUrl") }
-                        .ifBlank { doc.str("posterUrl") }
-                        .trim()
-                    val rawMediaType = doc.str("mediaType").trim()
-                    val resolvedMediaType = when {
-                        rawMediaType.equals("VIDEO", ignoreCase = true) -> "VIDEO"
-                        rawVideoUrl.isNotBlank() -> "VIDEO"
-                        com.example.ui.components.isVideoMediaUrl(rawMediaUrl) -> "VIDEO"
-                        rawMediaType.isNotBlank() -> rawMediaType.uppercase(Locale.ROOT)
-                        rawMediaUrl.isNotBlank() -> "IMAGE"
-                        else -> "TEXT"
-                    }
-                    val resolvedVideoUrl = when {
-                        rawVideoUrl.isNotBlank() -> rawVideoUrl
-                        resolvedMediaType == "VIDEO" -> rawMediaUrl
-                        else -> ""
-                    }
-                    sortKey to SocialReel(
-                        id = doc.id,
-                        authorId = doc.str("ownerUid").ifBlank { doc.str("authorId") },
-                        authorName = doc.str("authorName", "सदस्य"),
-                        authorLocation = doc.str("authorLocation"),
-                        avatarStyleId = doc.intVal("avatarStyleId", 0),
-                        reelTitleHindi = doc.str("reelTitleHindi"),
-                        captionHindi = doc.str("captionHindi"),
-                        audioTrackName = doc.str("audioTrackName", "ओरिजिनल ऑडियो"),
-                        viewsCount = views,
-                        viewsLabel = "$views व्यूज",
-                        likesCount = doc.intVal("likesCount", likedBy.size),
-                        isLiked = currentUid in likedBy,
-                        sharesCount = doc.intVal("sharesCount", 0),
-                        visualThemeId = doc.intVal("visualThemeId", 0),
-                        useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false) && rawMediaUrl.isBlank(),
-                        mediaUrl = rawMediaUrl,
-                        mediaType = resolvedMediaType,
-                        videoUrl = resolvedVideoUrl,
-                        thumbnailUrl = rawThumbnailUrl,
-                        mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
-                        overlayText = doc.str("overlayText"),
-                        overlayEmoji = doc.str("overlayEmoji"),
-                        overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
-                        overlayPosition = doc.str("overlayPosition", "CENTER"),
-                        audioArtistName = doc.str("audioArtistName"),
-                        audioPreviewUrl = doc.str("audioPreviewUrl"),
-                        audioArtworkUrl = doc.str("audioArtworkUrl"),
-                        comments = doc.parseComments()
-                    )
-                }.sortedWith(compareByDescending<Pair<Long, SocialReel>> { it.first }.thenByDescending { it.second.id })
-                    .map { it.second }
+    private fun mapReelsSnapshot(
+        snap: com.google.firebase.firestore.QuerySnapshot,
+        currentUid: String
+    ): List<SocialReel> {
+        return snap.documents.map { doc ->
+            val likedBy = doc.strList("likedByUids")
+            val views = doc.intVal("viewsCount", 0)
+            val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val sortKey = ts?.toDate()?.time ?: 0L
+            val rawMediaUrl = doc.str("mediaUrl")
+                .ifBlank { doc.str("videoUrl") }
+                .ifBlank { doc.str("reelVideoUrl") }
+                .ifBlank { doc.str("mediaUri") }
+                .ifBlank { doc.str("url") }
+                .trim()
+            val rawVideoUrl = doc.str("videoUrl")
+                .ifBlank { doc.str("reelVideoUrl") }
+                .trim()
+            val rawThumbnailUrl = doc.str("thumbnailUrl")
+                .ifBlank { doc.str("thumbUrl") }
+                .ifBlank { doc.str("coverUrl") }
+                .ifBlank { doc.str("posterUrl") }
+                .trim()
+            val rawMediaType = doc.str("mediaType").trim()
+            val resolvedMediaType = when {
+                rawMediaType.equals("VIDEO", ignoreCase = true) -> "VIDEO"
+                rawVideoUrl.isNotBlank() -> "VIDEO"
+                com.example.ui.components.isVideoMediaUrl(rawMediaUrl) -> "VIDEO"
+                rawMediaType.isNotBlank() -> rawMediaType.uppercase(Locale.ROOT)
+                rawMediaUrl.isNotBlank() -> "IMAGE"
+                else -> "TEXT"
             }
+            val resolvedVideoUrl = when {
+                rawVideoUrl.isNotBlank() -> rawVideoUrl
+                resolvedMediaType == "VIDEO" -> rawMediaUrl
+                else -> ""
+            }
+            sortKey to SocialReel(
+                id = doc.id,
+                authorId = doc.str("ownerUid").ifBlank { doc.str("authorId") },
+                authorName = doc.str("authorName", "सदस्य"),
+                authorLocation = doc.str("authorLocation"),
+                avatarStyleId = doc.intVal("avatarStyleId", 0),
+                reelTitleHindi = doc.str("reelTitleHindi"),
+                captionHindi = doc.str("captionHindi"),
+                audioTrackName = doc.str("audioTrackName", "ओरिजिनल ऑडियो"),
+                viewsCount = views,
+                viewsLabel = "$views व्यूज",
+                likesCount = doc.intVal("likesCount", likedBy.size),
+                isLiked = currentUid in likedBy,
+                sharesCount = doc.intVal("sharesCount", 0),
+                visualThemeId = doc.intVal("visualThemeId", 0),
+                useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false) && rawMediaUrl.isBlank(),
+                mediaUrl = rawMediaUrl,
+                mediaType = resolvedMediaType,
+                videoUrl = resolvedVideoUrl,
+                thumbnailUrl = rawThumbnailUrl,
+                mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
+                overlayText = doc.str("overlayText"),
+                overlayEmoji = doc.str("overlayEmoji"),
+                overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
+                overlayPosition = doc.str("overlayPosition", "CENTER"),
+                audioArtistName = doc.str("audioArtistName"),
+                audioPreviewUrl = doc.str("audioPreviewUrl"),
+                audioArtworkUrl = doc.str("audioArtworkUrl"),
+                comments = doc.parseComments()
+            )
+        }.sortedWith(compareByDescending<Pair<Long, SocialReel>> { it.first }.thenByDescending { it.second.id })
+            .map { it.second }
+    }
+
+    fun observeReels(currentUid: String, limit: Long = REELS_PAGE_SIZE): Flow<List<SocialReel>> {
+        val baseQuery = db.collection("reels")
+            .whereEqualTo("visibility", "PUBLIC")
+        val indexedQuery = baseQuery.orderBy("createdAt", Query.Direction.DESCENDING)
+            .let { q -> if (limit > 0L) q.limit(limit) else q }
+        val fallbackQuery = if (limit > 0L) baseQuery.limit(limit) else baseQuery
+
+        return indexedQuery
+            .snapshots()
+            .map { snap -> mapReelsSnapshot(snap, currentUid) }
             .catch { e ->
                 if (e is CancellationException) throw e
-                FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "reels")
-                emit(emptyList())
+                val fsEx = e as? com.google.firebase.firestore.FirebaseFirestoreException
+                if (fsEx?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                    Log.w("FirebaseSamajRepo", "Reels composite index missing; using index-free fallback query.")
+                    emitAll(
+                        fallbackQuery.snapshots()
+                            .map { snap -> mapReelsSnapshot(snap, currentUid) }
+                            .catch { inner ->
+                                if (inner is CancellationException) throw inner
+                                FirestoreErrorHandler.handleFirestoreError(inner, OperationType.LIST, "reels")
+                                emit(emptyList())
+                            }
+                    )
+                } else {
+                    FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "reels")
+                    emit(emptyList())
+                }
             }
+    }
 
     suspend fun createReel(
         uid: String,
@@ -1845,9 +2254,10 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
-    fun observeStories(currentUid: String): Flow<List<SocialStory>> =
+    fun observeStories(currentUid: String, limit: Long = STORIES_PAGE_SIZE): Flow<List<SocialStory>> =
         db.collection("stories")
             .whereEqualTo("visibility", "PUBLIC")
+            .let { q -> if (limit > 0L) q.limit(limit) else q }
             .snapshots()
             .map { snap ->
                 snap.documents.map { doc ->
@@ -4841,7 +5251,7 @@ class FirebaseSamajRepository(context: Context) {
     }
 
     // =========================================================================
-    // REMOTE ADMOB CONTROL (admin_config/ad_control)
+    // REMOTE ADS MEDIATION CONTROL (admin_config/ad_control) + AUDIT LOG
     // =========================================================================
     fun observeAdControlConfig(): Flow<RemoteAdControlConfig> =
         db.collection("admin_config").document("ad_control").snapshots()
@@ -4849,14 +5259,55 @@ class FirebaseSamajRepository(context: Context) {
                 if (!doc.exists()) {
                     RemoteAdControlConfig()
                 } else {
+                    val rawOrder = (doc.get("mediationOrder") as? List<*>)
+                        ?.mapNotNull { item ->
+                            (item as? String)?.trim()?.lowercase()
+                                ?.takeIf { com.example.model.AdNetwork.fromKey(it) != null }
+                        }
+                        ?.distinct()
+                        .orEmpty()
+                        .ifEmpty { com.example.model.AdMediationDefaults.MEDIATION_ORDER }
+
                     RemoteAdControlConfig(
                         masterAdsEnabled = doc.boolVal("masterAdsEnabled", true),
+                        admobEnabled = doc.boolVal("admobEnabled", true),
+                        metaEnabled = doc.boolVal("metaEnabled", true),
+                        inmobiEnabled = doc.boolVal("inmobiEnabled", true),
                         bannerEnabled = doc.boolVal("bannerEnabled", true),
-                        bannerAdUnitId = doc.str("bannerAdUnitId").takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                        bannerAdUnitId = doc.str("bannerAdUnitId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }
+                            ?: com.example.model.AdMediationDefaults.ADMOB_BANNER_AD_UNIT_ID,
                         interstitialEnabled = doc.boolVal("interstitialEnabled", true),
-                        interstitialAdUnitId = doc.str("interstitialAdUnitId").takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                        interstitialAdUnitId = doc.str("interstitialAdUnitId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }
+                            ?: com.example.model.AdMediationDefaults.ADMOB_INTERSTITIAL_AD_UNIT_ID,
                         nativeEnabled = doc.boolVal("nativeEnabled", true),
-                        nativeAdUnitId = doc.str("nativeAdUnitId").takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty(),
+                        nativeAdUnitId = doc.str("nativeAdUnitId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }
+                            ?: com.example.model.AdMediationDefaults.ADMOB_NATIVE_AD_UNIT_ID,
+                        admobAppId = doc.str("admobAppId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidAdMobAppId(it) }
+                            ?: com.example.model.AdMediationDefaults.ADMOB_APP_ID,
+                        metaAppId = doc.str("metaAppId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+                            ?: com.example.model.AdMediationDefaults.META_APP_ID,
+                        inmobiAccountId = doc.str("inmobiAccountId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidInMobiAccountId(it) }
+                            ?: com.example.model.AdMediationDefaults.INMOBI_ACCOUNT_ID,
+                        inmobiAppKey = doc.str("inmobiAppKey")
+                            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+                            ?: com.example.model.AdMediationDefaults.INMOBI_APP_KEY,
+                        inmobiBannerPlacementId = doc.str("inmobiBannerPlacementId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+                            ?: com.example.model.AdMediationDefaults.INMOBI_BANNER_PLACEMENT_ID,
+                        inmobiInterstitialPlacementId = doc.str("inmobiInterstitialPlacementId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+                            ?: com.example.model.AdMediationDefaults.INMOBI_INTERSTITIAL_PLACEMENT_ID,
+                        inmobiNativePlacementId = doc.str("inmobiNativePlacementId")
+                            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+                            ?: com.example.model.AdMediationDefaults.INMOBI_NATIVE_PLACEMENT_ID,
+                        mediationOrder = rawOrder,
+                        testModeEnabled = doc.boolVal("testModeEnabled", false),
                         autoRecoveryCooldownMinutes = doc.longVal("autoRecoveryCooldownMinutes", 30L).toInt().coerceIn(5, 1440),
                         interstitialCooldownSeconds = doc.longVal("interstitialCooldownSeconds", 60L).toInt().coerceIn(10, 7200),
                         interstitialClickThreshold = doc.longVal("interstitialClickThreshold", 3L).toInt().coerceIn(1, 50),
@@ -4864,7 +5315,9 @@ class FirebaseSamajRepository(context: Context) {
                         bannerRefreshSeconds = doc.longVal("bannerRefreshSeconds", 60L).toInt().coerceIn(15, 3600),
                         circuitResetNonce = doc.longVal("circuitResetNonce", 0L),
                         lastUpdatedByUid = doc.str("lastUpdatedByUid"),
-                        lastUpdatedAtMillis = doc.longVal("lastUpdatedAtMillis", 0L)
+                        lastUpdatedByEmail = doc.str("lastUpdatedByEmail"),
+                        lastUpdatedAtMillis = doc.longVal("lastUpdatedAtMillis", 0L),
+                        lastAuditSummary = doc.str("lastAuditSummary")
                     )
                 }
             }
@@ -4876,40 +5329,133 @@ class FirebaseSamajRepository(context: Context) {
 
     suspend fun saveAdControlConfig(
         config: RemoteAdControlConfig,
-        adminUid: String
+        adminUid: String,
+        adminEmail: String = "",
+        auditSummary: String = ""
     ): Result<Unit> = try {
         val now = System.currentTimeMillis()
-        // Validate IDs strictly: ignore malformed IDs safely so invalid IDs are never saved
-        val safeBannerId = config.bannerAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty()
-        val safeInterstitialId = config.interstitialAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty()
-        val safeNativeId = config.nativeAdUnitId.trim().takeIf { it.isEmpty() || com.example.ui.components.AdConfig.isValidAdUnitId(it) }.orEmpty()
+        val safeAdMobAppId = config.admobAppId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidAdMobAppId(it) }
+            ?: com.example.model.AdMediationDefaults.ADMOB_APP_ID
+        val safeBannerId = config.bannerAdUnitId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }
+            ?: com.example.model.AdMediationDefaults.ADMOB_BANNER_AD_UNIT_ID
+        val safeInterstitialId = config.interstitialAdUnitId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }
+            ?: com.example.model.AdMediationDefaults.ADMOB_INTERSTITIAL_AD_UNIT_ID
+        val safeNativeId = config.nativeAdUnitId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidAdUnitId(it) }
+            ?: com.example.model.AdMediationDefaults.ADMOB_NATIVE_AD_UNIT_ID
+        val safeMetaAppId = config.metaAppId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+            ?: com.example.model.AdMediationDefaults.META_APP_ID
+        val safeInMobiAccountId = config.inmobiAccountId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidInMobiAccountId(it) }
+            ?: com.example.model.AdMediationDefaults.INMOBI_ACCOUNT_ID
+        val safeInMobiAppKey = config.inmobiAppKey.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+            ?: com.example.model.AdMediationDefaults.INMOBI_APP_KEY
+        val safeInMobiBannerId = config.inmobiBannerPlacementId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+            ?: com.example.model.AdMediationDefaults.INMOBI_BANNER_PLACEMENT_ID
+        val safeInMobiInterstitialId = config.inmobiInterstitialPlacementId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+            ?: com.example.model.AdMediationDefaults.INMOBI_INTERSTITIAL_PLACEMENT_ID
+        val safeInMobiNativeId = config.inmobiNativePlacementId.trim()
+            .takeIf { com.example.ui.components.AdConfig.isValidNumericId(it) }
+            ?: com.example.model.AdMediationDefaults.INMOBI_NATIVE_PLACEMENT_ID
+
+        val effectiveSummary = auditSummary.ifBlank {
+            "Master=${if (config.masterAdsEnabled) "ON" else "OFF"}, " +
+                "AdMob=${if (config.admobEnabled) "ON" else "OFF"}, " +
+                "Meta=${if (config.metaEnabled) "ON" else "OFF"}, " +
+                "InMobi=${if (config.inmobiEnabled) "ON" else "OFF"}, " +
+                "Gap=${config.safeInterstitialCooldownSeconds()}s"
+        }
 
         db.collection("admin_config").document("ad_control").set(
             mapOf(
                 "masterAdsEnabled" to config.masterAdsEnabled,
+                "admobEnabled" to config.admobEnabled,
+                "metaEnabled" to config.metaEnabled,
+                "inmobiEnabled" to config.inmobiEnabled,
                 "bannerEnabled" to config.bannerEnabled,
                 "bannerAdUnitId" to safeBannerId,
                 "interstitialEnabled" to config.interstitialEnabled,
                 "interstitialAdUnitId" to safeInterstitialId,
                 "nativeEnabled" to config.nativeEnabled,
                 "nativeAdUnitId" to safeNativeId,
+                "admobAppId" to safeAdMobAppId,
+                "metaAppId" to safeMetaAppId,
+                "inmobiAccountId" to safeInMobiAccountId,
+                "inmobiAppKey" to safeInMobiAppKey,
+                "inmobiBannerPlacementId" to safeInMobiBannerId,
+                "inmobiInterstitialPlacementId" to safeInMobiInterstitialId,
+                "inmobiNativePlacementId" to safeInMobiNativeId,
+                "mediationOrder" to config.mediationOrder.ifEmpty { com.example.model.AdMediationDefaults.MEDIATION_ORDER },
+                "testModeEnabled" to config.testModeEnabled,
                 "autoRecoveryCooldownMinutes" to config.safeCooldownMinutes(),
                 "interstitialCooldownSeconds" to config.safeInterstitialCooldownSeconds(),
                 "interstitialClickThreshold" to config.safeInterstitialClickThreshold(),
                 "nativeAdEveryNPosts" to config.safeNativeAdEveryNPosts(),
                 "bannerRefreshSeconds" to config.safeBannerRefreshSeconds(),
                 "lastUpdatedByUid" to adminUid,
+                "lastUpdatedByEmail" to adminEmail,
                 "lastUpdatedAtMillis" to now,
+                "lastAuditSummary" to effectiveSummary,
                 "updatedAt" to FieldValue.serverTimestamp()
             ),
             SetOptions.merge()
         ).await()
+
+        runCatching {
+            val logId = "ad_cfg_$now"
+            db.collection("audit_logs").document(logId).set(
+                mapOf(
+                    "feature" to "ADS_MEDIATION",
+                    "action" to "AD_MEDIATION_CONFIG_UPDATE",
+                    "summary" to effectiveSummary,
+                    "adminUid" to adminUid,
+                    "adminEmail" to adminEmail,
+                    "timestampMillis" to now,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }.onFailure { err ->
+            Log.w("FirebaseSamajRepo", "Ad audit log write skipped: ${err.message}")
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Log.e("FirebaseSamajRepo", "saveAdControlConfig failed: ${e.message}", e)
         Result.failure(e)
+    }
+
+    suspend fun fetchRecentAdConfigAuditLogs(): List<com.example.model.AdConfigAuditEntry> = try {
+        val snap = db.collection("audit_logs")
+            .whereEqualTo("feature", "ADS_MEDIATION")
+            .limit(20)
+            .get()
+            .await()
+        snap.documents
+            .map { doc ->
+                com.example.model.AdConfigAuditEntry(
+                    id = doc.id,
+                    action = doc.str("action").ifBlank { "AD_MEDIATION_CONFIG_UPDATE" },
+                    summary = doc.str("summary"),
+                    adminUid = doc.str("adminUid"),
+                    adminEmail = doc.str("adminEmail"),
+                    timestampMillis = doc.longVal("timestampMillis", 0L)
+                )
+            }
+            .sortedByDescending { it.timestampMillis }
+            .take(10)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("FirebaseSamajRepo", "fetchRecentAdConfigAuditLogs warning: ${e.message}")
+        emptyList()
     }
 
     suspend fun triggerAdCircuitBreakerReset(adminUid: String): Result<Long> = try {

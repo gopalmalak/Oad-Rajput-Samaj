@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,9 +21,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdUnits
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Timer
@@ -52,21 +58,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AdCircuitBreakerStatus
+import com.example.model.AdConfigAuditEntry
+import com.example.model.AdMediationDefaults
+import com.example.model.AdNetwork
 import com.example.model.AdType
 import com.example.model.RemoteAdControlConfig
 import com.example.ui.components.AdConfig
+import com.example.ui.components.AdConfigManager
 import com.example.ui.components.SafeAdManager
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BrightGold
@@ -83,6 +93,10 @@ import com.example.ui.theme.TextMutedBrown
 import com.example.ui.theme.WarmSandSurface
 import com.example.viewmodel.SamajUiState
 import com.example.viewmodel.SamajViewModel
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun AdminAdMobControlCard(
@@ -92,20 +106,48 @@ fun AdminAdMobControlCard(
     val context = LocalContext.current
     val remoteConfig = uiState.adControlConfig
     val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
+    val adapterStatuses by SafeAdManager.adapterStatusesFlow.collectAsState()
+    val configSource by AdConfigManager.configSourceFlow.collectAsState()
+    val auditLogs by samajViewModel.adConfigAuditLogsFlow.collectAsState()
 
     LaunchedEffect(context) {
         SafeAdManager.refreshCircuitStatuses(context)
+        samajViewModel.refreshAdConfigAuditLogs()
     }
 
+    // Editable AdMob / Meta / InMobi IDs (pre-filled with permanent defaults)
+    var admobAppIdInput by remember(remoteConfig.admobAppId) {
+        mutableStateOf(remoteConfig.effectiveAdMobAppId())
+    }
     var bannerIdInput by remember(remoteConfig.bannerAdUnitId) {
-        mutableStateOf(remoteConfig.bannerAdUnitId)
+        mutableStateOf(remoteConfig.effectiveBannerAdUnitId())
     }
     var interstitialIdInput by remember(remoteConfig.interstitialAdUnitId) {
-        mutableStateOf(remoteConfig.interstitialAdUnitId)
+        mutableStateOf(remoteConfig.effectiveInterstitialAdUnitId())
     }
     var nativeIdInput by remember(remoteConfig.nativeAdUnitId) {
-        mutableStateOf(remoteConfig.nativeAdUnitId)
+        mutableStateOf(remoteConfig.effectiveNativeAdUnitId())
     }
+    var metaAppIdInput by remember(remoteConfig.metaAppId) {
+        mutableStateOf(remoteConfig.effectiveMetaAppId())
+    }
+    var inmobiAccountIdInput by remember(remoteConfig.inmobiAccountId) {
+        mutableStateOf(remoteConfig.effectiveInMobiAccountId())
+    }
+    var inmobiAppKeyInput by remember(remoteConfig.inmobiAppKey) {
+        mutableStateOf(remoteConfig.effectiveInMobiAppKey())
+    }
+    var inmobiBannerInput by remember(remoteConfig.inmobiBannerPlacementId) {
+        mutableStateOf(remoteConfig.effectiveInMobiPlacementId(AdType.BANNER))
+    }
+    var inmobiInterstitialInput by remember(remoteConfig.inmobiInterstitialPlacementId) {
+        mutableStateOf(remoteConfig.effectiveInMobiPlacementId(AdType.INTERSTITIAL))
+    }
+    var inmobiNativeInput by remember(remoteConfig.inmobiNativePlacementId) {
+        mutableStateOf(remoteConfig.effectiveInMobiPlacementId(AdType.NATIVE))
+    }
+
+    // Frequency / Cooldown controls
     var cooldownMinutesInput by remember(remoteConfig.autoRecoveryCooldownMinutes) {
         mutableStateOf(remoteConfig.safeCooldownMinutes().toString())
     }
@@ -132,6 +174,7 @@ fun AdminAdMobControlCard(
     var isSavingConfig by remember { mutableStateOf(false) }
     var saveSuccessBanner by remember { mutableStateOf<String?>(null) }
     var saveErrorBanner by remember { mutableStateOf<String?>(null) }
+    var showJsonSchema by remember { mutableStateOf(false) }
 
     LaunchedEffect(saveSuccessBanner) {
         if (saveSuccessBanner != null) {
@@ -140,12 +183,19 @@ fun AdminAdMobControlCard(
         }
     }
 
-    val isBannerIdValid = bannerIdInput.isBlank() || AdConfig.isValidAdUnitId(bannerIdInput)
-    val isInterstitialIdValid = interstitialIdInput.isBlank() || AdConfig.isValidAdUnitId(interstitialIdInput)
-    val isNativeIdValid = nativeIdInput.isBlank() || AdConfig.isValidAdUnitId(nativeIdInput)
+    val isAdMobAppIdValid = AdConfig.isValidAdMobAppId(admobAppIdInput)
+    val isBannerIdValid = AdConfig.isValidAdUnitId(bannerIdInput)
+    val isInterstitialIdValid = AdConfig.isValidAdUnitId(interstitialIdInput)
+    val isNativeIdValid = AdConfig.isValidAdUnitId(nativeIdInput)
+    val isMetaAppIdValid = AdConfig.isValidNumericId(metaAppIdInput)
+    val isInMobiAccountValid = AdConfig.isValidInMobiAccountId(inmobiAccountIdInput)
+    val isInMobiAppKeyValid = AdConfig.isValidNumericId(inmobiAppKeyInput)
+    val isInMobiBannerValid = AdConfig.isValidNumericId(inmobiBannerInput)
+    val isInMobiInterstitialValid = AdConfig.isValidNumericId(inmobiInterstitialInput)
+    val isInMobiNativeValid = AdConfig.isValidNumericId(inmobiNativeInput)
+
     val parsedCooldown = cooldownMinutesInput.trim().toIntOrNull()
     val isCooldownValid = parsedCooldown != null && parsedCooldown in 5..1440
-
     val rawInterstitialGap = interstitialGapInput.trim().toIntOrNull()
     val resolvedInterstitialCooldownSeconds = rawInterstitialGap?.let {
         if (interstitialUseMinutes) it * 60 else it
@@ -162,6 +212,13 @@ fun AdminAdMobControlCard(
         circuitStatuses
     } else {
         SafeAdManager.getCircuitBreakerStatuses(context)
+    }
+
+    val activeChainLabel = SafeAdManager.getActiveMediationChainLabel(remoteConfig)
+    val sourceLabelHindi = when (configSource) {
+        "FIRESTORE_LIVE" -> "Firestore लाइव सिंक"
+        "CACHE" -> "ऑफ़लाइन कैश सक्रिय"
+        else -> "स्थायी डिफ़ॉल्ट कॉन्फ़िग"
     }
 
     Column(
@@ -193,12 +250,12 @@ fun AdminAdMobControlCard(
                         Surface(
                             color = BrightGold.copy(alpha = 0.2f),
                             shape = CircleShape,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(42.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.AdUnits,
-                                    contentDescription = "AdMob Control",
+                                    contentDescription = "Ads Mediation Control",
                                     tint = BrightGold,
                                     modifier = Modifier.size(22.dp)
                                 )
@@ -207,25 +264,28 @@ fun AdminAdMobControlCard(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "AdMob रिमोट कंट्रोल",
+                                text = "Ads Mediation रिमोट कंट्रोल",
                                 color = BrightGold,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = "Firestore: admin_config/ad_control • Auto Circuit Breaker",
-                                color = Color.White.copy(alpha = 0.8f),
-                                fontSize = 11.sp
+                                text = "$sourceLabelHindi • ${AdMediationDefaults.DEVELOPER_NAME} • $activeChainLabel",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 10.5.sp
                             )
                         }
                     }
                     IconButton(
-                        onClick = { SafeAdManager.refreshCircuitStatuses(context) },
+                        onClick = {
+                            SafeAdManager.refreshCircuitStatuses(context)
+                            samajViewModel.refreshAdConfigAuditLogs()
+                        },
                         modifier = Modifier.testTag("ad_control_refresh_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh Circuit Status",
+                            contentDescription = "Refresh Ads Status",
                             tint = BrightGold
                         )
                     }
@@ -255,12 +315,12 @@ fun AdminAdMobControlCard(
                             )
                             Text(
                                 text = if (remoteConfig.masterAdsEnabled) {
-                                    "चालू — सभी सक्रिय विज्ञापन यूनिट दिखाए जाएंगे"
+                                    "चालू — क्रम: $activeChainLabel"
                                 } else {
-                                    "बंद — ऐप में कोई भी विज्ञापन लोड नहीं होगा"
+                                    "बंद — किसी भी नेटवर्क को विज्ञापन अनुरोध नहीं जाएगा"
                                 },
                                 color = if (remoteConfig.masterAdsEnabled) Color(0xFFA5D6A7) else Color(0xFFFFAB91),
-                                fontSize = 11.5.sp
+                                fontSize = 11.sp
                             )
                         }
                         Switch(
@@ -274,16 +334,123 @@ fun AdminAdMobControlCard(
                         )
                     }
                 }
+
+                // Test/Debug Mode Guard Toggle
+                Surface(
+                    color = Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "टेस्ट / डिबग मोड गार्ड (Safe Test Guard)",
+                                color = BrightGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = if (AdConfig.isDebugBuild() || remoteConfig.testModeEnabled) {
+                                    "सक्रिय — टेस्ट डिवाइस सुरक्षा चालू है"
+                                } else {
+                                    "प्रोडक्शन लाइव मोड"
+                                },
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        Switch(
+                            checked = remoteConfig.testModeEnabled,
+                            onCheckedChange = { samajViewModel.toggleAdTestModeRemote(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = SaffronPrimary
+                            ),
+                            modifier = Modifier.testTag("ad_control_test_mode_switch")
+                        )
+                    }
+                }
             }
         }
 
-        // 2. Per-Type Controls & Safe Ad Unit ID Editors
+        // 2. Network-Level Toggles (AdMob, Meta Audience Network, InMobi)
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.2.dp, HeritageGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ad_control_networks_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Hub,
+                        contentDescription = null,
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "नेटवर्क नियंत्रण (AdMob Mediation + Bidding)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.5.sp,
+                            color = RoyalMaroon
+                        )
+                        Text(
+                            text = "बंद नेटवर्क को शून्य अनुरोध • फ़ॉलबैक क्रम: AdMob → Meta → InMobi",
+                            fontSize = 10.5.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+
+                _NetworkToggleRow(
+                    network = AdNetwork.ADMOB,
+                    enabled = remoteConfig.admobEnabled,
+                    masterEnabled = remoteConfig.masterAdsEnabled,
+                    adapterStatus = adapterStatuses[AdNetwork.ADMOB.key].orEmpty().ifBlank { "प्रतीक्षित" },
+                    subtitle = "App ID: ${remoteConfig.effectiveAdMobAppId()}",
+                    onToggle = { samajViewModel.toggleAdNetworkRemote(AdNetwork.ADMOB, it) }
+                )
+                HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f))
+                _NetworkToggleRow(
+                    network = AdNetwork.META,
+                    enabled = remoteConfig.metaEnabled,
+                    masterEnabled = remoteConfig.masterAdsEnabled,
+                    adapterStatus = adapterStatuses[AdNetwork.META.key].orEmpty().ifBlank { "प्रतीक्षित" },
+                    subtitle = "Meta App ID: ${remoteConfig.effectiveMetaAppId()} • Bidding Adapter",
+                    onToggle = { samajViewModel.toggleAdNetworkRemote(AdNetwork.META, it) }
+                )
+                HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f))
+                _NetworkToggleRow(
+                    network = AdNetwork.INMOBI,
+                    enabled = remoteConfig.inmobiEnabled,
+                    masterEnabled = remoteConfig.masterAdsEnabled,
+                    adapterStatus = adapterStatuses[AdNetwork.INMOBI.key].orEmpty().ifBlank { "प्रतीक्षित" },
+                    subtitle = "Account: ${remoteConfig.effectiveInMobiAccountId().take(12)}… • Key: ${remoteConfig.effectiveInMobiAppKey()}",
+                    onToggle = { samajViewModel.toggleAdNetworkRemote(AdNetwork.INMOBI, it) }
+                )
+            }
+        }
+
+        // 3. Format-Level Controls & AdMob Unit ID Editors
         _AdTypeControlCard(
             adType = AdType.BANNER,
             enabled = remoteConfig.bannerEnabled,
-            masterEnabled = remoteConfig.masterAdsEnabled,
+            masterEnabled = remoteConfig.masterAdsEnabled && remoteConfig.isAnyNetworkEnabled(),
             adUnitId = bannerIdInput,
             isValidId = isBannerIdValid,
+            inMobiPlacementHint = inmobiBannerInput,
             circuitStatus = resolvedStatuses.firstOrNull { it.adType == AdType.BANNER },
             onToggleEnabled = { samajViewModel.toggleAdTypeRemote(AdType.BANNER, it) },
             onAdUnitIdChange = {
@@ -299,9 +466,10 @@ fun AdminAdMobControlCard(
         _AdTypeControlCard(
             adType = AdType.INTERSTITIAL,
             enabled = remoteConfig.interstitialEnabled,
-            masterEnabled = remoteConfig.masterAdsEnabled,
+            masterEnabled = remoteConfig.masterAdsEnabled && remoteConfig.isAnyNetworkEnabled(),
             adUnitId = interstitialIdInput,
             isValidId = isInterstitialIdValid,
+            inMobiPlacementHint = inmobiInterstitialInput,
             circuitStatus = resolvedStatuses.firstOrNull { it.adType == AdType.INTERSTITIAL },
             onToggleEnabled = { samajViewModel.toggleAdTypeRemote(AdType.INTERSTITIAL, it) },
             onAdUnitIdChange = {
@@ -317,9 +485,10 @@ fun AdminAdMobControlCard(
         _AdTypeControlCard(
             adType = AdType.NATIVE,
             enabled = remoteConfig.nativeEnabled,
-            masterEnabled = remoteConfig.masterAdsEnabled,
+            masterEnabled = remoteConfig.masterAdsEnabled && remoteConfig.isAnyNetworkEnabled(),
             adUnitId = nativeIdInput,
             isValidId = isNativeIdValid,
+            inMobiPlacementHint = inmobiNativeInput,
             circuitStatus = resolvedStatuses.firstOrNull { it.adType == AdType.NATIVE },
             onToggleEnabled = { samajViewModel.toggleAdTypeRemote(AdType.NATIVE, it) },
             onAdUnitIdChange = {
@@ -332,7 +501,114 @@ fun AdminAdMobControlCard(
             }
         )
 
-        // 3. Dynamic Frequency & Timing Controls Card
+        // 4. Permanent Mediation App & Placement IDs Editor
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.2.dp, HeritageGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ad_control_mediation_ids_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Key,
+                        contentDescription = null,
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "स्थायी Mediation IDs (App Update के बाद सुरक्षित)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.5.sp,
+                            color = RoyalMaroon
+                        )
+                        Text(
+                            text = "ये सभी IDs कोड + strings.xml + Firestore में स्थायी रूप से सेव हैं।",
+                            fontSize = 10.5.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+
+                _MediationIdField(
+                    value = admobAppIdInput,
+                    onValueChange = { admobAppIdInput = it; validationBanner = null },
+                    label = "AdMob App ID",
+                    isError = !isAdMobAppIdValid,
+                    helperText = if (isAdMobAppIdValid) "डिफ़ॉल्ट: ${AdMediationDefaults.ADMOB_APP_ID}" else "प्रारूप: ca-app-pub-XXXXXXXXXXXXXXXX~XXXXXXXXXX",
+                    tag = "ad_control_admob_app_id_input"
+                )
+                _MediationIdField(
+                    value = metaAppIdInput,
+                    onValueChange = { metaAppIdInput = it.filter { ch -> ch.isDigit() }; validationBanner = null },
+                    label = "Meta App ID (Audience Network)",
+                    isError = !isMetaAppIdValid,
+                    helperText = if (isMetaAppIdValid) "डिफ़ॉल्ट: ${AdMediationDefaults.META_APP_ID}" else "मान्य अंकों वाली Meta App ID दर्ज करें",
+                    keyboardType = KeyboardType.Number,
+                    tag = "ad_control_meta_app_id_input"
+                )
+                _MediationIdField(
+                    value = inmobiAccountIdInput,
+                    onValueChange = { inmobiAccountIdInput = it; validationBanner = null },
+                    label = "InMobi Account ID",
+                    isError = !isInMobiAccountValid,
+                    helperText = if (isInMobiAccountValid) "डिफ़ॉल्ट: ${AdMediationDefaults.INMOBI_ACCOUNT_ID}" else "मान्य Hex Account ID दर्ज करें",
+                    tag = "ad_control_inmobi_account_id_input"
+                )
+                _MediationIdField(
+                    value = inmobiAppKeyInput,
+                    onValueChange = { inmobiAppKeyInput = it.filter { ch -> ch.isDigit() }; validationBanner = null },
+                    label = "InMobi App Key",
+                    isError = !isInMobiAppKeyValid,
+                    helperText = if (isInMobiAppKeyValid) "डिफ़ॉल्ट: ${AdMediationDefaults.INMOBI_APP_KEY}" else "मान्य अंकों वाली App Key दर्ज करें",
+                    keyboardType = KeyboardType.Number,
+                    tag = "ad_control_inmobi_app_key_input"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    _MediationIdField(
+                        value = inmobiBannerInput,
+                        onValueChange = { inmobiBannerInput = it.filter { ch -> ch.isDigit() }; validationBanner = null },
+                        label = "InMobi Banner",
+                        isError = !isInMobiBannerValid,
+                        helperText = "10000948705",
+                        keyboardType = KeyboardType.Number,
+                        tag = "ad_control_inmobi_banner_input",
+                        modifier = Modifier.weight(1f)
+                    )
+                    _MediationIdField(
+                        value = inmobiInterstitialInput,
+                        onValueChange = { inmobiInterstitialInput = it.filter { ch -> ch.isDigit() }; validationBanner = null },
+                        label = "InMobi Inter.",
+                        isError = !isInMobiInterstitialValid,
+                        helperText = "10000948704",
+                        keyboardType = KeyboardType.Number,
+                        tag = "ad_control_inmobi_interstitial_input",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                _MediationIdField(
+                    value = inmobiNativeInput,
+                    onValueChange = { inmobiNativeInput = it.filter { ch -> ch.isDigit() }; validationBanner = null },
+                    label = "InMobi Native Placement ID",
+                    isError = !isInMobiNativeValid,
+                    helperText = if (isInMobiNativeValid) "डिफ़ॉल्ट: ${AdMediationDefaults.INMOBI_NATIVE_PLACEMENT_ID}" else "मान्य Placement ID दर्ज करें",
+                    keyboardType = KeyboardType.Number,
+                    tag = "ad_control_inmobi_native_input"
+                )
+            }
+        }
+
+        // 5. Dynamic Frequency & Timing Controls Card
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = CardPureWhite),
@@ -355,20 +631,19 @@ fun AdminAdMobControlCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "विज्ञापन आवृत्ति व समय नियंत्रण (Frequency & Timing)",
+                            text = "विज्ञापन आवृत्ति व कूलडाउन नियंत्रण (Frequency Cap)",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.5.sp,
                             color = RoyalMaroon
                         )
                         Text(
-                            text = "वर्तमान सत्र क्लिक: ${SafeAdManager.getCurrentClickCount()} • पिछला इंटरस्टीशियल: ${SafeAdManager.getSecondsSinceLastInterstitial()}s पहले",
+                            text = "सत्र क्लिक: ${SafeAdManager.getCurrentClickCount()} • पिछला इंटरस्टीशियल: ${SafeAdManager.getSecondsSinceLastInterstitial()}s पहले",
                             fontSize = 10.5.sp,
                             color = TextMutedBrown
                         )
                     }
                 }
 
-                // a) Interstitial Time Gap with Minutes / Seconds Toggle
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "इंटरस्टीशियल समय अंतराल (Time Gap)",
@@ -431,9 +706,7 @@ fun AdminAdMobControlCard(
                             validationBanner = null
                         },
                         label = {
-                            Text(
-                                if (interstitialUseMinutes) "समय अंतराल (मिनट, 1–120)" else "समय अंतराल (सेकंड, 10–7200)"
-                            )
+                            Text(if (interstitialUseMinutes) "समय अंतराल (मिनट, 1–120)" else "समय अंतराल (सेकंड, 10–7200)")
                         },
                         supportingText = {
                             val secPreview = resolvedInterstitialCooldownSeconds
@@ -463,7 +736,6 @@ fun AdminAdMobControlCard(
                     )
                 }
 
-                // b) Interstitial Click Count & c) Native Ad Feed Gap
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -527,7 +799,6 @@ fun AdminAdMobControlCard(
                     )
                 }
 
-                // d) Banner Refresh Interval
                 OutlinedTextField(
                     value = bannerRefreshInput,
                     onValueChange = { input ->
@@ -535,17 +806,6 @@ fun AdminAdMobControlCard(
                         validationBanner = null
                     },
                     label = { Text("बैनर रिफ्रेश समय (सेकंड, 15–3600)") },
-                    supportingText = {
-                        Text(
-                            text = if (isBannerRefreshValid) {
-                                "स्क्रीन खुली रहने पर बैनर हर इतने सेकंड में अपडेट होगा।"
-                            } else {
-                                "कृपया 15 से 3600 सेकंड के बीच मान दर्ज करें।"
-                            },
-                            color = if (isBannerRefreshValid) TextMutedBrown else AlertCrimson,
-                            fontSize = 10.5.sp
-                        )
-                    },
                     isError = !isBannerRefreshValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -563,7 +823,7 @@ fun AdminAdMobControlCard(
             }
         }
 
-        // 4. Auto-Recovery Cooldown & Save / Reset Card
+        // 6. Circuit Breaker, Save, Reset to Default & Test-Load Card
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = CardPureWhite),
@@ -583,7 +843,7 @@ fun AdminAdMobControlCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "ऑटो-रिकवरी कूलडाउन (Circuit Breaker)",
+                        text = "ऑटो-रिकवरी व सेव नियंत्रण",
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 13.5.sp,
                         color = RoyalMaroon
@@ -596,18 +856,7 @@ fun AdminAdMobControlCard(
                         cooldownMinutesInput = input.filter { it.isDigit() }.take(4)
                         validationBanner = null
                     },
-                    label = { Text("कूलडाउन समय (मिनट, 5–1440)") },
-                    supportingText = {
-                        Text(
-                            text = if (isCooldownValid) {
-                                "डिफ़ॉल्ट: 30 मिनट। एरर के बाद यह विज्ञापन स्वतः इतने मिनट बाद पुनः टेस्ट-लोड होगा।"
-                            } else {
-                                "कृपया 5 से 1440 के बीच संख्या दर्ज करें।"
-                            },
-                            color = if (isCooldownValid) TextMutedBrown else AlertCrimson,
-                            fontSize = 11.sp
-                        )
-                    },
+                    label = { Text("सर्किट ब्रेकर कूलडाउन (मिनट, 5–1440)") },
                     isError = !isCooldownValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -633,18 +882,10 @@ fun AdminAdMobControlCard(
                             .fillMaxWidth()
                             .testTag("ad_control_error_banner")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = displayedError,
-                                color = AlertCrimson,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Text(text = displayedError, color = AlertCrimson, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -658,18 +899,10 @@ fun AdminAdMobControlCard(
                             .fillMaxWidth()
                             .testTag("ad_control_success_banner")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = saveSuccessBanner.orEmpty(),
-                                color = Color(0xFF1B5E20),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Text(text = saveSuccessBanner.orEmpty(), color = Color(0xFF1B5E20), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -679,57 +912,67 @@ fun AdminAdMobControlCard(
                         validationBanner = null
                         saveErrorBanner = null
                         saveSuccessBanner = null
-                        if (!isBannerIdValid || !isInterstitialIdValid || !isNativeIdValid) {
-                            validationBanner = "अमान्य Ad Unit ID प्रारूप! सही प्रारूप: ca-app-pub-XXXXXXXXXXXXXXXX/XXXXXXXXXX (या खाली छोड़ें)।"
+                        if (!isAdMobAppIdValid || !isBannerIdValid || !isInterstitialIdValid || !isNativeIdValid) {
+                            validationBanner = "अमान्य AdMob App ID या Ad Unit ID प्रारूप! कृपया सही ID दर्ज करें।"
+                            return@Button
+                        }
+                        if (!isMetaAppIdValid || !isInMobiAccountValid || !isInMobiAppKeyValid ||
+                            !isInMobiBannerValid || !isInMobiInterstitialValid || !isInMobiNativeValid
+                        ) {
+                            validationBanner = "अमान्य Meta या InMobi ID प्रारूप! कृपया मान्य ID दर्ज करें।"
                             return@Button
                         }
                         if (!isInterstitialGapValid || resolvedInterstitialCooldownSeconds == null) {
-                            validationBanner = "कृपया 10 से 7200 सेकंड (1–120 मिनट) के बीच मान्य इंटरस्टीशियल समय अंतराल दर्ज करें।"
+                            validationBanner = "कृपया 10 से 7200 सेकंड (1–120 मिनट) के बीच मान दर्ज करें।"
                             return@Button
                         }
                         if (!isClickThresholdValid || parsedClickThreshold == null) {
-                            validationBanner = "कृपया 1 से 50 के बीच मान्य क्लिक संख्या दर्ज करें।"
+                            validationBanner = "कृपया 1 से 50 के बीच मान्य क्लिक सीमा दर्ज करें।"
                             return@Button
                         }
                         if (!isNativeGapValid || parsedNativeGap == null) {
-                            validationBanner = "कृपया 1 से 50 के बीच मान्य नेटिव विज्ञापन पोस्ट गैप दर्ज करें।"
+                            validationBanner = "कृपया 1 से 50 के बीच मान्य नेटिव पोस्ट गैप दर्ज करें।"
                             return@Button
                         }
                         if (!isBannerRefreshValid || parsedBannerRefresh == null) {
-                            validationBanner = "कृपया 15 से 3600 सेकंड के बीच मान्य बैनर रिफ्रेश समय दर्ज करें।"
+                            validationBanner = "कृपया 15 से 3600 सेकंड के बीच बैनर रिफ्रेश समय दर्ज करें।"
                             return@Button
                         }
                         if (!isCooldownValid) {
-                            validationBanner = "कृपया 5 से 1440 मिनट के बीच मान्य कूलडाउन समय दर्ज करें।"
+                            validationBanner = "कृपया 5 से 1440 मिनट के बीच कूलडाउन समय दर्ज करें।"
                             return@Button
                         }
-                        val updated = RemoteAdControlConfig(
-                            masterAdsEnabled = remoteConfig.masterAdsEnabled,
-                            bannerEnabled = remoteConfig.bannerEnabled,
+
+                        val updated = remoteConfig.copy(
+                            admobAppId = admobAppIdInput.trim(),
                             bannerAdUnitId = bannerIdInput.trim(),
-                            interstitialEnabled = remoteConfig.interstitialEnabled,
                             interstitialAdUnitId = interstitialIdInput.trim(),
-                            nativeEnabled = remoteConfig.nativeEnabled,
                             nativeAdUnitId = nativeIdInput.trim(),
+                            metaAppId = metaAppIdInput.trim(),
+                            inmobiAccountId = inmobiAccountIdInput.trim(),
+                            inmobiAppKey = inmobiAppKeyInput.trim(),
+                            inmobiBannerPlacementId = inmobiBannerInput.trim(),
+                            inmobiInterstitialPlacementId = inmobiInterstitialInput.trim(),
+                            inmobiNativePlacementId = inmobiNativeInput.trim(),
                             autoRecoveryCooldownMinutes = parsedCooldown ?: 30,
                             interstitialCooldownSeconds = resolvedInterstitialCooldownSeconds,
                             interstitialClickThreshold = parsedClickThreshold,
                             nativeAdEveryNPosts = parsedNativeGap,
-                            bannerRefreshSeconds = parsedBannerRefresh,
-                            circuitResetNonce = remoteConfig.circuitResetNonce
+                            bannerRefreshSeconds = parsedBannerRefresh
                         )
                         isSavingConfig = true
-                        samajViewModel.saveRemoteAdControlConfig(updated) { result ->
+                        samajViewModel.saveRemoteAdControlConfig(
+                            config = updated,
+                            auditSummary = "Saved Mediation IDs & Freq (Gap=${resolvedInterstitialCooldownSeconds}s, Clicks=$parsedClickThreshold)"
+                        ) { result ->
                             isSavingConfig = false
                             result.onSuccess {
-                                val msg = "सेटिंग्स सफलतापूर्वक सेव हो गईं ✅"
+                                val msg = "Ads Mediation कॉन्फ़िगरेशन सफलतापूर्वक सेव हुआ ✅"
                                 saveSuccessBanner = msg
-                                saveErrorBanner = null
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }.onFailure { err ->
                                 val msg = "सेव नहीं हो सका: ${err.message ?: "कृपया फिर प्रयास करें"}"
                                 saveErrorBanner = msg
-                                saveSuccessBanner = null
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }
                         }
@@ -746,54 +989,277 @@ fun AdminAdMobControlCard(
                         .testTag("ad_control_save_btn")
                 ) {
                     if (isSavingConfig) {
-                        CircularProgressIndicator(
-                            color = BrightGold,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        CircularProgressIndicator(color = BrightGold, strokeWidth = 2.5.dp, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "सेव हो रहा है...",
-                            color = BrightGold,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp
-                        )
+                        Text("सेव हो रहा है...", color = BrightGold, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                     } else {
                         Icon(Icons.Default.Save, contentDescription = null, tint = BrightGold, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
+                        Text("कॉन्फ़िगरेशन सहेजें (Save Config)", color = BrightGold, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            isSavingConfig = true
+                            validationBanner = null
+                            saveErrorBanner = null
+                            samajViewModel.resetAdControlToPermanentDefaults { result ->
+                                isSavingConfig = false
+                                result.onSuccess {
+                                    val msg = "स्थायी डिफ़ॉल्ट IDs पुनर्स्थापित हो गईं ✅"
+                                    saveSuccessBanner = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    saveErrorBanner = "रीसेट त्रुटि: ${err.message}"
+                                }
+                            }
+                        },
+                        enabled = !isSavingConfig,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.2.dp, RoyalMaroon),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("ad_control_reset_defaults_btn")
+                    ) {
+                        Icon(Icons.Default.RestartAlt, contentDescription = "Reset to Defaults", tint = RoyalMaroon, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("डिफ़ॉल्ट रीसेट", color = RoyalMaroon, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            SafeAdManager.clearLastAdLoadError(null)
+                            samajViewModel.resetAdCircuitBreakerRemote(null)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.2.dp, DeepSaffron),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("ad_control_reset_all_breakers_btn")
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = "Reset Breakers", tint = DeepSaffron, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("टेस्ट-लोड करें", color = RoyalMaroon, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+
+        // 7. Audit Log, Last Updated Timestamp & JSON Schema Viewer
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.2.dp, HeritageGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ad_control_audit_log_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.History, contentDescription = null, tint = RoyalMaroon, modifier = Modifier.size(19.dp))
+                        Spacer(modifier = Modifier.width(7.dp))
                         Text(
-                            text = "AdMob कॉन्फ़िगरेशन सहेजें",
-                            color = BrightGold,
+                            text = "ऑडिट लॉग व अंतिम अपडेट (Audit Log)",
+                            color = RoyalMaroon,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp
+                            fontSize = 13.5.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showJsonSchema = !showJsonSchema },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, HeritageGold),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("ad_control_toggle_json_btn")
+                    ) {
+                        Icon(Icons.Default.Code, contentDescription = "Toggle JSON", tint = RoyalMaroon, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (showJsonSchema) "JSON छुपाएँ" else "JSON देखें", fontSize = 10.5.sp, color = RoyalMaroon, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = WarmSandSurface,
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "अंतिम अपडेट: ${formatAdAuditTime(remoteConfig.lastUpdatedAtMillis)}",
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp
+                        )
+                        val actor = remoteConfig.lastUpdatedByEmail.ifBlank { remoteConfig.lastUpdatedByUid }.ifBlank { "सिस्टम स्थायी डिफ़ॉल्ट" }
+                        Text(text = "द्वारा: $actor", color = TextDarkBrown, fontSize = 11.sp)
+                        if (remoteConfig.lastAuditSummary.isNotBlank()) {
+                            Text(text = "बदलाव: ${remoteConfig.lastAuditSummary}", color = TextMutedBrown, fontSize = 10.5.sp)
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showJsonSchema) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF1E1B18),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = remoteConfig.toJsonString(prettyPrint = true),
+                            color = Color(0xFFFFE082),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 14.sp,
+                            modifier = Modifier.padding(10.dp)
                         )
                     }
                 }
 
-                OutlinedButton(
-                    onClick = {
-                        SafeAdManager.clearLastAdLoadError(null)
-                        samajViewModel.resetAdCircuitBreakerRemote(null)
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.2.dp, DeepSaffron),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("ad_control_reset_all_breakers_btn")
-                ) {
-                    Icon(Icons.Default.Security, contentDescription = null, tint = DeepSaffron, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+                if (auditLogs.isNotEmpty()) {
+                    HorizontalDivider(color = HeritageGold.copy(alpha = 0.3f))
                     Text(
-                        text = "सभी सर्किट ब्रेकर रीसेट व टेस्ट-लोड करें",
-                        color = RoyalMaroon,
+                        text = "हाल के बदलाव (${auditLogs.size})",
+                        color = TextDarkBrown,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.5.sp
+                        fontSize = 11.5.sp
                     )
+                    auditLogs.take(5).forEach { entry: AdConfigAuditEntry ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SoftGoldCream.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = entry.summary.ifBlank { entry.action },
+                                    color = TextDarkBrown,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${entry.adminEmail.ifBlank { entry.adminUid.take(10) }} • ${formatAdAuditTime(entry.timestampMillis)}",
+                                    color = TextMutedBrown,
+                                    fontSize = 9.5.sp
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun formatAdAuditTime(epochMillis: Long): String {
+    if (epochMillis <= 0L) return "स्थायी डिफ़ॉल्ट (अभी तक संपादित नहीं)"
+    return runCatching {
+        SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.forLanguageTag("hi-IN")).format(Date(epochMillis))
+    }.getOrDefault("उपलब्ध नहीं")
+}
+
+@Composable
+private fun _NetworkToggleRow(
+    network: AdNetwork,
+    enabled: Boolean,
+    masterEnabled: Boolean,
+    adapterStatus: String,
+    subtitle: String,
+    onToggle: (Boolean) -> Unit
+) {
+    val active = masterEnabled && enabled
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ad_network_row_${network.key}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = network.labelHindi,
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.5.sp
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (active) EmeraldVerified.copy(alpha = 0.14f) else AlertCrimson.copy(alpha = 0.12f)
+                ) {
+                    Text(
+                        text = if (!masterEnabled) "MASTER OFF" else if (enabled) adapterStatus else "OFF",
+                        color = if (active) EmeraldVerified else AlertCrimson,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(text = subtitle, color = TextMutedBrown, fontSize = 10.sp)
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = EmeraldVerified
+            ),
+            modifier = Modifier.testTag("ad_network_switch_${network.key}")
+        )
+    }
+}
+
+@Composable
+private fun _MediationIdField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    isError: Boolean,
+    helperText: String,
+    tag: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    modifier: Modifier = Modifier.fillMaxWidth()
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, fontSize = 11.sp) },
+        supportingText = {
+            Text(
+                text = helperText,
+                color = if (isError) AlertCrimson else TextMutedBrown,
+                fontSize = 9.5.sp
+            )
+        },
+        isError = isError,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = SaffronPrimary,
+            unfocusedBorderColor = HeritageGold.copy(alpha = 0.7f),
+            focusedContainerColor = WarmSandSurface,
+            unfocusedContainerColor = CardPureWhite
+        ),
+        modifier = modifier.testTag(tag)
+    )
 }
 
 @Composable
@@ -803,6 +1269,7 @@ private fun _AdTypeControlCard(
     masterEnabled: Boolean,
     adUnitId: String,
     isValidId: Boolean,
+    inMobiPlacementHint: String,
     circuitStatus: AdCircuitBreakerStatus?,
     onToggleEnabled: (Boolean) -> Unit,
     onAdUnitIdChange: (String) -> Unit,
@@ -821,12 +1288,17 @@ private fun _AdTypeControlCard(
     val isTripped = circuitStatus?.isDisabledNow == true
     val crashCount = circuitStatus?.crashCount ?: 0
     val remainingMin = circuitStatus?.remainingMinutes ?: 0
-    val isInventoryNotice = !lastLoadError.isNullOrBlank() &&
+    val isDnsOrNetworkNotice = !lastLoadError.isNullOrBlank() && (
+        SafeAdManager.isDnsOrOfflineNotice(lastLoadError) ||
+            lastLoadError.contains("Unable to resolve host", ignoreCase = true) ||
+            lastLoadError.contains("Code 0", ignoreCase = true) ||
+            lastLoadError.contains("कोड 0", ignoreCase = true)
+        )
+    val isInventoryNotice = !lastLoadError.isNullOrBlank() && !isDnsOrNetworkNotice &&
         SafeAdManager.isInventoryOrReviewNotice(lastLoadError)
-    val isHardError = !lastLoadError.isNullOrBlank() && !isInventoryNotice
     val borderColor = when {
-        isTripped || isHardError -> AlertCrimson
-        isInventoryNotice -> HeritageGold
+        isTripped || (!lastLoadError.isNullOrBlank() && !isInventoryNotice && !isDnsOrNetworkNotice) -> AlertCrimson
+        isInventoryNotice || isDnsOrNetworkNotice -> HeritageGold
         !masterEnabled || !enabled -> HeritageGold.copy(alpha = 0.55f)
         else -> EmeraldVerified.copy(alpha = 0.7f)
     }
@@ -858,11 +1330,11 @@ private fun _AdTypeControlCard(
                     Text(
                         text = when {
                             isTripped -> "⚠️ सर्किट ब्रेकर सक्रिय ($remainingMin मिनट शेष • एरर: $crashCount)"
-                            !masterEnabled -> "मास्टर विज्ञापन बंद है"
-                            enabled -> "सक्रिय (एरर काउंट: $crashCount)"
-                            else -> "रिमोटली बंद"
+                            !masterEnabled -> "मास्टर/सभी नेटवर्क बंद हैं"
+                            enabled -> "सक्रिय • InMobi Placement: $inMobiPlacementHint"
+                            else -> "रिमोटली बंद (कोई अनुरोध नहीं)"
                         },
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         color = when {
                             isTripped -> AlertCrimson
                             enabled && masterEnabled -> EmeraldVerified
@@ -903,11 +1375,7 @@ private fun _AdTypeControlCard(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isTripped) {
-                                    "स्वतः सुरक्षित बंद • $remainingMin मिनट बाद री-एनेबल होगा"
-                                } else {
-                                    "दर्ज एरर: $crashCount"
-                                },
+                                text = if (isTripped) "स्वतः सुरक्षित बंद • $remainingMin मिनट बाद री-एनेबल होगा" else "दर्ज एरर: $crashCount",
                                 fontSize = 11.sp,
                                 color = if (isTripped) AlertCrimson else TextDarkBrown,
                                 fontWeight = FontWeight.SemiBold
@@ -926,81 +1394,42 @@ private fun _AdTypeControlCard(
             }
 
             if (!lastLoadError.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                if (isInventoryNotice) {
-                    Surface(
-                        color = SoftGoldCream,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, HeritageGold),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ad_control_notice_${adType.key}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = "AdMob Status",
-                                tint = DeepSaffron,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (adType == AdType.NATIVE) {
-                                    "AdMob review/inventory pending — Banner fallback active"
-                                } else {
-                                    "AdMob review/inventory pending — Banner fallback active (60s कूलडाउन)"
-                                },
-                                fontSize = 11.sp,
-                                color = TextDarkBrown,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                } else {
-                    Surface(
-                        color = AlertCrimson.copy(alpha = 0.08f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ad_control_error_${adType.key}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "AdMob लोड एरर: $lastLoadError",
-                                fontSize = 11.sp,
-                                color = AlertCrimson,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                Surface(
+                    color = if (isDnsOrNetworkNotice || isInventoryNotice) SoftGoldCream else AlertCrimson.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (isDnsOrNetworkNotice || isInventoryNotice) HeritageGold else AlertCrimson.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(if (isDnsOrNetworkNotice) "ad_control_dns_notice_${adType.key}" else "ad_control_error_${adType.key}")
+                ) {
+                    Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (isDnsOrNetworkNotice || isInventoryNotice) Icons.Default.Info else Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = if (isDnsOrNetworkNotice || isInventoryNotice) DeepSaffron else AlertCrimson,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = lastLoadError,
+                            fontSize = 10.5.sp,
+                            color = if (isDnsOrNetworkNotice || isInventoryNotice) TextDarkBrown else AlertCrimson,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
 
-            HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f))
-
             OutlinedTextField(
                 value = adUnitId,
                 onValueChange = onAdUnitIdChange,
-                label = { Text("कस्टम Ad Unit ID (वैकल्पिक)") },
+                label = { Text("AdMob Unit ID (स्थायी डिफ़ॉल्ट प्री-फ़िल्ड)") },
                 placeholder = { Text("ca-app-pub-XXXXXXXXXXXXXXXX/XXXXXXXXXX", fontSize = 11.5.sp) },
                 supportingText = {
                     Text(
-                        text = if (isValidId) {
-                            if (adUnitId.isBlank()) "खाली रहने पर डिफ़ॉल्ट सुरक्षित ID उपयोग होगी।" else "मान्य AdMob Ad Unit ID।"
-                        } else {
-                            "अमान्य प्रारूप! अनदेखा किया जाएगा ताकि ऐप क्रैश न हो।"
-                        },
+                        text = if (isValidId) "मान्य AdMob Ad Unit ID।" else "अमान्य प्रारूप! कृपया सही ID दर्ज करें।",
                         color = if (isValidId) TextMutedBrown else AlertCrimson,
-                        fontSize = 10.5.sp
+                        fontSize = 10.sp
                     )
                 },
                 isError = !isValidId,

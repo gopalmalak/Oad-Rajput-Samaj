@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.oadrajputsamaj.kxmzpq"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 36
-    versionName = System.getenv("VERSION_NAME") ?: "1.0.36"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 37
+    versionName = System.getenv("VERSION_NAME") ?: "1.0.37"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
@@ -171,6 +171,7 @@ dependencies {
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   implementation(libs.firebase.firestore)
+  implementation("com.google.firebase:firebase-analytics")
   implementation("com.google.firebase:firebase-storage")
   implementation(libs.firebase.messaging)
   implementation(libs.firebase.crashlytics)
@@ -186,9 +187,13 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation("com.google.android.gms:play-services-ads:23.6.0")
+  // Google Mobile Ads Mediation Adapters (Meta Audience Network & InMobi Bidding)
+  implementation("com.google.ads.mediation:facebook:6.18.0.0")
+  implementation("com.google.ads.mediation:inmobi:10.8.0.0")
   implementation(libs.play.app.update)
   implementation(libs.play.app.update.ktx)
   implementation(libs.play.billing.ktx)
+  implementation("com.android.installreferrer:installreferrer:2.2")
   implementation(libs.stream.webrtc.android)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)

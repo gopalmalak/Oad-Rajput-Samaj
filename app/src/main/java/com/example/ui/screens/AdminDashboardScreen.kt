@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -87,7 +89,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,25 +108,48 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CurrencyRupee
 import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Policy
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.example.model.AdminRole
 import com.example.model.AreaType
+import com.example.model.BrandCollabStatus
+import com.example.model.DeletedAccountRecoveryRecord
 import com.example.model.GenderChangeRequest
 import com.example.model.GenderChangeRequestStatus
 import com.example.model.LgdLocationRegistry
 import com.example.model.MemberGender
+import com.example.model.MonetizationApplication
+import com.example.model.MonetizationConfig
+import com.example.model.PayoutRequest
+import com.example.model.PayoutRequestStatus
+import com.example.model.ProfessionalPageProfile
+import com.example.model.ReferralConfig
+import com.example.model.ReferralMemberRecord
+import com.example.model.ReferralPayoutRequest
 import com.example.model.SamajMember
 import com.example.model.SubAdminCoordinatorRecord
+import com.example.model.SuspendedUserAppealRecord
 import com.example.model.UgcModerationQueueItem
+import com.example.model.formatInrAmount
+import com.example.model.formatMetricCount
+import com.example.model.formatWholeOrDecimalInr
 import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BrightGold
@@ -140,6 +167,9 @@ import com.example.ui.theme.TextMutedBrown
 import com.example.ui.theme.WarmSandSurface
 import com.example.viewmodel.SamajUiState
 import com.example.viewmodel.SamajViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Super Admin Panel & Enterprise Systems Control Center
@@ -241,21 +271,33 @@ fun AdminDashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val sections = listOf(
-                    "MEMBERS" to "🔍 सदस्य (${uiState.allMembers.size})",
-                    "BLUE_TICK" to "✓ ब्लू टिक (${uiState.activeBlueTickMemberUids.size})",
-                    "GENDER_REQUESTS" to "🔒 जेंडर अनुरोध (${uiState.pendingGenderChangeRequestsCount})",
-                    "STATE_ADMIN" to "🏛️ प्रदेश एडमिन",
-                    "DISTRICT_ADMIN" to "📍 जिला एडमिन",
-                    "POPUP_BANNER" to "📢 पॉपअप बैनर",
-                    "DONATION_BANK" to "💰 दान व बैंक",
-                    "CORE_SYSTEMS" to "⚙️ 6 कोर सिस्टम",
-                    "MATRIMONY" to "💍 वैवाहिक",
-                    "CRASH_MONITOR" to "🐞 क्रैश व बग (${uiState.appErrorLogs.count { !it.resolved }})",
-                    "AD_CONTROL" to "📺 AdMob कंट्रोल",
-                    "REMOTE_UI" to "🎛️ रिमोट ऐप मैनेजर",
-                    "ANALYTICS" to "📊 हेल्थ व रेवेन्यू"
-                )
+                val isSuperAdminViewer = uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN
+                val sections = buildList {
+                    add("MEMBERS" to "🔍 सदस्य (${uiState.allMembers.size})")
+                    add("BLUE_TICK" to "✓ ब्लू टिक (${uiState.activeBlueTickMemberUids.size})")
+                    add("GENDER_REQUESTS" to "🔒 जेंडर अनुरोध (${uiState.pendingGenderChangeRequestsCount})")
+                    add("STATE_ADMIN" to "🏛️ प्रदेश एडमिन")
+                    add("DISTRICT_ADMIN" to "📍 जिला एडमिन")
+                    add("POPUP_BANNER" to "📢 पॉपअप बैनर")
+                    add("DONATION_BANK" to "💰 दान व बैंक")
+                    add("CORE_SYSTEMS" to "⚙️ 6 कोर सिस्टम")
+                    add("MATRIMONY" to "💍 वैवाहिक")
+                    if (isSuperAdminViewer) {
+                        add("OFFICIAL_APP" to "👑 ऑफ़िशियल ऐप (@oadrajputsamajapp)")
+                        val privacyPendingCount = uiState.privacyVerificationQueue.count {
+                            it.deviceSpoofFlagged || it.femalePrivacyBlocked || !it.genderVerified || !it.samajVerified
+                        }
+                        add("FEMALE_PRIVACY" to "🛡️ महिला सुरक्षा व डिवाइस जांच ($privacyPendingCount)")
+                        add("SUSPENDED_APPEALS" to "⛔ सस्पेंड व अपील संदेश (${uiState.suspendedUsersAndAppeals.size})")
+                        add("DELETED_RECOVERY" to "🗑️ डिलीट खाते व रिकवरी (${uiState.deletedAccountsForRecovery.size})")
+                        add("CRASH_MONITOR" to "🐞 क्रैश व बग (${uiState.appErrorLogs.count { !it.resolved }})")
+                    }
+                    add("AD_CONTROL" to "📺 AdMob कंट्रोल")
+                    add("CREATOR_MONETIZATION" to "💸 क्रिएटर मोनेटाइज़ेशन व पेआउट (${uiState.pendingMonetizationRequestsCount + uiState.pendingPayoutRequestsCount})")
+                    add("REFERRAL_CONTROL" to "🎁 रेफ़र व टाइम कमाई नियंत्रण (${uiState.pendingReferralPayoutRequestsCount})")
+                    add("REMOTE_UI" to "🎛️ रिमोट ऐप मैनेजर")
+                    add("ANALYTICS" to "📊 हेल्थ व रेवेन्यू")
+                }
                 sections.forEach { (key, label) ->
                     val isSelected = selectedSection == key
                     FilterChip(
@@ -340,14 +382,60 @@ fun AdminDashboardScreen(
                         samajViewModel = samajViewModel
                     )
                 }
+                "OFFICIAL_APP" -> {
+                    if (uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN) {
+                        AdminOfficialAppDashboardCard(
+                            uiState = uiState,
+                            samajViewModel = samajViewModel
+                        )
+                    }
+                }
+                "FEMALE_PRIVACY" -> {
+                    if (uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN) {
+                        AdminFemalePrivacyAndSpoofReviewCard(
+                            uiState = uiState,
+                            samajViewModel = samajViewModel
+                        )
+                    }
+                }
+                "SUSPENDED_APPEALS" -> {
+                    if (uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN) {
+                        AdminSuspendedAndAppealsCard(
+                            uiState = uiState,
+                            samajViewModel = samajViewModel
+                        )
+                    }
+                }
+                "DELETED_RECOVERY" -> {
+                    if (uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN) {
+                        AdminDeletedAccountsRecoveryCard(
+                            uiState = uiState,
+                            samajViewModel = samajViewModel
+                        )
+                    }
+                }
                 "CRASH_MONITOR" -> {
-                    AdminCrashMonitorCard(
+                    if (uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN) {
+                        AdminCrashMonitorCard(
+                            uiState = uiState,
+                            samajViewModel = samajViewModel
+                        )
+                    }
+                }
+                "AD_CONTROL" -> {
+                    AdminAdMobControlCard(
                         uiState = uiState,
                         samajViewModel = samajViewModel
                     )
                 }
-                "AD_CONTROL" -> {
-                    AdminAdMobControlCard(
+                "CREATOR_MONETIZATION" -> {
+                    AdminCreatorMonetizationAndPayoutsCard(
+                        uiState = uiState,
+                        samajViewModel = samajViewModel
+                    )
+                }
+                "REFERRAL_CONTROL" -> {
+                    AdminReferAndEarnControlCard(
                         uiState = uiState,
                         samajViewModel = samajViewModel
                     )
@@ -574,14 +662,20 @@ private fun _AdminQuickMetricsBar(uiState: SamajUiState) {
 // ============================================================================
 // 1. 🔍 सदस्य खोज एवं मोबाइल नंबर डायरेक्टरी (MEMBER SEARCH & VERIFICATION CONSOLE)
 // ============================================================================
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminGeographicalDirectoryConsoleCard(
     uiState: SamajUiState,
     samajViewModel: SamajViewModel
 ) {
     val context = LocalContext.current
+    val isSuperAdminViewer = uiState.isCurrentUserVerifiedSuperAdmin || uiState.adminRole == AdminRole.SUPER_ADMIN
 
     var searchQuery by remember { mutableStateOf("") }
+    var memberToSuspend by remember { mutableStateOf<SamajMember?>(null) }
+    var suspendReasonInput by remember { mutableStateOf("") }
+    var suspendReasonError by remember { mutableStateOf(false) }
+    var memberToSoftDelete by remember { mutableStateOf<SamajMember?>(null) }
     var selectedState by remember { mutableStateOf<String?>(null) }
     var selectedDistrict by remember { mutableStateOf<String?>(null) }
     var selectedAreaType by remember { mutableStateOf<AreaType?>(null) }
@@ -1232,6 +1326,7 @@ fun AdminGeographicalDirectoryConsoleCard(
                             member = member,
                             resolvedRealPhone = resolvedRealPhone,
                             isBlocked = member.uid in uiState.blockedMemberIds,
+                            isSuperAdminViewer = isSuperAdminViewer && member.uid != SamajViewModel.AUTHORIZED_SUPER_ADMIN_UID,
                             onCallDirect = {
                                 val phoneToCall = resolvedRealPhone.trim()
                                 if (phoneToCall.isNotBlank()) {
@@ -1251,12 +1346,175 @@ fun AdminGeographicalDirectoryConsoleCard(
                             },
                             onToggleBlock = {
                                 samajViewModel.adminToggleBlockMember(member.uid)
+                            },
+                            onSuspendAccount = {
+                                memberToSuspend = member
+                                suspendReasonInput = ""
+                                suspendReasonError = false
+                            },
+                            onSoftDeleteAccount = {
+                                memberToSoftDelete = member
                             }
                         )
                     }
                 }
             }
         }
+    }
+
+    val suspendTarget = memberToSuspend
+    if (suspendTarget != null) {
+        val quickReasons = listOf(
+            "नियमों का उल्लंघन (Rules Violation)",
+            "गलत या फ़र्ज़ी जानकारी (Fake Details)",
+            "अनुचित संदेश / अभद्र व्यवहार (Misconduct)",
+            "संदिग्ध गतिविधि (Suspicious Activity)"
+        )
+        AlertDialog(
+            onDismissRequest = { memberToSuspend = null },
+            containerColor = CardPureWhite,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "⛔ खाता सस्पेंड करें (Suspend Account)",
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "सदस्य: ${suspendTarget.fullName.ifBlank { suspendTarget.uid }}\nसस्पेंड करने का स्पष्ट कारण दर्ज करें — यह कारण यूज़र को स्क्रीन पर दिखाई देगा।",
+                        color = TextDarkBrown,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickReasons.forEach { preset ->
+                            FilterChip(
+                                selected = suspendReasonInput == preset,
+                                onClick = {
+                                    suspendReasonInput = preset
+                                    suspendReasonError = false
+                                },
+                                label = { Text(preset, fontSize = 10.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AlertCrimson.copy(alpha = 0.14f),
+                                    selectedLabelColor = AlertCrimson
+                                )
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = suspendReasonInput,
+                        onValueChange = {
+                            if (it.length <= 500) {
+                                suspendReasonInput = it
+                                suspendReasonError = false
+                            }
+                        },
+                        label = { Text("सस्पेंड करने का कारण (अनिवार्य) *", fontSize = 12.sp) },
+                        placeholder = { Text("जैसे: नियमों का उल्लंघन, फ़र्ज़ी प्रोफ़ाइल विवरण...", fontSize = 12.sp) },
+                        isError = suspendReasonError,
+                        supportingText = if (suspendReasonError) {
+                            { Text("कृपया सस्पेंड करने का कारण लिखें।", color = AlertCrimson, fontSize = 11.sp) }
+                        } else null,
+                        minLines = 2,
+                        maxLines = 4,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AlertCrimson,
+                            unfocusedBorderColor = HeritageGold,
+                            cursorColor = RoyalMaroon
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_suspend_reason_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = suspendReasonInput.trim()
+                        if (trimmed.isBlank()) {
+                            suspendReasonError = true
+                            return@Button
+                        }
+                        samajViewModel.adminSuspendMemberAccount(suspendTarget.uid, trimmed)
+                        Toast.makeText(context, "खाता सस्पेंड कर दिया गया है।", Toast.LENGTH_SHORT).show()
+                        memberToSuspend = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_confirm_suspend_btn")
+                ) {
+                    Text("सस्पेंड करें", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { memberToSuspend = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("रद्द करें", color = TextMutedBrown, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    val deleteTarget = memberToSoftDelete
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { memberToSoftDelete = null },
+            containerColor = CardPureWhite,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "🗑️ खाता डिलीट करें (Soft Delete)",
+                    color = AlertCrimson,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "क्या आप \"${deleteTarget.fullName.ifBlank { deleteTarget.uid }}\" का खाता हटाना चाहते हैं?\n\nयह खाता डायरेक्टरी व फ़ीड से छिप जाएगा और यूज़र लॉक हो जाएगा, लेकिन प्रोफ़ाइल, वॉलेट और सत्यापन डेटा सुरक्षित रहेगा। आप इसे 'डिलीट खाते व रिकवरी' टैब से कभी भी खोजकर रिकवर कर सकते हैं।",
+                    color = TextDarkBrown,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        samajViewModel.adminSoftDeleteMemberAccount(deleteTarget.uid)
+                        Toast.makeText(context, "खाता सॉफ्ट-डिलीट हो गया। आप इसे रिकवरी टैब से वापस ला सकते हैं।", Toast.LENGTH_SHORT).show()
+                        memberToSoftDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_confirm_soft_delete_btn")
+                ) {
+                    Text("हाँ, डिलीट करें", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { memberToSoftDelete = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("रद्द करें", color = TextMutedBrown, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 
@@ -1265,9 +1523,12 @@ private fun _AdminMemberDirectoryResultCard(
     member: SamajMember,
     resolvedRealPhone: String,
     isBlocked: Boolean,
+    isSuperAdminViewer: Boolean,
     onCallDirect: () -> Unit,
     onToggleVerifyShield: () -> Unit,
-    onToggleBlock: () -> Unit
+    onToggleBlock: () -> Unit,
+    onSuspendAccount: () -> Unit,
+    onSoftDeleteAccount: () -> Unit
 ) {
     val unmaskedPhone = remember(resolvedRealPhone, member.publicPhoneIfAllowed, member.maskedPhoneHint) {
         resolvedRealPhone.trim()
@@ -1299,10 +1560,12 @@ private fun _AdminMemberDirectoryResultCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
+                    val isMemberVerified = member.isVerifiedMember ||
+                        member.verificationStatus.equals("VERIFIED", ignoreCase = true)
                     RoyalMemberAvatar(
                         initials = member.avatarInitials,
                         size = 44.dp,
-                        isVerified = member.isVerifiedMember,
+                        isVerified = isMemberVerified,
                         avatarStyleId = member.avatarStyleId,
                         photoUrl = member.photoStatusLabel
                     )
@@ -1340,12 +1603,14 @@ private fun _AdminMemberDirectoryResultCard(
 
                 // Verification & Block Badges
                 Column(horizontalAlignment = Alignment.End) {
+                    val isBadgeVerified = member.isVerifiedMember ||
+                        member.verificationStatus.equals("VERIFIED", ignoreCase = true)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (member.isVerifiedMember) EmeraldVerified else Color(0xFFEF6C00)
+                        color = if (isBadgeVerified) EmeraldVerified else Color(0xFFEF6C00)
                     ) {
                         Text(
-                            text = if (member.isVerifiedMember) "सत्यापित ✓" else "असत्यापित",
+                            text = if (isBadgeVerified) "सत्यापित ✓" else "असत्यापित",
                             color = Color.White,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -1461,18 +1726,20 @@ private fun _AdminMemberDirectoryResultCard(
                 }
 
                 // Toggle Shield Badge
+                val isBtnVerified = member.isVerifiedMember ||
+                    member.verificationStatus.equals("VERIFIED", ignoreCase = true)
                 OutlinedButton(
                     onClick = onToggleVerifyShield,
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (member.isVerifiedMember) AlertCrimson else SaffronPrimary),
+                    border = BorderStroke(1.dp, if (isBtnVerified) AlertCrimson else SaffronPrimary),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     modifier = Modifier
                         .weight(1.1f)
                         .height(34.dp)
                 ) {
                     Text(
-                        text = if (member.isVerifiedMember) "शील्ड हटाएं" else "सत्यापित करें ✓",
-                        color = if (member.isVerifiedMember) AlertCrimson else SaffronPrimary,
+                        text = if (isBtnVerified) "असत्यापित करें" else "सत्यापित करें ✓",
+                        color = if (isBtnVerified) AlertCrimson else SaffronPrimary,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1486,7 +1753,7 @@ private fun _AdminMemberDirectoryResultCard(
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     Text(
                         text = if (isBlocked) "अनब्लॉक ✓" else "ब्लॉक 🚫",
@@ -1494,6 +1761,67 @@ private fun _AdminMemberDirectoryResultCard(
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+
+            if (isSuperAdminViewer) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onSuspendAccount,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD84315)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_suspend_member_btn_${member.uid}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = "Suspend Account",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "खाता सस्पेंड करें",
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onSoftDeleteAccount,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.2.dp, AlertCrimson),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_soft_delete_member_btn_${member.uid}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Soft Delete Account",
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "खाता डिलीट करें",
+                            color = AlertCrimson,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -3792,3 +4120,3294 @@ private fun _AdminGenderChangeRequestItemCard(
     }
 }
 
+// ============================================================================
+// SUPER ADMIN CREATOR MONETIZATION, PROFIT & PAYOUT CONTROL PANEL
+// ============================================================================
+
+@Composable
+fun AdminCreatorMonetizationAndPayoutsCard(
+    uiState: SamajUiState,
+    samajViewModel: SamajViewModel
+) {
+    LaunchedEffect(Unit) {
+        samajViewModel.loadAdminMonetizationDashboard()
+    }
+
+    val config = uiState.creatorMonetizationConfig
+    var isGlobalEnabled by remember(config.isGlobalMonetizationEnabled) {
+        mutableStateOf(config.isGlobalMonetizationEnabled)
+    }
+    var payoutRateText by remember(config.payoutPer1000Views) {
+        mutableStateOf(String.format(Locale.US, "%.2f", config.payoutPer1000Views))
+    }
+    var commissionPctText by remember(config.platformCommissionPercent) {
+        mutableStateOf(String.format(Locale.US, "%.0f", config.platformCommissionPercent))
+    }
+    var followersTargetText by remember(config.followersTarget, config.updatedAtMillis) {
+        mutableStateOf(config.followersTarget.coerceAtLeast(1).toString())
+    }
+    var validViewsTargetText by remember(config.validReelViewsTarget, config.updatedAtMillis) {
+        mutableStateOf(config.validReelViewsTarget.coerceAtLeast(1L).toString())
+    }
+
+    val parsedRate = payoutRateText.toDoubleOrNull()?.coerceIn(0.0, 100.0)
+        ?: MonetizationConfig.DEFAULT_PAYOUT_PER_1000_VIEWS_INR
+    val parsedCommission = commissionPctText.toDoubleOrNull()?.coerceIn(0.0, 90.0)
+        ?: MonetizationConfig.ADMIN_BRAND_COMMISSION_PERCENT
+    val parsedFollowersTarget = followersTargetText.toIntOrNull()?.coerceIn(1, 10_000_000)
+        ?: config.followersTarget.coerceAtLeast(1)
+    val parsedValidViewsTarget = validViewsTargetText.toLongOrNull()?.coerceIn(1L, 100_000_000L)
+        ?: config.validReelViewsTarget.coerceAtLeast(1L)
+    val estimatedProfitMargin = (((MonetizationConfig.ESTIMATED_ADMOB_ECPM_INR - parsedRate) / MonetizationConfig.ESTIMATED_ADMOB_ECPM_INR) * 100.0)
+        .toInt()
+        .coerceIn(0, 100)
+
+    val monetizationRequests = uiState.adminMonetizationRequests
+    val payoutRequests = uiState.adminPayoutRequests
+    val brandOffers = uiState.brandCollabOffers
+    val totalAdminCommissionPipeline = brandOffers.sumOf { it.effectiveAdminCommissionInr }
+    val openOffersCount = brandOffers.count { it.resolvedStatus == BrandCollabStatus.OPEN }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_creator_monetization_panel"),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 1. PROFIT & GLOBAL MONETIZATION CONFIG CARD
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.3.dp, HeritageGold),
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(RoyalMaroon),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = "क्रिएटर मोनेटाइज़ेशन व पेआउट",
+                                tint = BrightGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "क्रिएटर मोनेटाइज़ेशन व पेआउट",
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Creator Monetization & Profit Controls",
+                                color = TextMutedBrown,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Surface(
+                        color = if (isGlobalEnabled) Color(0xFFE8F5E9) else Color(0xFFFFEBEE),
+                        shape = RoundedCornerShape(50.dp),
+                        border = BorderStroke(1.dp, if (isGlobalEnabled) EmeraldVerified else AlertCrimson)
+                    ) {
+                        Text(
+                            text = if (isGlobalEnabled) "ON" else "OFF",
+                            color = if (isGlobalEnabled) EmeraldVerified else AlertCrimson,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                // Global Monetization ON/OFF Switch
+                Surface(
+                    color = SoftGoldCream,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ग्लोबल क्रिएटर मोनेटाइज़ेशन",
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = if (isGlobalEnabled) "चालू: स्वीकृत क्रिएटर्स को प्रति 1,000 वैध व्यूज़ भुगतान जारी" else "बंद: सभी नए व्यूज़ पर कमाई अस्थायी रूप से रोकी गई",
+                                color = TextMutedBrown,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = isGlobalEnabled,
+                            onCheckedChange = { isGlobalEnabled = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = EmeraldVerified,
+                                uncheckedThumbColor = Color.White,
+                                uncheckedTrackColor = AlertCrimson.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier.testTag("admin_global_monetization_switch")
+                        )
+                    }
+                }
+
+                // Rate Inputs Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = payoutRateText,
+                        onValueChange = { payoutRateText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
+                        label = { Text("₹ / 1,000 वैध व्यूज़", fontSize = 11.5.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.CurrencyRupee,
+                                contentDescription = null,
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_payout_rate_input")
+                    )
+                    OutlinedTextField(
+                        value = commissionPctText,
+                        onValueChange = { commissionPctText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5) },
+                        label = { Text("ब्रांड कमीशन (%)", fontSize = 11.5.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_brand_commission_input")
+                    )
+                }
+
+                // Monetization Eligibility Targets Row (Followers & Valid Reel Views)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = followersTargetText,
+                        onValueChange = { followersTargetText = it.filter { ch -> ch.isDigit() }.take(8) },
+                        label = { Text("फ़ॉलोअर्स लक्ष्य (Followers)", fontSize = 11.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Groups,
+                                contentDescription = null,
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_followers_target_input")
+                    )
+                    OutlinedTextField(
+                        value = validViewsTargetText,
+                        onValueChange = { validViewsTargetText = it.filter { ch -> ch.isDigit() }.take(9) },
+                        label = { Text("वैध रील व्यूज़ लक्ष्य", fontSize = 11.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Visibility,
+                                contentDescription = null,
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_valid_views_target_input")
+                    )
+                }
+
+                // Admin Profit Margin Preview
+                Surface(
+                    color = Color(0xFFE8F5E9),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "📊 अनुमानित एडमिन मुनाफ़ा: ~$estimatedProfitMargin% (eCPM ₹10.00 पर)",
+                            color = EmeraldVerified,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "क्रिएटर भुगतान: ${formatInrAmount(parsedRate)} / 1,000 व्यूज़ • ब्रांड कोलैब: ${parsedCommission.toInt()}% एडमिन / ${(100 - parsedCommission).toInt().coerceAtLeast(0)}% क्रिएटर",
+                            color = TextDarkBrown,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "🎯 पात्रता लक्ष्य: ${formatMetricCount(parsedFollowersTarget.toLong())} फ़ॉलोअर्स व ${formatMetricCount(parsedValidViewsTarget)} वैध रील व्यूज़",
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        samajViewModel.saveAdminMonetizationConfig(
+                            isGlobalEnabled = isGlobalEnabled,
+                            payoutPer1000Views = parsedRate,
+                            platformCommissionPercent = parsedCommission,
+                            followersTarget = parsedFollowersTarget,
+                            validReelViewsTarget = parsedValidViewsTarget
+                        )
+                    },
+                    enabled = !uiState.isSavingMonetizationConfig,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_save_monetization_config_button")
+                ) {
+                    if (uiState.isSavingMonetizationConfig) {
+                        CircularProgressIndicator(
+                            color = BrightGold,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "सेटिंग सेव करें",
+                            tint = BrightGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "मोनेटाइज़ेशन दरें व स्थिति सेव करें",
+                            color = BrightGold,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. BRAND COLLAB COMMISSION SUMMARY
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.dp, SaffronPrimary.copy(alpha = 0.6f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Storefront,
+                    contentDescription = "ब्रांड कोलैब सारांश",
+                    tint = DeepSaffron,
+                    modifier = Modifier.size(28.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ब्रांड कोलैब कमीशन सारांश",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp
+                    )
+                    Text(
+                        text = "कुल ऑफ़र: ${brandOffers.size} • खुले: $openOffersCount • अनुमानित एडमिन कमीशन (30%): ${formatInrAmount(totalAdminCommissionPipeline)}",
+                        color = TextDarkBrown,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+        }
+
+        // 3. PENDING & RECENT MONETIZATION APPLICATIONS
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_monetization_requests_card"),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.2.dp, HeritageGold)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "मोनेटाइज़ेशन आवेदन (${uiState.pendingMonetizationRequestsCount} लंबित)",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.5.sp
+                    )
+                    IconButton(
+                        onClick = { samajViewModel.loadAdminMonetizationDashboard() },
+                        modifier = Modifier.testTag("admin_monetization_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "रिफ्रेश करें",
+                            tint = RoyalMaroon
+                        )
+                    }
+                }
+
+                if (monetizationRequests.isEmpty()) {
+                    Text(
+                        text = "अभी कोई क्रिएटर मोनेटाइज़ेशन आवेदन प्राप्त नहीं हुआ है।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    monetizationRequests.forEach { app ->
+                        _AdminMonetizationRequestItem(
+                            request = app,
+                            onApprove = { samajViewModel.approveMonetizationRequest(app) },
+                            onReject = { samajViewModel.rejectMonetizationRequest(app, "पात्रता जांच में अस्वीकृत") }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. UPI WITHDRAWAL REQUESTS (PAYOUTS)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_payout_requests_card"),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.2.dp, EmeraldVerified.copy(alpha = 0.7f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "UPI निकासी अनुरोध (${uiState.pendingPayoutRequestsCount} लंबित)",
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.5.sp
+                )
+
+                if (payoutRequests.isEmpty()) {
+                    Text(
+                        text = "अभी कोई UPI निकासी अनुरोध लंबित नहीं है।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    payoutRequests.forEach { payout ->
+                        _AdminPayoutRequestItem(
+                            request = payout,
+                            onMarkPaid = { utr -> samajViewModel.markPayoutRequestPaid(payout, utr) },
+                            onReject = { samajViewModel.rejectPayoutRequest(payout, "UPI विवरण अमान्य या जांच में अस्वीकृत") }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. PROFESSIONAL PAGES MODERATION (SUPER ADMIN INTERNAL IDENTITY AUDIT)
+        _AdminProfessionalPagesModerationCard(
+            pages = uiState.publicProfessionalPages,
+            allMembers = uiState.allMembers,
+            onToggleActive = { page -> samajViewModel.adminToggleProfessionalPageActive(page) }
+        )
+    }
+}
+
+@Composable
+private fun _AdminProfessionalPagesModerationCard(
+    pages: List<ProfessionalPageProfile>,
+    allMembers: List<SamajMember>,
+    onToggleActive: (ProfessionalPageProfile) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_professional_pages_moderation_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.2.dp, HeritageGold)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AdminPanelSettings,
+                        contentDescription = "प्रोफ़ेशनल पेजेस मॉडरेशन",
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "प्रोफ़ेशनल पेजेस मॉडरेशन (${pages.size})",
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = "सार्वजनिक पेजेस व असली मालिक विवरण (केवल सुपर एडमिन हेतु)",
+                            color = TextMutedBrown,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = SoftGoldCream,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "🔒 पब्लिक व्यू में मालिक का नाम, फ़ोन और गोत्र पूरी तरह गुप्त रहते हैं; सुरक्षा व मॉडरेशन हेतु नीचे केवल सुपर एडमिन को आंतरिक विवरण दिखता है।",
+                    color = TextDarkBrown,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+
+            if (pages.isEmpty()) {
+                Text(
+                    text = "अभी किसी क्रिएटर ने प्रोफ़ेशनल पेज नहीं बनाया है।",
+                    color = TextMutedBrown,
+                    fontSize = 12.sp
+                )
+            } else {
+                pages.forEach { page ->
+                    val ownerMember = remember(page.ownerUid, allMembers) {
+                        allMembers.firstOrNull { it.uid == page.ownerUid }
+                    }
+                    val statusColor = if (page.isActive) EmeraldVerified else AlertCrimson
+                    Surface(
+                        color = IvoryBackground,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_pro_page_item_${page.normalizedHandle}")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(RoyalMaroon.copy(alpha = 0.12f))
+                                        .border(1.2.dp, HeritageGold, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (page.pageAvatarUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = page.pageAvatarUrl,
+                                            contentDescription = page.pageTitle.ifBlank { page.displayAtHandle },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            text = page.pageTitle.take(1).uppercase(Locale.US).ifBlank { "@" },
+                                            color = RoyalMaroon,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 16.sp
+                                        )
+                                    }
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = page.pageTitle.ifBlank { page.displayAtHandle },
+                                        color = RoyalMaroon,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${page.displayAtHandle} • ${page.pageCategory}",
+                                        color = TextMutedBrown,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Surface(
+                                    color = statusColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(50.dp)
+                                ) {
+                                    Text(
+                                        text = if (page.isActive) "सक्रिय (Active)" else "निलंबित (Suspended)",
+                                        color = statusColor,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "फ़ॉलोअर्स: ${formatMetricCount(page.followersCount.toLong())} • रीच: ${formatMetricCount(page.totalReach)} • रील व्यूज़: ${formatMetricCount(page.totalReelViews)}",
+                                color = TextDarkBrown,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp
+                            )
+
+                            // Internal Super-Admin-only Owner Mapping
+                            Surface(
+                                color = CardPureWhite,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "आंतरिक मालिक विवरण (Super Admin Only)",
+                                        color = RoyalMaroon,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp
+                                    )
+                                    Text(
+                                        text = "असली नाम: ${ownerMember?.fullName?.ifBlank { null } ?: "सदस्य रिकॉर्ड मिलान उपलब्ध नहीं"}",
+                                        color = TextDarkBrown,
+                                        fontSize = 11.sp
+                                    )
+                                    if (!ownerMember?.mobileNumber.isNullOrBlank()) {
+                                        Text(
+                                            text = "फ़ोन: ${ownerMember?.mobileNumber}",
+                                            color = TextDarkBrown,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Text(
+                                        text = "Owner UID: ${page.ownerUid.ifBlank { "—" }}",
+                                        color = TextMutedBrown,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+
+                            if (page.isActive) {
+                                OutlinedButton(
+                                    onClick = { onToggleActive(page) },
+                                    border = BorderStroke(1.2.dp, AlertCrimson),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_toggle_pro_page_${page.normalizedHandle}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Block,
+                                        contentDescription = "पेज निलंबित करें",
+                                        tint = AlertCrimson,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "पेज निलंबित करें (Suspend)",
+                                        color = AlertCrimson,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onToggleActive(page) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_toggle_pro_page_${page.normalizedHandle}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "पेज पुनः सक्रिय करें",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "पेज पुनः सक्रिय करें (Activate)",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _AdminMonetizationRequestItem(
+    request: MonetizationApplication,
+    onApprove: () -> Unit,
+    onReject: () -> Unit
+) {
+    val normalizedStatus = request.status.uppercase(Locale.US)
+    val statusColor = when (normalizedStatus) {
+        "APPROVED" -> EmeraldVerified
+        "REJECTED" -> AlertCrimson
+        else -> DeepSaffron
+    }
+
+    Surface(
+        color = IvoryBackground,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_monetization_req_${request.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = request.creatorName.ifBlank { "समाज क्रिएटर" },
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp
+                    )
+                    if (request.creatorLocation.isNotBlank()) {
+                        Text(
+                            text = request.creatorLocation,
+                            color = TextMutedBrown,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Surface(
+                    color = statusColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Text(
+                        text = normalizedStatus,
+                        color = statusColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "फ़ॉलोअर्स: ${formatMetricCount(request.followersCount.toLong())} • वैध व्यूज़: ${formatMetricCount(request.validMonetizedViews)} • रीच: ${formatMetricCount(request.totalReach)}",
+                color = TextDarkBrown,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (request.payoutNote.isNotBlank()) {
+                Text(
+                    text = "नोट / UPI: ${request.payoutNote}",
+                    color = DeepSaffron,
+                    fontSize = 11.sp
+                )
+            }
+
+            if (normalizedStatus == "PENDING") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onApprove,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_approve_mon_${request.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "स्वीकृत करें",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("स्वीकृत करें", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onReject,
+                        border = BorderStroke(1.2.dp, AlertCrimson),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_reject_mon_${request.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "अस्वीकृत करें",
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("अस्वीकृत करें", color = AlertCrimson, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _AdminPayoutRequestItem(
+    request: PayoutRequest,
+    onMarkPaid: (utrReferenceId: String) -> Unit,
+    onReject: () -> Unit
+) {
+    var utrInput by remember(request.id) { mutableStateOf(request.utrReferenceId) }
+    val statusColor = when (request.resolvedStatus) {
+        PayoutRequestStatus.PAID -> EmeraldVerified
+        PayoutRequestStatus.REJECTED -> AlertCrimson
+        PayoutRequestStatus.PENDING -> DeepSaffron
+    }
+
+    Surface(
+        color = IvoryBackground,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_payout_req_${request.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${request.creatorName.ifBlank { "क्रिएटर" }} • ${formatInrAmount(request.amountInr)}",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "UPI: ${request.upiId} • खाताधारक: ${request.accountHolderName}",
+                        color = TextDarkBrown,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Surface(
+                    color = statusColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Text(
+                        text = request.resolvedStatus.hindiLabel,
+                        color = statusColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (request.resolvedStatus == PayoutRequestStatus.PAID && request.utrReferenceId.isNotBlank()) {
+                Text(
+                    text = "✅ UTR / Reference ID: ${request.utrReferenceId}",
+                    color = EmeraldVerified,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp
+                )
+            } else if (request.resolvedStatus == PayoutRequestStatus.PENDING) {
+                OutlinedTextField(
+                    value = utrInput,
+                    onValueChange = { utrInput = it.take(80) },
+                    label = { Text("UTR / Reference ID दर्ज करें *", fontSize = 11.5.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_payout_utr_${request.id}")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onMarkPaid(utrInput) },
+                        enabled = utrInput.trim().length >= 4,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_mark_paid_${request.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Payments,
+                            contentDescription = "भुगतान पूर्ण करें",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("भुगतान पूर्ण (Paid)", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onReject,
+                        border = BorderStroke(1.2.dp, AlertCrimson),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_reject_payout_${request.id}")
+                    ) {
+                        Text("अस्वीकृत करें", color = AlertCrimson, fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminReferAndEarnControlCard(
+    uiState: SamajUiState,
+    samajViewModel: SamajViewModel
+) {
+    val settings = uiState.referralSettings
+
+    LaunchedEffect(Unit) {
+        samajViewModel.loadAdminReferralDashboard()
+    }
+
+    var isEnabledInput by remember(settings.isReferralEnabled, settings.updatedAtMillis) {
+        mutableStateOf(settings.isReferralEnabled)
+    }
+    var stage1Input by remember(settings.stage1RewardAmount, settings.updatedAtMillis) {
+        mutableStateOf(
+            if (settings.stage1RewardAmount % 1.0 == 0.0) {
+                settings.stage1RewardAmount.toLong().toString()
+            } else {
+                String.format(Locale.US, "%.2f", settings.stage1RewardAmount)
+            }
+        )
+    }
+    var activeDaysInput by remember(settings.requiredActiveDays, settings.updatedAtMillis) {
+        mutableStateOf(settings.requiredActiveDays.toString())
+    }
+    var requiredMinutesInput by remember(settings.requiredReferralActiveMinutes, settings.updatedAtMillis) {
+        mutableStateOf(settings.requiredReferralActiveMinutes.toString())
+    }
+    var stage2Input by remember(settings.stage2BonusAmount, settings.updatedAtMillis) {
+        mutableStateOf(
+            if (settings.stage2BonusAmount % 1.0 == 0.0) {
+                settings.stage2BonusAmount.toLong().toString()
+            } else {
+                String.format(Locale.US, "%.2f", settings.stage2BonusAmount)
+            }
+        )
+    }
+    var hourlyRateInput by remember(settings.timeEarningRatePerHour, settings.updatedAtMillis) {
+        mutableStateOf(String.format(Locale.US, "%.2f", settings.timeEarningRatePerHour))
+    }
+    var maxPaidMinsInput by remember(settings.maxPaidMinutesPerDay, settings.updatedAtMillis) {
+        mutableStateOf(settings.maxPaidMinutesPerDay.toString())
+    }
+    var minWithdrawInput by remember(settings.minWithdrawalAmount, settings.updatedAtMillis) {
+        mutableStateOf(
+            if (settings.minWithdrawalAmount % 1.0 == 0.0) {
+                settings.minWithdrawalAmount.toLong().toString()
+            } else {
+                String.format(Locale.US, "%.2f", settings.minWithdrawalAmount)
+            }
+        )
+    }
+    var termsInput by remember(settings.termsAndConditionsText, settings.updatedAtMillis) {
+        mutableStateOf(settings.termsAndConditionsText.ifBlank { ReferralConfig.DEFAULT_TERMS_AND_CONDITIONS_TEXT })
+    }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val parsedStage1 = stage1Input.toDoubleOrNull()?.coerceAtLeast(0.0) ?: ReferralConfig.DEFAULT_STAGE1_REWARD_INR
+    val parsedDays = activeDaysInput.toIntOrNull()?.coerceAtLeast(1) ?: ReferralConfig.DEFAULT_REQUIRED_ACTIVE_DAYS
+    val parsedReqMins = requiredMinutesInput.toIntOrNull()?.coerceAtLeast(1) ?: ReferralConfig.DEFAULT_REQUIRED_REFERRAL_ACTIVE_MINUTES
+    val parsedStage2 = stage2Input.toDoubleOrNull()?.coerceAtLeast(0.0) ?: ReferralConfig.DEFAULT_STAGE2_BONUS_INR
+    val parsedHourlyRate = hourlyRateInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: ReferralConfig.DEFAULT_TIME_EARNING_RATE_PER_HOUR_INR
+    val parsedMaxPaidMins = maxPaidMinsInput.toIntOrNull()?.coerceAtLeast(1) ?: ReferralConfig.DEFAULT_MAX_PAID_MINUTES_PER_DAY
+    val parsedMinWithdraw = minWithdrawInput.toDoubleOrNull()?.coerceAtLeast(10.0) ?: ReferralConfig.DEFAULT_MIN_WITHDRAWAL_INR
+    val dailyCapCostPerUser = (parsedMaxPaidMins.toDouble() / 60.0) * parsedHourlyRate
+
+    val referralsByUid = remember(uiState.adminAllReferrals) {
+        uiState.adminAllReferrals.associateBy { it.referredUid }
+    }
+
+    val filteredReferrals = remember(uiState.adminAllReferrals, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.getDefault())
+        if (q.isEmpty()) {
+            uiState.adminAllReferrals
+        } else {
+            uiState.adminAllReferrals.filter { rec ->
+                rec.referredName.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.referredPhone.contains(q) ||
+                    rec.referralCodeUsed.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.referredUid.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.referrerUid.lowercase(Locale.getDefault()).contains(q)
+            }
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_referral_control_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.3.dp, HeritageGold),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = RoyalMaroon,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CardGiftcard,
+                            contentDescription = "रेफ़र व टाइम कमाई नियंत्रण",
+                            tint = BrightGold,
+                            modifier = Modifier
+                                .padding(8.dp)
+                                .size(22.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "रेफ़र व टाइम कमाई नियंत्रण (Referral & Timer Control)",
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = "इनाम दर, 10-दिन + सक्रिय मिनट, प्रति घंटा दर, नियम व UPI पेआउट",
+                            color = TextMutedBrown,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { samajViewModel.loadAdminReferralDashboard() },
+                    modifier = Modifier.testTag("admin_referral_refresh_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "रीफ्रेश करें",
+                        tint = RoyalMaroon
+                    )
+                }
+            }
+
+            // Summary Metrics Row 1 (Referrals)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = SoftGoldCream,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HeritageGold),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = uiState.totalAdminReferralsCount.toString(),
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            text = "कुल रेफ़रल",
+                            color = TextMutedBrown,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Surface(
+                    color = EmeraldVerified.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.5f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = uiState.activeVerifiedReferralsCount.toString(),
+                            color = EmeraldVerified,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            text = "सक्रिय व सत्यापित",
+                            color = TextDarkBrown,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Surface(
+                    color = AlertCrimson.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = uiState.blockedReferralUids.size.toString(),
+                            color = AlertCrimson,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            text = "ब्लॉक यूज़र",
+                            color = TextDarkBrown,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            // Active Timer Stats Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = IvoryBackground,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, DeepSaffron.copy(alpha = 0.5f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = "कुल सक्रिय समय",
+                            tint = DeepSaffron,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = ReferralConfig.formatMinutesAsHoursMinutesHindi(uiState.totalAdminReferralActiveMinutes),
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "कुल सक्रिय समय (Timer)",
+                                color = TextMutedBrown,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    color = IvoryBackground,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.5f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = "स्टेज-2 योग्य सदस्य",
+                            tint = EmeraldVerified,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "${uiState.timeQualifiedReferralsCount} सदस्य",
+                                color = EmeraldVerified,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = "दिन + समय लक्ष्य पूर्ण",
+                                color = TextMutedBrown,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. Global Referral & Time-Earning Settings Card
+            Surface(
+                color = SoftGoldCream,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, HeritageGold),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "रेफ़र व टाइम कमाई मास्टर स्थिति",
+                                color = RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = if (isEnabledInput) "चालू (ON) — रेफ़रल व समय कमाई दोनों सक्रिय हैं" else "बंद (OFF) — सभी नए पुरस्कार व समय कमाई रुकी है",
+                                color = if (isEnabledInput) EmeraldVerified else AlertCrimson,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Switch(
+                            checked = isEnabledInput,
+                            onCheckedChange = { isEnabledInput = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = CardPureWhite,
+                                checkedTrackColor = EmeraldVerified,
+                                uncheckedThumbColor = CardPureWhite,
+                                uncheckedTrackColor = AlertCrimson.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier.testTag("admin_referral_global_toggle")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = stage1Input,
+                            onValueChange = { stage1Input = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
+                            label = { Text("स्टेज-1 प्रोफ़ाइल (₹)", fontSize = 11.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.CurrencyRupee,
+                                    contentDescription = "स्टेज 1 राशि",
+                                    tint = RoyalMaroon,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RoyalMaroon,
+                                unfocusedBorderColor = HeritageGold,
+                                focusedContainerColor = CardPureWhite,
+                                unfocusedContainerColor = CardPureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_referral_stage1_input")
+                        )
+                        OutlinedTextField(
+                            value = stage2Input,
+                            onValueChange = { stage2Input = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
+                            label = { Text("स्टेज-2 बोनस (₹)", fontSize = 11.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.CurrencyRupee,
+                                    contentDescription = "स्टेज 2 बोनस राशि",
+                                    tint = RoyalMaroon,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RoyalMaroon,
+                                unfocusedBorderColor = HeritageGold,
+                                focusedContainerColor = CardPureWhite,
+                                unfocusedContainerColor = CardPureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_referral_stage2_input")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = activeDaysInput,
+                            onValueChange = { activeDaysInput = it.filter { ch -> ch.isDigit() }.take(3) },
+                            label = { Text("जरूरी सक्रिय दिन", fontSize = 11.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RoyalMaroon,
+                                unfocusedBorderColor = HeritageGold,
+                                focusedContainerColor = CardPureWhite,
+                                unfocusedContainerColor = CardPureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_referral_active_days_input")
+                        )
+                        OutlinedTextField(
+                            value = requiredMinutesInput,
+                            onValueChange = { requiredMinutesInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                            label = { Text("जरूरी कुल मिनट (स्टेज-2)", fontSize = 10.5.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = "जरूरी कुल सक्रिय मिनट",
+                                    tint = RoyalMaroon,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RoyalMaroon,
+                                unfocusedBorderColor = HeritageGold,
+                                focusedContainerColor = CardPureWhite,
+                                unfocusedContainerColor = CardPureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_referral_req_minutes_input")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = hourlyRateInput,
+                            onValueChange = { hourlyRateInput = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
+                            label = { Text("टाइम रेट (₹/घंटा)", fontSize = 11.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.CurrencyRupee,
+                                    contentDescription = "प्रति घंटा कमाई दर",
+                                    tint = RoyalMaroon,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RoyalMaroon,
+                                unfocusedBorderColor = HeritageGold,
+                                focusedContainerColor = CardPureWhite,
+                                unfocusedContainerColor = CardPureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_referral_hourly_rate_input")
+                        )
+                        OutlinedTextField(
+                            value = maxPaidMinsInput,
+                            onValueChange = { maxPaidMinsInput = it.filter { ch -> ch.isDigit() }.take(4) },
+                            label = { Text("दैनिक पेड सीमा (मिनट)", fontSize = 10.5.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RoyalMaroon,
+                                unfocusedBorderColor = HeritageGold,
+                                focusedContainerColor = CardPureWhite,
+                                unfocusedContainerColor = CardPureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_referral_max_paid_mins_input")
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = minWithdrawInput,
+                        onValueChange = { minWithdrawInput = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
+                        label = { Text("न्यूनतम UPI निकासी सीमा (₹)", fontSize = 11.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = "न्यूनतम निकासी राशि",
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RoyalMaroon,
+                            unfocusedBorderColor = HeritageGold,
+                            focusedContainerColor = CardPureWhite,
+                            unfocusedContainerColor = CardPureWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_referral_min_withdraw_input")
+                    )
+
+                    OutlinedTextField(
+                        value = termsInput,
+                        onValueChange = { termsInput = it.take(2500) },
+                        label = { Text("नियम व शर्तें (Terms & Conditions Text)", fontSize = 11.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Policy,
+                                contentDescription = "नियम व शर्तें",
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RoyalMaroon,
+                            unfocusedBorderColor = HeritageGold,
+                            focusedContainerColor = CardPureWhite,
+                            unfocusedContainerColor = CardPureWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_referral_terms_input")
+                    )
+
+                    Text(
+                        text = "प्रति सफल सदस्य अधिकतम रेफ़रल खर्च: ${formatWholeOrDecimalInr(parsedStage1 + parsedStage2)} (${formatWholeOrDecimalInr(parsedStage1)} + ${formatWholeOrDecimalInr(parsedStage2)} @ $parsedDays दिन व $parsedReqMins मिनट) • प्रतिदिन टाइम कमाई सीमा: ${formatInrAmount(dailyCapCostPerUser)} ($parsedMaxPaidMins मि./दिन @ ${formatInrAmount(parsedHourlyRate)}/घंटा) • निकासी: ${formatWholeOrDecimalInr(parsedMinWithdraw)}",
+                        color = TextDarkBrown,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 15.5.sp
+                    )
+
+                    Button(
+                        onClick = {
+                            samajViewModel.saveAdminReferralSettings(
+                                isEnabled = isEnabledInput,
+                                stage1RewardAmount = parsedStage1,
+                                requiredActiveDays = parsedDays,
+                                requiredReferralActiveMinutes = parsedReqMins,
+                                stage2BonusAmount = parsedStage2,
+                                timeEarningRatePerHour = parsedHourlyRate,
+                                maxPaidMinutesPerDay = parsedMaxPaidMins,
+                                minWithdrawalAmount = parsedMinWithdraw,
+                                termsAndConditionsText = termsInput
+                            )
+                        },
+                        enabled = !uiState.isSavingReferralSettings,
+                        colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_save_referral_settings_btn")
+                    ) {
+                        if (uiState.isSavingReferralSettings) {
+                            CircularProgressIndicator(
+                                color = BrightGold,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("सेव हो रहा है...", color = BrightGold, fontWeight = FontWeight.ExtraBold)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = "रेफ़र व टाइम सेटिंग्स सेव करें",
+                                tint = BrightGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "लाइव सेटिंग्स सेव करें (Save to Firestore)",
+                                color = BrightGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.45f))
+
+            // 2. Referral & Time-Usage UPI Withdrawal Requests
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "रेफ़रल व टाइम UPI निकासी अनुरोध (${uiState.adminReferralPayoutRequests.size})",
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp
+                )
+                if (uiState.pendingReferralPayoutRequestsCount > 0) {
+                    Surface(
+                        color = DeepSaffron.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(50.dp)
+                    ) {
+                        Text(
+                            text = "${uiState.pendingReferralPayoutRequestsCount} लंबित",
+                            color = DeepSaffron,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.5.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            if (uiState.adminReferralPayoutRequests.isEmpty()) {
+                Surface(
+                    color = IvoryBackground,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "अभी कोई रेफ़रल / टाइम कमाई UPI निकासी अनुरोध नहीं है।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    uiState.adminReferralPayoutRequests.forEach { req ->
+                        _AdminReferralPayoutItem(
+                            request = req,
+                            memberRecord = referralsByUid[req.userUid],
+                            settings = settings,
+                            isUserBlocked = uiState.blockedReferralUids.contains(req.userUid),
+                            onMarkPaid = { utr ->
+                                samajViewModel.markReferralPayoutPaid(req, utr)
+                            },
+                            onReject = {
+                                samajViewModel.rejectReferralPayout(
+                                    request = req,
+                                    note = "एडमिन समीक्षा में अस्वीकृत"
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.45f))
+
+            // 3. All Referrals & Fraud Control
+            Text(
+                text = "सभी रेफ़रल व धोखाधड़ी नियंत्रण (${filteredReferrals.size}/${uiState.adminAllReferrals.size})",
+                color = RoyalMaroon,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp
+            )
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it.take(80) },
+                placeholder = { Text("नाम, फ़ोन, रेफ़रल कोड या UID खोजें...", fontSize = 12.sp) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "खोजें",
+                        tint = RoyalMaroon
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "साफ़ करें",
+                                tint = TextMutedBrown
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = RoyalMaroon,
+                    unfocusedBorderColor = HeritageGold,
+                    focusedContainerColor = IvoryBackground,
+                    unfocusedContainerColor = IvoryBackground
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_referral_search_input")
+            )
+
+            if (filteredReferrals.isEmpty()) {
+                Surface(
+                    color = IvoryBackground,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (uiState.adminAllReferrals.isEmpty()) {
+                            "अभी तक कोई रेफ़रल रिकॉर्ड दर्ज नहीं हुआ है।"
+                        } else {
+                            "खोज के अनुसार कोई रेफ़रल रिकॉर्ड नहीं मिला।"
+                        },
+                        color = TextMutedBrown,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    filteredReferrals.forEach { rec ->
+                        val isBlocked = rec.isBlocked || uiState.blockedReferralUids.contains(rec.referredUid)
+                        val isReferrerBlocked = rec.referrerUid.isNotBlank() &&
+                            uiState.blockedReferralUids.contains(rec.referrerUid)
+                        _AdminReferralMemberItem(
+                            record = rec,
+                            settings = settings,
+                            isBlocked = isBlocked,
+                            isReferrerBlocked = isReferrerBlocked,
+                            onToggleBlocked = {
+                                samajViewModel.toggleReferralUserBlocked(
+                                    targetUid = rec.referredUid,
+                                    displayName = rec.referredName.ifBlank { rec.referredUid },
+                                    block = !isBlocked
+                                )
+                            },
+                            onToggleReferrerBlocked = {
+                                if (rec.referrerUid.isNotBlank()) {
+                                    samajViewModel.toggleReferralUserBlocked(
+                                        targetUid = rec.referrerUid,
+                                        displayName = "रेफ़रर (${rec.referralCodeUsed.ifBlank { rec.referrerUid.take(6) }})",
+                                        block = !isReferrerBlocked
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _AdminReferralMemberItem(
+    record: ReferralMemberRecord,
+    settings: com.example.model.ReferralSettings,
+    isBlocked: Boolean,
+    isReferrerBlocked: Boolean,
+    onToggleBlocked: () -> Unit,
+    onToggleReferrerBlocked: () -> Unit
+) {
+    val accentColor = when {
+        isBlocked -> AlertCrimson
+        record.profileCompletedRewarded && record.activeDaysRewarded -> EmeraldVerified
+        record.profileCompletedRewarded -> DeepSaffron
+        else -> HeritageGold
+    }
+
+    Surface(
+        color = IvoryBackground,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_referral_member_${record.referredUid}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = record.referredName.ifBlank { "नया सदस्य (${record.referredUid.take(6)})" },
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp
+                    )
+                    val meta = buildList {
+                        if (record.referredPhone.isNotBlank()) add(record.referredPhone)
+                        if (record.referredLocation.isNotBlank()) add(record.referredLocation)
+                        if (record.referralCodeUsed.isNotBlank()) add("कोड: ${record.referralCodeUsed}")
+                    }.joinToString(" • ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            text = meta,
+                            color = TextMutedBrown,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                if (isBlocked) {
+                    Surface(
+                        color = AlertCrimson.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50.dp)
+                    ) {
+                        Text(
+                            text = "⛔ ब्लॉक",
+                            color = AlertCrimson,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (record.profileCompletedRewarded && record.activeDaysRewarded) {
+                    Surface(
+                        color = EmeraldVerified.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50.dp)
+                    ) {
+                        Text(
+                            text = "✅ पूर्ण",
+                            color = EmeraldVerified,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = record.stageProgressHindi(settings),
+                color = TextDarkBrown,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(
+                    progress = { record.streakProgressFraction(settings) },
+                    color = if (isBlocked) AlertCrimson else EmeraldVerified,
+                    trackColor = HeritageGold.copy(alpha = 0.28f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50.dp))
+                )
+                LinearProgressIndicator(
+                    progress = { record.timeProgressFraction(settings) },
+                    color = if (isBlocked) AlertCrimson else DeepSaffron,
+                    trackColor = HeritageGold.copy(alpha = 0.22f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(50.dp))
+                )
+                Text(
+                    text = "⏱ कुल सक्रिय समय: ${ReferralConfig.formatMinutesAsHoursMinutesHindi(record.resolvedActiveMinutes)} (${record.resolvedActiveMinutes}/${settings.requiredReferralActiveMinutes} मिनट) • सक्रिय दिन: ${record.distinctActiveDaysCount}/${settings.requiredActiveDays}",
+                    color = TextMutedBrown,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onToggleBlocked,
+                    border = BorderStroke(1.2.dp, if (isBlocked) EmeraldVerified else AlertCrimson),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_referral_block_btn_${record.referredUid}")
+                ) {
+                    Icon(
+                        imageVector = if (isBlocked) Icons.Default.CheckCircle else Icons.Default.Block,
+                        contentDescription = if (isBlocked) "अनब्लॉक करें" else "ब्लॉक करें",
+                        tint = if (isBlocked) EmeraldVerified else AlertCrimson,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isBlocked) "अनब्लॉक करें" else "ब्लॉक करें",
+                        color = if (isBlocked) EmeraldVerified else AlertCrimson,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (record.referrerUid.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onToggleReferrerBlocked,
+                        border = BorderStroke(1.2.dp, if (isReferrerBlocked) EmeraldVerified else DeepSaffron),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_referrer_block_btn_${record.referredUid}")
+                    ) {
+                        Icon(
+                            imageVector = if (isReferrerBlocked) Icons.Default.VerifiedUser else Icons.Default.Security,
+                            contentDescription = if (isReferrerBlocked) "रेफ़रर अनब्लॉक करें" else "रेफ़रर ब्लॉक करें",
+                            tint = if (isReferrerBlocked) EmeraldVerified else DeepSaffron,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isReferrerBlocked) "रेफ़रर अनब्लॉक" else "रेफ़रर ब्लॉक",
+                            color = if (isReferrerBlocked) EmeraldVerified else DeepSaffron,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _AdminReferralPayoutItem(
+    request: ReferralPayoutRequest,
+    memberRecord: ReferralMemberRecord? = null,
+    settings: com.example.model.ReferralSettings,
+    isUserBlocked: Boolean = false,
+    onMarkPaid: (utrReferenceId: String) -> Unit,
+    onReject: () -> Unit
+) {
+    var utrInput by remember(request.id) { mutableStateOf(request.utrReferenceId) }
+    val statusColor = when (request.resolvedStatus) {
+        PayoutRequestStatus.PAID -> EmeraldVerified
+        PayoutRequestStatus.REJECTED -> AlertCrimson
+        PayoutRequestStatus.PENDING -> DeepSaffron
+    }
+
+    Surface(
+        color = IvoryBackground,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_ref_payout_req_${request.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${request.userName.ifBlank { "सदस्य" }} • ${formatInrAmount(request.amountInr)}",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "UPI: ${request.upiId} • खाताधारक: ${request.accountHolderName}",
+                        color = TextDarkBrown,
+                        fontSize = 11.5.sp
+                    )
+                    if (request.referralPortionInr > 0.0 || request.timeUsagePortionInr > 0.0) {
+                        Text(
+                            text = "हिस्सा: रेफ़रल ${formatInrAmount(request.referralPortionInr)} + समय कमाई ${formatInrAmount(request.timeUsagePortionInr)}",
+                            color = DeepSaffron,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Surface(
+                    color = statusColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Text(
+                        text = request.resolvedStatus.hindiLabel,
+                        color = statusColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (memberRecord != null || isUserBlocked) {
+                Surface(
+                    color = if (isUserBlocked) AlertCrimson.copy(alpha = 0.09f) else SoftGoldCream,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val verifyText = buildList {
+                        if (isUserBlocked) add("⛔ यूज़र ब्लॉक सूची में है")
+                        if (memberRecord != null) {
+                            add("सक्रिय दिन: ${memberRecord.distinctActiveDaysCount}/${settings.requiredActiveDays}")
+                            add("समय: ${memberRecord.resolvedActiveMinutes}/${settings.requiredReferralActiveMinutes} मि.")
+                            add(if (memberRecord.profileCompleted) "प्रोफ़ाइल पूर्ण" else "प्रोफ़ाइल अधूरी")
+                        }
+                    }.joinToString(" • ")
+                    Text(
+                        text = "सत्यापन: $verifyText",
+                        color = if (isUserBlocked) AlertCrimson else TextDarkBrown,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            if (request.resolvedStatus == PayoutRequestStatus.PAID && request.utrReferenceId.isNotBlank()) {
+                Text(
+                    text = "✅ UTR / Transaction ID: ${request.utrReferenceId}",
+                    color = EmeraldVerified,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp
+                )
+            } else if (request.resolvedStatus == PayoutRequestStatus.REJECTED && request.adminNote.isNotBlank()) {
+                Text(
+                    text = "⚠️ कारण: ${request.adminNote}",
+                    color = AlertCrimson,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp
+                )
+            } else if (request.resolvedStatus == PayoutRequestStatus.PENDING) {
+                OutlinedTextField(
+                    value = utrInput,
+                    onValueChange = { utrInput = it.take(80) },
+                    label = { Text("UTR / Transaction ID दर्ज करें *", fontSize = 11.5.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_ref_payout_utr_${request.id}")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onMarkPaid(utrInput) },
+                        enabled = utrInput.trim().length >= 4,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_ref_mark_paid_${request.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Payments,
+                            contentDescription = "भुगतान पूर्ण करें",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "भुगतान पूर्ण (Paid)",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onReject,
+                        border = BorderStroke(1.2.dp, AlertCrimson),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_ref_reject_payout_${request.id}")
+                    ) {
+                        Text(
+                            text = "अस्वीकृत करें",
+                            color = AlertCrimson,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// OFFICIAL APP DASHBOARD (@oadrajputsamajapp) — SUPER ADMIN ONLY
+// ============================================================================
+
+@Composable
+private fun AdminOfficialAppDashboardCard(
+    uiState: SamajUiState,
+    samajViewModel: SamajViewModel
+) {
+    val officialProfile = uiState.officialAppProfile
+    val postsMeta = uiState.officialMetaByPostId
+    val reelsMeta = uiState.officialMetaByReelId
+    val officialPosts = remember(uiState.posts, postsMeta) {
+        com.example.model.OfficialAppHelper.sortPostsWithPinnedFirst(
+            posts = uiState.posts.filter { com.example.model.OfficialAppHelper.isOfficialPost(it, postsMeta) },
+            metaById = postsMeta
+        )
+    }
+    val officialReels = remember(uiState.reels, reelsMeta) {
+        com.example.model.OfficialAppHelper.sortReelsWithPinnedFirst(
+            reels = uiState.reels.filter { com.example.model.OfficialAppHelper.isOfficialReel(it, reelsMeta) },
+            metaById = reelsMeta
+        )
+    }
+    val totalViews = remember(postsMeta, reelsMeta, officialProfile.totalViews) {
+        (postsMeta.values.sumOf { it.viewsCount } + reelsMeta.values.sumOf { it.viewsCount })
+            .coerceAtLeast(officialProfile.totalViews)
+    }
+    val totalReach = remember(totalViews, uiState.allMembers.size, officialPosts.size, officialReels.size, officialProfile.totalReach) {
+        maxOf(
+            officialProfile.totalReach,
+            totalViews + (uiState.allMembers.size.toLong() * (officialPosts.size + officialReels.size).coerceAtLeast(1))
+        )
+    }
+
+    var showCreateOfficialSheet by remember { mutableStateOf(false) }
+    var createSheetInitialTab by remember { mutableStateOf(0) }
+    var officialPinTop by remember { mutableStateOf(true) }
+    var bioDraft by remember(officialProfile.bioHindi) { mutableStateOf(officialProfile.bioHindi) }
+    var logoUrlDraft by remember(officialProfile.logoUrl) { mutableStateOf(officialProfile.logoUrl) }
+
+    val officialBridgeState by com.example.model.OfficialAppLiveBridge.state.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_official_app_dashboard_root"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header Card (Instagram-style Official Brand Page)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.4.dp, Color(0xFF1E88E5)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OfficialAppLogoAvatar(
+                        logoUrl = officialProfile.logoUrl.takeIf { it.isNotBlank() },
+                        size = 56.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = com.example.model.OFFICIAL_APP_DISPLAY_NAME,
+                                color = Color(0xFF0D47A1),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.5.sp
+                            )
+                            com.example.ui.components.MemberVerificationBadge(
+                                isSuperAdmin = false,
+                                hasBlueTick = true,
+                                iconSize = 16.dp,
+                                blueTickTestTag = "admin_official_blue_tick_badge"
+                            )
+                        }
+                        Text(
+                            text = "${com.example.model.OFFICIAL_APP_USERNAME} • ऑफ़िशियल डैशबोर्ड",
+                            color = Color(0xFF1565C0),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "🔒 पूर्ण गोपनीयता: आपका व्यक्तिगत नाम, फ़ोन व UID कभी सार्वजनिक नहीं दिखेगा।",
+                            color = EmeraldVerified,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // KPI Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        Triple("कुल रीच", "$totalReach", Color(0xFF0D47A1)),
+                        Triple("कुल व्यूज़", "$totalViews", Color(0xFF1565C0)),
+                        Triple("पोस्ट / रील्स", "${officialPosts.size} / ${officialReels.size}", RoyalMaroon)
+                    ).forEach { (label, value, tint) ->
+                        Surface(
+                            color = Color(0xFFE3F2FD),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(value, color = tint, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                Text(label, color = TextMutedBrown, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                // Status & Error Banners
+                if (!uiState.officialAnnouncementStatusMessage.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFFE8F5E9),
+                        border = BorderStroke(1.dp, EmeraldVerified),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = uiState.officialAnnouncementStatusMessage!!,
+                                color = EmeraldVerified,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { samajViewModel.clearOfficialAnnouncementMessages() }
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "हटाएँ", tint = EmeraldVerified, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                if (!uiState.officialAnnouncementErrorMessage.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFFFFEBEE),
+                        border = BorderStroke(1.dp, AlertCrimson),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "⚠️ ${uiState.officialAnnouncementErrorMessage}",
+                            color = AlertCrimson,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                // Quick Publish Action Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            createSheetInitialTab = 0
+                            showCreateOfficialSheet = true
+                        },
+                        enabled = !uiState.isPublishingOfficialAnnouncement,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("official_publish_photo_btn")
+                    ) {
+                        Text("📸 फ़ोटो घोषणा", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            createSheetInitialTab = 1
+                            showCreateOfficialSheet = true
+                        },
+                        enabled = !uiState.isPublishingOfficialAnnouncement,
+                        colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("official_publish_reel_btn")
+                    ) {
+                        Text("🎬 वीडियो रील घोषणा", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { samajViewModel.openOfficialAppPublicPage() },
+                    border = BorderStroke(1.dp, Color(0xFF1E88E5)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("official_preview_public_page_btn")
+                ) {
+                    Text(
+                        text = "पब्लिक पेज देखें (${com.example.model.OFFICIAL_APP_USERNAME})",
+                        color = Color(0xFF0D47A1),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
+        }
+
+        // Official Page Profile Settings (Bio & Logo URL)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.dp, HeritageGold),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "पेज विवरण व लोगो सेटिंग्स",
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                OutlinedTextField(
+                    value = bioDraft,
+                    onValueChange = { bioDraft = it },
+                    label = { Text("ऑफ़िशियल बायो (हिंदी)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                    shape = RoundedCornerShape(10.dp)
+                )
+                OutlinedTextField(
+                    value = logoUrlDraft,
+                    onValueChange = { logoUrlDraft = it },
+                    label = { Text("ऑफ़िशियल लोगो URL (वैकल्पिक)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp)
+                )
+                Button(
+                    onClick = { samajViewModel.saveOfficialAppProfile(bioDraft, logoUrlDraft) },
+                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("official_save_profile_btn")
+                ) {
+                    Text("प्रोफ़ाइल सहेजें", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Published Official Posts Management (Pin/Unpin & Delete)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.dp, HeritageGold),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "प्रकाशित ऑफ़िशियल पोस्ट (${officialPosts.size})",
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                if (officialPosts.isEmpty()) {
+                    Text(
+                        text = "अभी कोई ऑफ़िशियल फ़ोटो घोषणा नहीं है। ऊपर 'फ़ोटो घोषणा' बटन दबाएँ।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    officialPosts.forEach { post ->
+                        val isPinned = com.example.model.OfficialAppHelper.isPinnedOfficialPost(post, postsMeta)
+                        val views = postsMeta[post.id]?.viewsCount ?: 0L
+                        Surface(
+                            color = if (isPinned) Color(0xFFE3F2FD) else IvoryBackground,
+                            border = BorderStroke(1.dp, if (isPinned) Color(0xFF1E88E5) else HeritageGold.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = (if (isPinned) "📌 " else "") + post.bannerTitleHindi,
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "व्यूज़: $views • लाइक: ${post.likesCount}",
+                                    color = TextMutedBrown,
+                                    fontSize = 11.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            samajViewModel.toggleOfficialAnnouncementPin("POST", post.id, !isPinned)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("official_pin_post_${post.id}")
+                                    ) {
+                                        Text(
+                                            text = if (isPinned) "अनपिन करें" else "📌 शीर्ष पर पिन करें",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            samajViewModel.deleteOfficialAnnouncement("POST", post.id)
+                                        },
+                                        border = BorderStroke(1.dp, AlertCrimson),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("official_delete_post_${post.id}")
+                                    ) {
+                                        Text("हटाएँ", color = AlertCrimson, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Published Official Reels Management (Pin/Unpin & Delete)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.dp, HeritageGold),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "प्रकाशित ऑफ़िशियल रील्स (${officialReels.size})",
+                    color = RoyalMaroon,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                if (officialReels.isEmpty()) {
+                    Text(
+                        text = "अभी कोई ऑफ़िशियल वीडियो रील नहीं है। ऊपर 'वीडियो रील घोषणा' बटन दबाएँ।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    officialReels.forEach { reel ->
+                        val isPinned = com.example.model.OfficialAppHelper.isPinnedOfficialReel(reel, reelsMeta)
+                        val views = reelsMeta[reel.id]?.viewsCount ?: 0L
+                        Surface(
+                            color = if (isPinned) Color(0xFFE3F2FD) else IvoryBackground,
+                            border = BorderStroke(1.dp, if (isPinned) Color(0xFF1E88E5) else HeritageGold.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = (if (isPinned) "📌 " else "🎬 ") + reel.reelTitleHindi,
+                                    color = RoyalMaroon,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "व्यूज़: $views • लाइक: ${reel.likesCount}",
+                                    color = TextMutedBrown,
+                                    fontSize = 11.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            samajViewModel.toggleOfficialAnnouncementPin("REEL", reel.id, !isPinned)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("official_pin_reel_${reel.id}")
+                                    ) {
+                                        Text(
+                                            text = if (isPinned) "अनपिन करें" else "📌 शीर्ष पर पिन करें",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            samajViewModel.deleteOfficialAnnouncement("REEL", reel.id)
+                                        },
+                                        border = BorderStroke(1.dp, AlertCrimson),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("official_delete_reel_${reel.id}")
+                                    ) {
+                                        Text("हटाएँ", color = AlertCrimson, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateOfficialSheet) {
+        CreateContentBottomSheet(
+            currentUser = uiState.currentUser,
+            initialTab = createSheetInitialTab,
+            isOfficialMode = true,
+            officialPinTop = officialPinTop,
+            onOfficialPinTopChange = { officialPinTop = it },
+            onPublishFeedPost = { title, subtitle, caption, _, visualThemeId, useMaaJasmaPhoto, mediaUri, _ ->
+                samajViewModel.publishOfficialPhotoAnnouncement(
+                    title = title,
+                    subtitle = subtitle,
+                    caption = caption,
+                    visualThemeId = visualThemeId,
+                    useMaaJasmaPhoto = useMaaJasmaPhoto,
+                    mediaUri = mediaUri,
+                    isPinnedTop = officialPinTop
+                )
+                showCreateOfficialSheet = false
+            },
+            onPublishReel = { title, caption, audioTrack, visualThemeId, useMaaJasmaPhoto, mediaUri, _ ->
+                samajViewModel.publishOfficialReelAnnouncement(
+                    title = title,
+                    caption = caption,
+                    audioTrack = audioTrack,
+                    visualThemeId = visualThemeId,
+                    useMaaJasmaPhoto = useMaaJasmaPhoto,
+                    mediaUri = mediaUri,
+                    isPinnedTop = officialPinTop
+                )
+            },
+            onPublishStory = { _, _, _, _, _ -> },
+            isUploadingReel = uiState.isUploadingReel,
+            reelUploadProgress = uiState.reelUploadProgress,
+            reelUploadError = uiState.reelUploadError,
+            reelUploadStatusLabel = uiState.reelUploadStatusLabel,
+            onClearReelUploadError = { samajViewModel.clearReelUploadError() },
+            onDismiss = { showCreateOfficialSheet = false }
+        )
+    }
+
+    if (uiState.isShowingOfficialAppPublicPage) {
+        OfficialAppPublicPageModalDialog(
+            bridgeState = officialBridgeState,
+            onDismiss = { samajViewModel.closeOfficialAppPublicPage() }
+        )
+    }
+}
+
+@Composable
+private fun AdminFemalePrivacyAndSpoofReviewCard(
+    uiState: SamajUiState,
+    samajViewModel: SamajViewModel
+) {
+    val queue = uiState.privacyVerificationQueue
+    val spoofCount = queue.count { it.deviceSpoofFlagged }
+    val pendingVerifyCount = queue.count { !it.genderVerified || !it.samajVerified }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.8.dp, if (spoofCount > 0) Color(0xFFC62828) else HeritageGold),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_female_privacy_review_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "🛡️ महिला सुरक्षा व डिवाइस स्पूफ जांच",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        color = RoyalMaroon
+                    )
+                    Text(
+                        text = "महिला प्रोफ़ेशनल पेज और अनुरोध के लिए सुपर एडमिन द्वारा samajVerified व genderVerified सत्यापन अनिवार्य है।",
+                        fontSize = 11.sp,
+                        color = TextMutedBrown
+                    )
+                }
+                Surface(
+                    color = if (spoofCount > 0) Color(0xFFFFEBEE) else SoftGoldCream,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (spoofCount > 0) Color(0xFFC62828) else HeritageGold)
+                ) {
+                    Text(
+                        text = "स्पूफ: $spoofCount • लंबित: $pendingVerifyCount",
+                        color = if (spoofCount > 0) Color(0xFFB71C1C) else RoyalMaroon,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (queue.isEmpty()) {
+                Surface(
+                    color = SoftGoldCream,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "अभी कोई महिला सत्यापन या डिवाइस स्पूफ अलर्ट लंबित नहीं है।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                queue.forEach { rec ->
+                    val isFlagged = rec.deviceSpoofFlagged || rec.femalePrivacyBlocked
+                    Surface(
+                        color = if (isFlagged) Color(0xFFFFEBEE) else IvoryBackground,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = if (isFlagged) 1.5.dp else 1.dp,
+                            color = if (isFlagged) Color(0xFFC62828) else HeritageGold
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("privacy_review_item_${rec.uid}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = rec.fullName.ifBlank { "सदस्य (${rec.uid.take(6)})" },
+                                        color = RoyalMaroon,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp
+                                    )
+                                    Text(
+                                        text = "📞 ${rec.phone.ifBlank { "—" }} • जेंडर: ${rec.gender.ifBlank { "UNKNOWN" }}",
+                                        color = TextDarkBrown,
+                                        fontSize = 11.sp
+                                    )
+                                    if (rec.registeredAndroidId.isNotBlank()) {
+                                        Text(
+                                            text = "डिवाइस ID: ${rec.registeredAndroidId}",
+                                            color = TextMutedBrown,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = when {
+                                        rec.deviceSpoofFlagged -> Color(0xFFC62828)
+                                        rec.femalePrivacyBlocked -> Color(0xFFD84315)
+                                        rec.samajVerified && rec.genderVerified -> EmeraldVerified
+                                        else -> DeepSaffron
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            rec.deviceSpoofFlagged -> "🚨 स्पूफ फ्लैग"
+                                            rec.femalePrivacyBlocked -> "⛔ अवरुद्ध"
+                                            rec.samajVerified && rec.genderVerified -> "✓ सत्यापित"
+                                            else -> "⏳ लंबित"
+                                        },
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (rec.deviceSpoofReason.isNotBlank()) {
+                                Text(
+                                    text = "कारण: ${rec.deviceSpoofReason}",
+                                    color = Color(0xFFB71C1C),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        samajViewModel.adminVerifyUserFemalePrivacy(
+                                            targetUid = rec.uid,
+                                            approveGender = true,
+                                            blockFemaleAccess = false,
+                                            clearSpoofFlag = true
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("privacy_approve_btn_${rec.uid}")
+                                ) {
+                                    Text("✓ सत्यापित करें", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        samajViewModel.adminVerifyUserFemalePrivacy(
+                                            targetUid = rec.uid,
+                                            approveGender = false,
+                                            blockFemaleAccess = true,
+                                            clearSpoofFlag = false
+                                        )
+                                    },
+                                    border = BorderStroke(1.dp, Color(0xFFC62828)),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("privacy_block_btn_${rec.uid}")
+                                ) {
+                                    Text("⛔ ब्लॉक करें", color = Color(0xFFC62828), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (rec.deviceSpoofFlagged) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            samajViewModel.adminVerifyUserFemalePrivacy(
+                                                targetUid = rec.uid,
+                                                approveGender = rec.genderVerified,
+                                                blockFemaleAccess = rec.femalePrivacyBlocked,
+                                                clearSpoofFlag = true
+                                            )
+                                        },
+                                        border = BorderStroke(1.dp, RoyalMaroon),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("privacy_clear_flag_btn_${rec.uid}")
+                                    ) {
+                                        Text("फ्लैग हटाएँ", color = RoyalMaroon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatAdminModerationTime(epochMillis: Long): String {
+    if (epochMillis <= 0L) return "उपलब्ध नहीं"
+    return runCatching {
+        SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale("hi", "IN")).format(Date(epochMillis))
+    }.getOrDefault("उपलब्ध नहीं")
+}
+
+// ============================================================================
+// SUPER ADMIN: SUSPENDED ACCOUNTS & REOPEN APPEAL MESSAGES
+// ============================================================================
+@Composable
+private fun AdminSuspendedAndAppealsCard(
+    uiState: SamajUiState,
+    samajViewModel: SamajViewModel
+) {
+    val context = LocalContext.current
+    val suspendedRecords = uiState.suspendedUsersAndAppeals
+    val pendingAppealsCount = suspendedRecords.count { it.appealStatus.equals("PENDING", ignoreCase = true) }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.3.dp, HeritageGold),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_suspended_appeals_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "⛔ सस्पेंड खाते व अपील संदेश",
+                        color = RoyalMaroon,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "कुल सस्पेंड: ${suspendedRecords.size} • नई अपील (PENDING): $pendingAppealsCount",
+                        color = TextMutedBrown,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (pendingAppealsCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AlertCrimson
+                    ) {
+                        Text(
+                            text = "$pendingAppealsCount नई अपील",
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
+
+            if (suspendedRecords.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = WarmSandSurface,
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "अभी कोई भी खाता सस्पेंड नहीं है। जब आप किसी सदस्य को सस्पेंड करेंगे, तो उसका कारण और उसका अपील संदेश यहाँ दिखाई देगा।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    suspendedRecords.forEach { rec: SuspendedUserAppealRecord ->
+                        val isPendingAppeal = rec.appealStatus.equals("PENDING", ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = WarmSandSurface,
+                            border = BorderStroke(
+                                width = if (isPendingAppeal) 1.5.dp else 1.dp,
+                                color = if (isPendingAppeal) AlertCrimson else HeritageGold.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("suspended_appeal_item_${rec.uid}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = rec.fullName.ifBlank { "समाज सदस्य" },
+                                            color = RoyalMaroon,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        val meta = listOfNotNull(
+                                            rec.phone.takeIf { it.isNotBlank() }?.let { "📞 $it" },
+                                            rec.username.takeIf { it.isNotBlank() }?.let { "@${it.removePrefix("@")}" },
+                                            rec.gotra.takeIf { it.isNotBlank() }?.let { "गोत्र: $it" }
+                                        ).joinToString(" • ")
+                                        if (meta.isNotBlank()) {
+                                            Text(text = meta, color = TextDarkBrown, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        if (rec.villageOrLocation.isNotBlank()) {
+                                            Text(
+                                                text = "पता: ${rec.villageOrLocation}",
+                                                color = TextMutedBrown,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isPendingAppeal) AlertCrimson else Color(0xFFD84315)
+                                    ) {
+                                        Text(
+                                            text = if (isPendingAppeal) "अपील प्राप्त (PENDING)" else "सस्पेंड",
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                // Suspension Reason
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = AlertCrimson.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "सस्पेंड कारण: ${rec.suspensionReason.ifBlank { "दर्ज नहीं" }}",
+                                            color = AlertCrimson,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "समय: ${formatAdminModerationTime(rec.suspendedAt)}",
+                                            color = TextMutedBrown,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+
+                                // Appeal Message Box
+                                if (rec.appealMessage.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = SoftGoldCream,
+                                        border = BorderStroke(1.dp, HeritageGold),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(
+                                                text = "📩 यूज़र का अपील / अनुरोध संदेश:",
+                                                color = RoyalMaroon,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                            Text(
+                                                text = rec.appealMessage,
+                                                color = TextDarkBrown,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp
+                                            )
+                                            if (rec.appealSentAt > 0L) {
+                                                Text(
+                                                    text = "भेजा गया: ${formatAdminModerationTime(rec.appealSentAt)}",
+                                                    color = TextMutedBrown,
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "अभी तक यूज़र ने कोई अपील संदेश नहीं भेजा है।",
+                                        color = TextMutedBrown,
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            samajViewModel.adminUnsuspendMemberAccount(rec.uid)
+                                            Toast.makeText(context, "खाता पुनः चालू कर दिया गया है।", Toast.LENGTH_SHORT).show()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_unsuspend_btn_${rec.uid}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Unsuspend Account",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "सस्पेंशन हटाएँ / खाता चालू करें (Unsuspend & Reopen)",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// SUPER ADMIN: SOFT-DELETED ACCOUNTS SEARCH & ONE-TAP RECOVERY
+// ============================================================================
+@Composable
+private fun AdminDeletedAccountsRecoveryCard(
+    uiState: SamajUiState,
+    samajViewModel: SamajViewModel
+) {
+    val context = LocalContext.current
+    var recoverySearchQuery by remember { mutableStateOf("") }
+    val allDeleted = uiState.deletedAccountsForRecovery
+
+    val filteredDeleted = remember(allDeleted, recoverySearchQuery) {
+        val q = recoverySearchQuery.trim().lowercase(Locale.getDefault())
+        if (q.isEmpty()) {
+            allDeleted
+        } else {
+            val cleanHandle = q.removePrefix("@")
+            allDeleted.filter { rec ->
+                rec.fullName.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.phone.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.villageOrWard.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.district.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.state.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.gotra.lowercase(Locale.getDefault()).contains(q) ||
+                    rec.username.lowercase(Locale.getDefault()).removePrefix("@").contains(cleanHandle) ||
+                    rec.uid.lowercase(Locale.getDefault()).contains(q)
+            }
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+        border = BorderStroke(1.3.dp, HeritageGold),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_deleted_recovery_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "🗑️ डिलीट खाते व रिकवरी (${allDeleted.size})",
+                    color = RoyalMaroon,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = "नाम, मोबाइल नंबर, गाँव/जिला, गोत्र या @username से खोजकर किसी भी डिलीट खाते को उसके पूरे डेटा व वॉलेट सहित वापस रिकवर करें।",
+                    color = TextMutedBrown,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+            }
+
+            OutlinedTextField(
+                value = recoverySearchQuery,
+                onValueChange = { recoverySearchQuery = it },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search Deleted Accounts",
+                        tint = RoyalMaroon
+                    )
+                },
+                trailingIcon = {
+                    if (recoverySearchQuery.isNotEmpty()) {
+                        IconButton(onClick = { recoverySearchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Clear Search",
+                                tint = TextMutedBrown
+                            )
+                        }
+                    }
+                },
+                label = { Text("नाम, मोबाइल, गाँव, गोत्र या @username खोजें", fontSize = 12.sp) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SaffronPrimary,
+                    unfocusedBorderColor = HeritageGold,
+                    cursorColor = RoyalMaroon,
+                    focusedContainerColor = WarmSandSurface,
+                    unfocusedContainerColor = WarmSandSurface
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_deleted_search_input")
+            )
+
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
+
+            if (filteredDeleted.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = WarmSandSurface,
+                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (allDeleted.isEmpty()) {
+                            "अभी कोई भी डिलीट (Soft Deleted) खाता उपलब्ध नहीं है।"
+                        } else {
+                            "\"$recoverySearchQuery\" के अनुसार कोई डिलीट खाता नहीं मिला।"
+                        },
+                        color = TextMutedBrown,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    filteredDeleted.forEach { rec: DeletedAccountRecoveryRecord ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = WarmSandSurface,
+                            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("deleted_recovery_item_${rec.uid}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(
+                                                text = rec.fullName.ifBlank { "हटाया गया सदस्य" },
+                                                color = RoyalMaroon,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                            if (rec.isVerified) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "Verified",
+                                                    tint = EmeraldVerified,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                        val meta = listOfNotNull(
+                                            rec.phone.takeIf { it.isNotBlank() }?.let { "📞 $it" },
+                                            rec.username.takeIf { it.isNotBlank() }?.let { "@${it.removePrefix("@")}" },
+                                            rec.gotra.takeIf { it.isNotBlank() }?.let { "गोत्र: $it" }
+                                        ).joinToString(" • ")
+                                        if (meta.isNotBlank()) {
+                                            Text(text = meta, color = TextDarkBrown, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        val locationText = listOf(rec.villageOrWard, rec.district, rec.state)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(", ")
+                                        if (locationText.isNotBlank()) {
+                                            Text(text = "पता: $locationText", color = TextMutedBrown, fontSize = 11.sp)
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = AlertCrimson
+                                    ) {
+                                        Text(
+                                            text = "DELETED",
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = SoftGoldCream,
+                                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "वॉलेट: ₹${formatWholeOrDecimalInr(rec.walletBalance)}",
+                                            color = RoyalMaroon,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = if (rec.isVerified) "सत्यापित डेटा सुरक्षित ✓" else "डेटा सुरक्षित",
+                                            color = EmeraldVerified,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "डिलीट तिथि: ${formatAdminModerationTime(rec.deletedAt)}",
+                                    color = TextMutedBrown,
+                                    fontSize = 10.5.sp
+                                )
+
+                                Button(
+                                    onClick = {
+                                        samajViewModel.adminRecoverDeletedAccount(rec.uid)
+                                        Toast.makeText(context, "खाता सफलतापूर्वक रिकवर कर दिया गया है।", Toast.LENGTH_SHORT).show()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_recover_deleted_btn_${rec.uid}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Restore,
+                                        contentDescription = "Recover Account",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "खाता रिकवर करें (Recover Account)",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

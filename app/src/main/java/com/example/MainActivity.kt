@@ -16,6 +16,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -54,12 +58,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Refresh
@@ -76,6 +84,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -85,6 +94,8 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -115,6 +126,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -123,6 +137,7 @@ import com.example.model.AppMaintenanceConfig
 import com.example.model.AppOpenPopupBannerConfig
 import com.example.model.CallType
 import com.example.model.LocalizedUiStrings
+import com.example.model.ReferralConfig
 import com.example.model.SamajServiceModule
 import com.example.notifications.SamajNotificationHelper
 import com.example.ui.components.AdMobConfig
@@ -151,12 +166,16 @@ import com.example.ui.screens.IncomingEmergencyAlertDialog
 import com.example.ui.screens.LiveEmergencyTrackingScreen
 import com.example.ui.screens.LoginOtpScreen
 import com.example.ui.screens.ProfileBioDataScreen
+import com.example.ui.screens.ReferAndEarnScreenDialog
 import com.example.ui.screens.SamajLiveStreamRoomDialog
 import com.example.ui.screens.SamajServiceModuleHostScreen
 import com.example.ui.screens.SecureChatScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SocialCommentsBottomSheet
 import com.example.ui.screens.UploadStoryModalDialog
+import com.example.ui.screens.ChatHeaderLivePresenceBar
+import com.example.ui.screens.ChatListLivePresenceStrip
+import com.example.ui.screens.DirectoryLivePresenceSection
 import com.example.ui.screens.VerifiedDigitalIdCardModalDialog
 import com.example.ui.screens.VerticalReelsPlayerSection
 import com.example.ui.theme.AlertCrimson
@@ -180,6 +199,7 @@ import com.example.viewmodel.SamajViewModel
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.analytics.FirebaseAnalytics
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -216,6 +236,14 @@ class MainActivity : ComponentActivity() {
             android.util.Log.w("MainActivity", "FirebaseApp init warning: ${t.message}")
         }
 
+        runCatching {
+            val analytics = FirebaseAnalytics.getInstance(this)
+            analytics.setAnalyticsCollectionEnabled(true)
+            if (savedInstanceState == null) {
+                analytics.logEvent(FirebaseAnalytics.Event.APP_OPEN, Bundle())
+            }
+        }
+
         runCatching { handleCallActionIntent(intent) }
         runCatching { handleNotificationDeepLinkIntent(intent) }
 
@@ -235,6 +263,14 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            val isFemalePrivacySecureActive by com.example.model.FlagSecureLiveBridge.isSecureActive.collectAsStateWithLifecycle()
+            androidx.compose.runtime.LaunchedEffect(isFemalePrivacySecureActive) {
+                if (isFemalePrivacySecureActive) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             MyApplicationTheme {
                 Box(modifier = Modifier.fillMaxSize()) {
                     OadRajputSamajAppRoot(
@@ -343,7 +379,30 @@ fun OadRajputSamajAppRoot(
     onCheckForPlayUpdate: ((String) -> Unit) -> Unit = {}
 ) {
     val uiState by samajViewModel.uiState.collectAsStateWithLifecycle()
+    val isWeakOrOfflineNetwork by SamajApplication.isWeakOrOfflineNetwork.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Foreground app-usage timer, live Online/Offline presence & network quality re-check
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    SamajApplication.refreshNetworkQuality(context)
+                    samajViewModel.onAppForegroundResumed()
+                }
+                Lifecycle.Event.ON_PAUSE -> samajViewModel.onAppForegroundPaused()
+                Lifecycle.Event.ON_STOP -> samajViewModel.onAppBackgroundStopped()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            samajViewModel.onAppForegroundPaused()
+        }
+    }
+
     var activeReelIdForCommentsTab by remember { mutableStateOf<String?>(null) }
     var activeReelsTabStoryViewerIndex by remember { mutableStateOf<Int?>(null) }
     var showReelsTabUploadStoryModal by rememberSaveable { mutableStateOf(false) }
@@ -504,6 +563,7 @@ fun OadRajputSamajAppRoot(
                     displayName = signedInUser.displayName,
                     email = signedInUser.email ?: signedInUser.phoneNumber
                 )
+                samajViewModel.markCurrentUserOnlineIfForeground()
             } catch (t: Throwable) {
                 android.util.Log.w("MainActivity", "Live Firestore sync warning: ${t.message}")
             }
@@ -561,8 +621,49 @@ fun OadRajputSamajAppRoot(
             uiState.userProfileFetchFailed ||
             uiState.isMandatoryBioDataGateActive)
 
-    LaunchedEffect(isBioDataGateBlocking) {
-        SafeAdManager.isBioDataGateBlocked = isBioDataGateBlocking
+    // Hard 4.2-second fail-safe so weak/offline network NEVER leaves the user stuck on loading overlay
+    LaunchedEffect(uiState.isFetchingUserProfileAfterAuth, uiState.userProfileFetchFailed) {
+        if (uiState.isFetchingUserProfileAfterAuth || uiState.userProfileFetchFailed) {
+            kotlinx.coroutines.delay(4_200L)
+            samajViewModel.forceDismissProfileLoadingOnTimeout()
+        }
+    }
+
+    val isAccountDeletedLocked = signedInUser.uid != SamajViewModel.AUTHORIZED_SUPER_ADMIN_UID &&
+        !uiState.isShowingLoginScreen &&
+        (uiState.isCurrentUserDeletedAccount || uiState.accountStatus.equals("DELETED", ignoreCase = true))
+
+    val isAccountSuspendedLocked = signedInUser.uid != SamajViewModel.AUTHORIZED_SUPER_ADMIN_UID &&
+        !uiState.isShowingLoginScreen &&
+        !isAccountDeletedLocked &&
+        (uiState.isCurrentUserSuspended || uiState.accountStatus.equals("SUSPENDED", ignoreCase = true))
+
+    LaunchedEffect(isBioDataGateBlocking, isAccountDeletedLocked, isAccountSuspendedLocked) {
+        SafeAdManager.isBioDataGateBlocked = isBioDataGateBlocking || isAccountDeletedLocked || isAccountSuspendedLocked
+    }
+
+    val activeAnalyticsScreen: String? = when {
+        uiState.isShowingAdminDashboard -> "AdminDashboard"
+        isAccountDeletedLocked || isAccountSuspendedLocked -> null
+        isBioDataGateBlocking || uiState.isShowingLoginScreen -> null
+        else -> when (uiState.currentTab) {
+            MainTab.HOME_HISTORY -> "Home"
+            MainTab.REELS -> "Reels"
+            MainTab.DIRECTORY -> "Directory"
+            MainTab.SECURE_CHAT -> "Chat"
+            MainTab.PROFILE_BIODATA -> "Profile"
+        }
+    }
+
+    LaunchedEffect(activeAnalyticsScreen) {
+        val screenName = activeAnalyticsScreen ?: return@LaunchedEffect
+        runCatching {
+            val bundle = Bundle().apply {
+                putString(FirebaseAnalytics.Param.SCREEN_NAME, screenName)
+                putString(FirebaseAnalytics.Param.SCREEN_CLASS, "MainActivity")
+            }
+            FirebaseAnalytics.getInstance(context).logEvent(FirebaseAnalytics.Event.SCREEN_VIEW, bundle)
+        }
     }
 
     val activeCall = uiState.activeCallSession
@@ -586,6 +687,24 @@ fun OadRajputSamajAppRoot(
             samajViewModel = samajViewModel,
             onExitToUserApp = { samajViewModel.setShowAdminDashboard(false) },
             onLogoutAdmin = samajViewModel::logoutSuperAdmin
+        )
+    } else if (isAccountDeletedLocked) {
+        DeletedAccountLockedScreen(
+            memberName = uiState.currentUser.fullName,
+            onSignOut = samajViewModel::signOutUser
+        )
+    } else if (isAccountSuspendedLocked) {
+        SuspendedAccountAppealScreen(
+            memberName = uiState.currentUser.fullName,
+            suspensionReason = uiState.currentUserSuspensionReason,
+            suspendedAt = uiState.currentUserSuspendedAt,
+            existingAppealMessage = uiState.currentUserAppealMessage,
+            appealStatus = uiState.currentUserAppealStatus,
+            appealSentAt = uiState.currentUserAppealSentAt,
+            isSubmittingAppeal = uiState.isSubmittingAppeal,
+            appealStatusNotice = uiState.appealStatusNotice,
+            onSubmitAppeal = samajViewModel::submitCurrentUserSuspensionAppeal,
+            onSignOut = samajViewModel::signOutUser
         )
     } else if ((uiState.maintenanceConfig.isMaintenanceModeEnabled || uiState.remoteUiConfig.maintenanceEnabled) && !uiState.isAdminLoggedIn) {
         val effectiveMaintenanceConfig = if (uiState.remoteUiConfig.maintenanceEnabled && uiState.remoteUiConfig.maintenanceMessage.isNotBlank()) {
@@ -721,6 +840,19 @@ fun OadRajputSamajAppRoot(
                 isBioDataGateBlocking ||
                 uiState.selectedMemberBioModal != null
         val shouldShowBottomBannerAd = !isImmersiveReelsView && !isDedicatedStoriesView && !isEmergencyOrSensitiveScreen && !isBioDataGateBlocking
+        LaunchedEffect(
+            shouldShowBottomBannerAd,
+            uiState.currentTab,
+            uiState.adControlConfig.masterAdsEnabled,
+            uiState.adControlConfig.bannerEnabled
+        ) {
+            if (shouldShowBottomBannerAd && uiState.adControlConfig.masterAdsEnabled && uiState.adControlConfig.bannerEnabled) {
+                samajViewModel.recordAdImpressionAnalytics(
+                    adType = "banner",
+                    source = uiState.currentTab.name
+                )
+            }
+        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -730,6 +862,7 @@ fun OadRajputSamajAppRoot(
                         currentTab = uiState.currentTab,
                         localizedStrings = uiState.localizedStrings,
                         isAdminLoggedIn = uiState.isAdminLoggedIn,
+                        isWeakOrOfflineNetwork = isWeakOrOfflineNetwork,
                         onRefreshData = { samajViewModel.forceRefreshAllData(context) },
                         onOpenAdminDashboard = { samajViewModel.setShowAdminDashboard(true) },
                         onOpenCreateContent = { showCreateContentSheet = true },
@@ -754,6 +887,12 @@ fun OadRajputSamajAppRoot(
                             val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
                             if (uiState.currentTab == MainTab.REELS && tab != MainTab.REELS) {
                                 SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "reels_tab_exit") {
+                                    if (SafeAdManager.getSecondsSinceLastInterstitial() <= 2L) {
+                                        samajViewModel.recordAdImpressionAnalytics(
+                                            adType = "interstitial",
+                                            source = "reels_tab_exit"
+                                        )
+                                    }
                                     if (tab != uiState.currentTab) {
                                         SamajApplication.releaseMemoryCaches(context, clearAds = false)
                                     }
@@ -872,6 +1011,12 @@ fun OadRajputSamajAppRoot(
                                     } else {
                                         val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
                                         SafeAdManager.tryShowInterstitialOnTransition(hostActivity, "service_module_open") {
+                                            if (SafeAdManager.getSecondsSinceLastInterstitial() <= 2L) {
+                                                samajViewModel.recordAdImpressionAnalytics(
+                                                    adType = "interstitial",
+                                                    source = "service_module_open"
+                                                )
+                                            }
                                             samajViewModel.openServiceModule(module)
                                         }
                                     }
@@ -1020,7 +1165,8 @@ fun OadRajputSamajAppRoot(
                                 focusedReelId = uiState.focusedReelId,
                                 onConsumeFocusedReel = { samajViewModel.focusReelById(null) },
                                 verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
-                                blueTickMemberIds = uiState.activeBlueTickMemberUids
+                                blueTickMemberIds = uiState.activeBlueTickMemberUids,
+                                onLoadMoreReels = samajViewModel::loadMoreReels
                             )
                         }
                         if (activeReelsTabStoryViewerIndex != null) {
@@ -1084,57 +1230,78 @@ fun OadRajputSamajAppRoot(
                     }
 
                     MainTab.DIRECTORY -> {
-                        DirectorySearchScreen(
-                            uiState = uiState,
-                            availableStates = samajViewModel.getAvailableStates(),
-                            availableDistricts = samajViewModel.getAvailableDistricts(uiState.filterState),
-                            availableTehsilsOrCities = samajViewModel.getAvailableTehsilsOrCities(
-                                uiState.filterState,
-                                uiState.filterDistrict,
-                                uiState.filterAreaType
-                            ),
-                            availableVillages = samajViewModel.getAvailableVillages(
-                                uiState.filterState,
-                                uiState.filterDistrict,
-                                uiState.filterTehsilOrCity
-                            ),
-                            onSearchQueryChange = samajViewModel::setDirectorySearchQuery,
-                            onSelectAreaType = samajViewModel::setDirectoryAreaFilter,
-                            onSelectState = samajViewModel::setDirectoryStateFilter,
-                            onSelectDistrict = samajViewModel::setDirectoryDistrictFilter,
-                            onSelectTehsilOrCity = samajViewModel::setDirectoryTehsilFilter,
-                            onSelectVillage = samajViewModel::setDirectoryVillageFilter,
-                            onClearAllFilters = samajViewModel::clearDirectoryFilters,
-                            onStartSecretChat = samajViewModel::startOrOpenDirectChatWith,
-                            onStartVoiceCall = { member -> samajViewModel.startDirectCall(member, CallType.AUDIO) },
-                            onStartVideoCall = { member -> samajViewModel.startDirectCall(member, CallType.VIDEO) },
-                            onInspectMemberBio = samajViewModel::showMemberBioModal,
-                            onReportMember = { member, reason ->
-                                samajViewModel.reportUgcContent("MEMBER_PROFILE", member.uid, member.fullName, reason)
-                            },
-                            onBlockMember = { member ->
-                                samajViewModel.blockUserAndHideContent(member.uid, member.fullName)
-                            },
-                            onRefreshData = { samajViewModel.forceRefreshAllData(context) },
-                            onOpenProfileToSetGender = samajViewModel::openProfileToSelectGender,
-                            onLoadMoreMembers = samajViewModel::loadMoreDirectoryMembers
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            DirectoryLivePresenceSection(
+                                members = uiState.filteredMembers,
+                                onMemberClick = samajViewModel::showMemberBioModal
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                DirectorySearchScreen(
+                                    uiState = uiState,
+                                    availableStates = samajViewModel.getAvailableStates(),
+                                    availableDistricts = samajViewModel.getAvailableDistricts(uiState.filterState),
+                                    availableTehsilsOrCities = samajViewModel.getAvailableTehsilsOrCities(
+                                        uiState.filterState,
+                                        uiState.filterDistrict,
+                                        uiState.filterAreaType
+                                    ),
+                                    availableVillages = samajViewModel.getAvailableVillages(
+                                        uiState.filterState,
+                                        uiState.filterDistrict,
+                                        uiState.filterTehsilOrCity
+                                    ),
+                                    onSearchQueryChange = samajViewModel::setDirectorySearchQuery,
+                                    onSelectAreaType = samajViewModel::setDirectoryAreaFilter,
+                                    onSelectState = samajViewModel::setDirectoryStateFilter,
+                                    onSelectDistrict = samajViewModel::setDirectoryDistrictFilter,
+                                    onSelectTehsilOrCity = samajViewModel::setDirectoryTehsilFilter,
+                                    onSelectVillage = samajViewModel::setDirectoryVillageFilter,
+                                    onClearAllFilters = samajViewModel::clearDirectoryFilters,
+                                    onStartSecretChat = samajViewModel::startOrOpenDirectChatWith,
+                                    onStartVoiceCall = { member -> samajViewModel.startDirectCall(member, CallType.AUDIO) },
+                                    onStartVideoCall = { member -> samajViewModel.startDirectCall(member, CallType.VIDEO) },
+                                    onInspectMemberBio = samajViewModel::showMemberBioModal,
+                                    onReportMember = { member, reason ->
+                                        samajViewModel.reportUgcContent("MEMBER_PROFILE", member.uid, member.fullName, reason)
+                                    },
+                                    onBlockMember = { member ->
+                                        samajViewModel.blockUserAndHideContent(member.uid, member.fullName)
+                                    },
+                                    onRefreshData = { samajViewModel.forceRefreshAllData(context) },
+                                    onOpenProfileToSetGender = samajViewModel::openProfileToSelectGender,
+                                    onLoadMoreMembers = samajViewModel::loadMoreDirectoryMembers
+                                )
+                            }
+                        }
                     }
 
                     MainTab.SECURE_CHAT -> {
-                        SecureChatScreen(
-                            uiState = uiState,
-                            onSelectSubTab = samajViewModel::selectChatSubTab,
-                            onOpenChatRoom = samajViewModel::openChatRoom,
-                            onSendMessage = samajViewModel::sendChatMessage,
-                            onSendMediaMessage = samajViewModel::sendChatMediaMessage,
-                            onStartDirectCall = samajViewModel::startDirectCallFromChatRoom,
-                            onStartOrJoinGroupCall = samajViewModel::startOrJoinGroupCall,
-                            onCreateRegionalGroup = samajViewModel::createRegionalCommunityGroup,
-                            onDeleteRegionalGroup = samajViewModel::deleteRegionalCommunityGroup,
-                            onReportChat = samajViewModel::reportUgcContent,
-                            onBlockChatUser = samajViewModel::blockUserAndHideContent
-                        )
+                        val activeRoomNow = uiState.activeChatRoom
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (activeRoomNow != null) {
+                                ChatHeaderLivePresenceBar(room = activeRoomNow)
+                            } else if (uiState.selectedChatSubTab == 0) {
+                                ChatListLivePresenceStrip(
+                                    rooms = uiState.chatRooms,
+                                    onOpenRoom = { chatId -> samajViewModel.openChatRoom(chatId) }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                SecureChatScreen(
+                                    uiState = uiState,
+                                    onSelectSubTab = samajViewModel::selectChatSubTab,
+                                    onOpenChatRoom = samajViewModel::openChatRoom,
+                                    onSendMessage = samajViewModel::sendChatMessage,
+                                    onSendMediaMessage = samajViewModel::sendChatMediaMessage,
+                                    onStartDirectCall = samajViewModel::startDirectCallFromChatRoom,
+                                    onStartOrJoinGroupCall = samajViewModel::startOrJoinGroupCall,
+                                    onCreateRegionalGroup = samajViewModel::createRegionalCommunityGroup,
+                                    onDeleteRegionalGroup = samajViewModel::deleteRegionalCommunityGroup,
+                                    onReportChat = samajViewModel::reportUgcContent,
+                                    onBlockChatUser = samajViewModel::blockUserAndHideContent
+                                )
+                            }
+                        }
                     }
 
                     MainTab.PROFILE_BIODATA -> {
@@ -1170,6 +1337,19 @@ fun OadRajputSamajAppRoot(
                             },
                             onDeleteAccountAndData = samajViewModel::deleteCurrentUserAccountAndData
                         )
+                    }
+                }
+                if (isImmersiveReelsView) {
+                    AnimatedVisibility(
+                        visible = isWeakOrOfflineNetwork,
+                        enter = expandVertically(),
+                        exit = shrinkVertically(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                    ) {
+                        _SlowNetworkCacheBannerPill()
                     }
                 }
             }
@@ -1301,6 +1481,12 @@ fun OadRajputSamajAppRoot(
                         SamajApplication.releaseMemoryCaches(context, clearAds = false)
                         val hostActivity = KeystoreFingerprintExtractor.findActivity(context)
                         SafeAdManager.showInterstitialAfterReelUpload(hostActivity) {
+                            if (SafeAdManager.getSecondsSinceLastInterstitial() <= 2L) {
+                                samajViewModel.recordAdImpressionAnalytics(
+                                    adType = "interstitial",
+                                    source = "reel_upload"
+                                )
+                            }
                             runCatching {
                                 showDedicatedStoriesInReelsTab = false
                                 samajViewModel.keepLiveAppOnReelsTab(reelId)
@@ -1352,34 +1538,63 @@ fun OadRajputSamajAppRoot(
         )
     }
 
-    // REFERRAL / INVITE SAMAJ FRIENDS DIALOG (Section 4.6 of PRD)
+    // REFERRAL / REFER & EARN FULL-SCREEN DASHBOARD (Direct Play Store Install Referrer + 2-Stage Rewards)
+    LaunchedEffect(uiState.firebaseAuthUid) {
+        if (!uiState.firebaseAuthUid.isNullOrBlank()) {
+            samajViewModel.recordDailyReferralActiveOpen()
+        }
+    }
+
     if (uiState.showReferralSheet) {
-        val appId = "com.aistudio.oadrajputsamaj.kxmzpq"
-        val playStoreReferralUrl = "https://play.google.com/store/apps/details?id=$appId&referrer=${uiState.currentUser.referralCode}"
+        ReferAndEarnScreenDialog(
+            userName = uiState.currentUser.fullName.ifBlank { "समाज सदस्य" },
+            referralCode = uiState.effectiveMyReferralCode,
+            referredByCode = uiState.referredByCode,
+            referralWalletBalance = uiState.referralWalletBalance,
+            referralTotalEarnedInr = uiState.referralTotalEarnedInr,
+            referralTotalWithdrawnInr = uiState.referralTotalWithdrawnInr,
+            myActiveDaysCount = uiState.myActiveDates.distinct().size,
+            settings = uiState.referralSettings,
+            referredMembers = uiState.referredMembers,
+            payoutRequests = uiState.referralPayoutRequests,
+            isSubmittingPayout = uiState.isSubmittingReferralPayout,
+            isApplyingReferralCode = uiState.isApplyingReferralCode,
+            statusMessage = uiState.referralStatusMessage,
+            errorMessage = uiState.referralErrorMessage,
+            todayActiveSeconds = uiState.todayActiveSeconds,
+            todayPaidSeconds = uiState.todayPaidSeconds,
+            myTenDayActiveMinutes = uiState.myTenDayActiveMinutes,
+            myTotalActiveMinutes = uiState.myTotalActiveMinutes,
+            timeUsageWalletBalance = uiState.timeUsageWalletBalance,
+            timeUsageTotalEarnedInr = uiState.timeUsageTotalEarnedInr,
+            todayTimeEarningEstimateInr = uiState.todayTimeEarningEstimateInr,
+            isForegroundTimerRunning = uiState.isForegroundTimerRunning,
+            onShareWhatsAppOrSystem = { _, code ->
+                val shareText = ReferralConfig.buildPlayStoreShareMessageHindi(
+                    referralCode = code,
+                    settings = uiState.referralSettings
+                )
 
-        _InviteSamajDialog(
-            uiState = uiState,
-            playStoreUrl = playStoreReferralUrl,
-            onDismiss = { samajViewModel.toggleReferralSheet(false) },
-            onShareViaSystem = {
-                val shareText = "॥ जय सती शिरोमणि माता जसमा ओडन ॥\n\n" +
-                    "ओड राजपूत समाज के गौरवशाली इतिहास, १०३ पीढ़ी सूर्यवंश-रघुवंश वंशावली, डायरेक्टरी और सुरक्षित चैट से जुड़ने के लिए नीचे दिए गए लिंक से ऐप डाउनलोड करें:\n\n" +
-                    "📲 प्ले स्टोर से डाउनलोड करें:\n" +
-                    "$playStoreReferralUrl\n\n" +
-                    "मेरा रेफरल कोड: ${uiState.currentUser.referralCode}"
-
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                val whatsappIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage("com.whatsapp")
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, shareText)
                 }
                 runCatching {
-                    context.startActivity(Intent.createChooser(shareIntent, "समाज बंधुओं को आमंत्रित करें"))
+                    context.startActivity(whatsappIntent)
+                }.onFailure {
+                    runCatching {
+                        context.startActivity(Intent.createChooser(fallbackIntent, "समाज बंधुओं को आमंत्रित करें"))
+                    }
                 }
-                samajViewModel.toggleReferralSheet(false)
             },
-            onOpenPlayStore = {
-                val marketUri = Uri.parse("market://details?id=$appId&referrer=${uiState.currentUser.referralCode}")
-                val webFallbackUri = Uri.parse(playStoreReferralUrl)
+            onOpenPlayStore = { code ->
+                val marketUri = Uri.parse(ReferralConfig.buildMarketReferralUriString(code))
+                val webFallbackUri = Uri.parse(ReferralConfig.buildPlayStoreReferralUrl(code))
                 try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, marketUri).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1392,7 +1607,15 @@ fun OadRajputSamajAppRoot(
                     }
                 } catch (_: Throwable) {
                 }
-            }
+            },
+            onApplyManualReferralCode = { code ->
+                samajViewModel.applyReferralCodeIfEligible(code, isManualEntry = true)
+            },
+            onSubmitReferralPayout = { upiId, holderName, amountInr ->
+                samajViewModel.submitReferralPayoutRequest(upiId, holderName, amountInr)
+            },
+            onRefresh = { samajViewModel.refreshReferralDashboardData() },
+            onDismiss = { samajViewModel.toggleReferralSheet(false) }
         )
     }
 
@@ -1420,6 +1643,7 @@ private fun _RoyalTopAppBar(
     currentTab: MainTab,
     localizedStrings: LocalizedUiStrings,
     isAdminLoggedIn: Boolean,
+    isWeakOrOfflineNetwork: Boolean,
     onRefreshData: () -> Unit,
     onOpenAdminDashboard: () -> Unit,
     onOpenCreateContent: () -> Unit,
@@ -1433,149 +1657,220 @@ private fun _RoyalTopAppBar(
         MainTab.SECURE_CHAT -> localizedStrings.tabChat
         MainTab.PROFILE_BIODATA -> localizedStrings.tabProfile
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
-                )
-            )
-            .windowInsetsPadding(
-                WindowInsets.statusBars
-                    .union(WindowInsets.displayCutout)
-                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-            )
-    ) {
-        Row(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(DeepMaroon, RoyalMaroon, DeepSaffron)
+                    )
+                )
+                .windowInsetsPadding(
+                    WindowInsets.statusBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "॥ ${localizedStrings.appSubtitle} ॥",
-                    color = BrightGold,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${localizedStrings.appTitle} • $activeTabLabel",
-                    color = Color.White,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (isAdminLoggedIn) {
-                    OutlinedButton(
-                        onClick = onOpenAdminDashboard,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.2.dp, BrightGold),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = DeepMaroon,
-                            contentColor = BrightGold
-                        ),
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "॥ ${localizedStrings.appSubtitle} ॥",
+                        color = BrightGold,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${localizedStrings.appTitle} • $activeTabLabel",
+                        color = Color.White,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isAdminLoggedIn) {
+                        OutlinedButton(
+                            onClick = onOpenAdminDashboard,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.2.dp, BrightGold),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = DeepMaroon,
+                                contentColor = BrightGold
+                            ),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("top_open_admin_console_button")
+                        ) {
+                            Text(
+                                text = "🛡️ एडमिन",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BrightGold
+                            )
+                        }
+                    }
+
+                    // Live Data Refresh Button
+                    IconButton(
+                        onClick = onRefreshData,
                         modifier = Modifier
-                            .height(36.dp)
-                            .testTag("top_open_admin_console_button")
+                            .size(36.dp)
+                            .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .testTag("top_refresh_data_button")
                     ) {
-                        Text(
-                            text = "🛡️ एडमिन",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = BrightGold
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = localizedStrings.refreshNow,
+                            tint = BrightGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    // Compact "+" icon in the top header bar
+                    IconButton(
+                        onClick = onOpenCreateContent,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(SaffronPrimary, RoundedCornerShape(10.dp))
+                            .border(1.2.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .testTag("top_create_content_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "नया पोस्ट / रील डालें",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // Settings & Multi-Language Drawer/Screen Button
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .testTag("topbar_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = localizedStrings.settingsTitle,
+                            tint = BrightGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onOpenReferral,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .testTag("top_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = localizedStrings.shareAppLabel,
+                            tint = BrightGold,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-
-                // Live Data Refresh Button
-                IconButton(
-                    onClick = onRefreshData,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
-                        .testTag("top_refresh_data_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = localizedStrings.refreshNow,
-                        tint = BrightGold,
-                        modifier = Modifier.size(18.dp)
+            }
+            // Golden Accent Bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(HeritageGold, BrightGold, HeritageGold)
+                        )
                     )
-                }
+            )
+        }
 
-                // Compact "+" icon in the top header bar
-                IconButton(
-                    onClick = onOpenCreateContent,
+        AnimatedVisibility(
+            visible = isWeakOrOfflineNetwork,
+            enter = expandVertically(),
+            exit = shrinkVertically()
+        ) {
+            Surface(
+                color = WarmSandSurface,
+                border = BorderStroke(0.8.dp, HeritageGold.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("slow_network_cache_banner")
+            ) {
+                Row(
                     modifier = Modifier
-                        .size(36.dp)
-                        .background(SaffronPrimary, RoundedCornerShape(10.dp))
-                        .border(1.2.dp, BrightGold, RoundedCornerShape(10.dp))
-                        .testTag("top_create_content_button")
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "नया पोस्ट / रील डालें",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = DeepSaffron,
+                        modifier = Modifier.size(14.dp)
                     )
-                }
-
-                // Settings & Multi-Language Drawer/Screen Button
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
-                        .testTag("topbar_settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = localizedStrings.settingsTitle,
-                        tint = BrightGold,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenReferral,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
-                        .testTag("top_share_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = localizedStrings.shareAppLabel,
-                        tint = BrightGold,
-                        modifier = Modifier.size(18.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "धीमा इंटरनेट — कैश डेटा दिख रहा है",
+                        color = RoyalMaroon,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
-        // Golden Accent Bar
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(HeritageGold, BrightGold, HeritageGold)
-                    )
-                )
-        )
+    }
+}
+
+@Composable
+private fun _SlowNetworkCacheBannerPill() {
+    Surface(
+        color = DeepMaroon.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, BrightGold.copy(alpha = 0.7f)),
+        modifier = Modifier.testTag("slow_network_cache_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = BrightGold,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "धीमा इंटरनेट — कैश डेटा दिख रहा है",
+                color = BrightGold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -2396,4 +2691,438 @@ fun AppOpenAnnouncementPopupDialog(
     }
 }
 
+private fun formatModerationTimestampHindi(epochMillis: Long): String {
+    if (epochMillis <= 0L) return ""
+    return runCatching {
+        java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale("hi", "IN"))
+            .format(java.util.Date(epochMillis))
+    }.getOrDefault("")
+}
 
+@Composable
+private fun SuspendedAccountAppealScreen(
+    memberName: String,
+    suspensionReason: String,
+    suspendedAt: Long,
+    existingAppealMessage: String,
+    appealStatus: String,
+    appealSentAt: Long,
+    isSubmittingAppeal: Boolean,
+    appealStatusNotice: String?,
+    onSubmitAppeal: (String) -> Unit,
+    onSignOut: () -> Unit
+) {
+    var appealDraft by rememberSaveable { mutableStateOf("") }
+    val isPending = appealStatus.equals("PENDING", ignoreCase = true)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(DeepMaroon, RoyalMaroon, Color(0xFF4A0A0A))
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(20.dp)
+            .testTag("suspended_account_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.8.dp, HeritageGold),
+            elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentHeight()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(AlertCrimson.copy(alpha = 0.12f))
+                        .border(2.dp, AlertCrimson, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Block,
+                        contentDescription = "Account Suspended",
+                        tint = AlertCrimson,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+
+                Text(
+                    text = "आपका खाता सस्पेंड कर दिया गया है\n(Account Suspended)",
+                    color = RoyalMaroon,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 24.sp
+                )
+
+                if (memberName.isNotBlank()) {
+                    Text(
+                        text = "सदस्य: $memberName",
+                        color = TextMutedBrown,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                // Exact Suspension Reason Box
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AlertCrimson.copy(alpha = 0.08f),
+                    border = BorderStroke(1.2.dp, AlertCrimson.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("suspension_reason_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = AlertCrimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "सस्पेंड करने का कारण (Reason):",
+                                color = AlertCrimson,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        Text(
+                            text = suspensionReason.ifBlank { "समाज के नियमों के उल्लंघन या संदिग्ध जानकारी के कारण आपका खाता अस्थायी रूप से सस्पेंड किया गया है।" },
+                            color = TextDarkBrown,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 19.sp
+                        )
+                        val suspendedDateText = formatModerationTimestampHindi(suspendedAt)
+                        if (suspendedDateText.isNotBlank()) {
+                            Text(
+                                text = "तिथि: $suspendedDateText",
+                                color = TextMutedBrown,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Pending Appeal Status & Previous Message
+                if (isPending || existingAppealMessage.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = EmeraldVerified.copy(alpha = 0.09f),
+                        border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("appeal_pending_status_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = EmeraldVerified,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = if (isPending) "अपील समीक्षाधीन (PENDING)" else "पिछला संदेश",
+                                    color = EmeraldVerified,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            if (existingAppealMessage.isNotBlank()) {
+                                Text(
+                                    text = existingAppealMessage,
+                                    color = TextDarkBrown,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp
+                                )
+                            }
+                            val sentAtText = formatModerationTimestampHindi(appealSentAt)
+                            if (sentAtText.isNotBlank()) {
+                                Text(
+                                    text = "भेजा गया: $sentAtText",
+                                    color = TextMutedBrown,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Appeal Input Box
+                OutlinedTextField(
+                    value = appealDraft,
+                    onValueChange = { if (it.length <= 1200) appealDraft = it },
+                    label = {
+                        Text(
+                            text = "खाता पुनः चालू करने के लिए सुपर एडमिन को संदेश लिखें (Send Reopen Request)",
+                            fontSize = 12.sp
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = "अपना स्पष्टीकरण या अनुरोध यहाँ लिखें...",
+                            fontSize = 12.5.sp,
+                            color = TextMutedBrown
+                        )
+                    },
+                    minLines = 3,
+                    maxLines = 6,
+                    enabled = !isSubmittingAppeal,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronPrimary,
+                        unfocusedBorderColor = HeritageGold,
+                        focusedLabelColor = RoyalMaroon,
+                        cursorColor = RoyalMaroon,
+                        focusedContainerColor = WarmSandSurface,
+                        unfocusedContainerColor = WarmSandSurface
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("suspension_appeal_input")
+                )
+
+                if (!appealStatusNotice.isNullOrBlank()) {
+                    val isErrorNotice = appealStatusNotice.startsWith("⚠️") || appealStatusNotice.startsWith("कृपया")
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isErrorNotice) AlertCrimson.copy(alpha = 0.08f) else EmeraldVerified.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, if (isErrorNotice) AlertCrimson else EmeraldVerified),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = appealStatusNotice,
+                            color = if (isErrorNotice) AlertCrimson else EmeraldVerified,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val msg = appealDraft.trim()
+                        onSubmitAppeal(msg)
+                        if (msg.isNotBlank()) {
+                            appealDraft = ""
+                        }
+                    },
+                    enabled = !isSubmittingAppeal,
+                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("send_appeal_button")
+                ) {
+                    if (isSubmittingAppeal) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "भेजा जा रहा है...",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.5.sp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send Appeal",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isPending) "संदेश अपडेट करें / पुनः भेजें" else "संदेश भेजें (Send Appeal)",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.5.sp
+                        )
+                    }
+                }
+
+                Text(
+                    text = "जब तक सुपर एडमिन आपका खाता पुनः चालू नहीं करते, तब तक होम फ़ीड, चैट व अन्य सुविधाएं लॉक रहेंगी।",
+                    color = TextMutedBrown,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 16.sp
+                )
+
+                OutlinedButton(
+                    onClick = onSignOut,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.2.dp, RoyalMaroon),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("suspended_sign_out_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = "Sign Out",
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "लॉग आउट करें (Sign Out)",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeletedAccountLockedScreen(
+    memberName: String,
+    onSignOut: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF2B0A0A), RoyalMaroon)
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp)
+            .testTag("deleted_account_locked_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.8.dp, HeritageGold),
+            elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(AlertCrimson.copy(alpha = 0.12f))
+                        .border(2.dp, AlertCrimson, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteForever,
+                        contentDescription = "Account Deleted",
+                        tint = AlertCrimson,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+
+                Text(
+                    text = "यह खाता निष्क्रिय / हटाया जा चुका है\n(Account Deactivated)",
+                    color = RoyalMaroon,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 24.sp
+                )
+
+                if (memberName.isNotBlank()) {
+                    Text(
+                        text = "सदस्य: $memberName",
+                        color = TextMutedBrown,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SoftGoldCream,
+                    border = BorderStroke(1.dp, HeritageGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "आपका खाता सुपर एडमिन द्वारा हटाया (Soft Delete) गया है। आपका डेटा सुरक्षित है — यदि यह गलती से हुआ है तो कृपया पुनः रिकवरी के लिए सुपर एडमिन से संपर्क करें।",
+                        color = TextDarkBrown,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+
+                Button(
+                    onClick = onSignOut,
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("deleted_account_sign_out_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = "Sign Out",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "लॉग आउट करें (Sign Out)",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp
+                    )
+                }
+            }
+        }
+    }
+}

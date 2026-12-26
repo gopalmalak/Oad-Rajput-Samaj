@@ -140,7 +140,8 @@ object CrashLogger {
 
     private const val TAG = "CrashLogger"
     const val COLLECTION_ERROR_LOGS = "app_error_logs"
-    const val COLLECTION_CRASH_LOGS = "app_crash_logs"
+    const val COLLECTION_CRASH_LOGS = "crash_logs"
+    const val COLLECTION_LEGACY_CRASH_LOGS = "app_crash_logs"
 
     private const val PREFS_NAME = "samaj_crash_logger_prefs"
     private const val REPORT_PREFS_NAME = "samaj_crash_report_prefs"
@@ -150,7 +151,9 @@ object CrashLogger {
     private const val KEY_LAST_STACK_TRACE = "last_stack_trace"
     private const val KEY_LAST_CRASH_TIME = "last_crash_time"
     private const val KEY_LAST_CRASH_REPORT_JSON = "last_crash_report_json"
+    private const val KEY_LOCAL_CRASH_REPORTS_LIST = "local_crash_reports_list_json"
     private const val KEY_HAS_UNSHOWN_CRASH = "has_unshown_crash"
+    private const val MAX_LOCAL_CRASH_HISTORY = 25
 
     private const val MAX_MESSAGE_LEN = 900
     private const val MAX_STACK_LEN = 7500
@@ -195,8 +198,10 @@ object CrashLogger {
         isStartupWindow: (() -> Boolean)? = null,
         listener: ((CrashDiagnosticReport, Thread, Throwable) -> Unit)?
     ) {
+        // Store startup window checker only. Never invoke public UI crash dialog listeners
+        // so normal users never see stack traces or AI Studio fix prompts.
         isStartupCrashChecker = isStartupWindow
-        onCrashCapturedListener = listener
+        onCrashCapturedListener = null
     }
 
     fun install(context: Context) {
@@ -215,8 +220,8 @@ object CrashLogger {
                         threadName = thread.name.orEmpty().ifBlank { "unknown" },
                         errorType = if (isStartup) "STARTUP_CRASH" else "UNCAUGHT_CRASH"
                     )
-                    // Persist synchronously BEFORE process exit so crash card & Firestore sync survive death
-                    saveLastCrashReport(appCtx, report, markUnshown = true)
+                    // Persist silently & synchronously BEFORE process exit for Super Admin Crash Monitor
+                    saveLastCrashReport(appCtx, report, markUnshown = false)
                     Log.e(
                         TAG,
                         "FATAL ${report.errorType} at ${report.locationLabel} | ${report.rootExceptionType}: ${report.rootExceptionMessage}\n${report.stackTrace}",
@@ -247,8 +252,8 @@ object CrashLogger {
                         }
                     }
 
-                    // Notify SamajApplication to display on-screen crash diagnostic card immediately or on relaunch
-                    runCatching { onCrashCapturedListener?.invoke(report, thread, throwable) }
+                    // Crash reports are shown strictly inside the authenticated Super Admin Panel.
+                    // Never trigger public popups on normal user screens.
                 } catch (t: Throwable) {
                     Log.w(TAG, "Uncaught crash capture warning: ${t.message}")
                 } finally {
@@ -497,40 +502,87 @@ object CrashLogger {
         }
     }
 
-    fun saveLastCrashReport(context: Context, report: CrashDiagnosticReport, markUnshown: Boolean = true) {
+    fun saveLastCrashReport(context: Context, report: CrashDiagnosticReport, markUnshown: Boolean = false) {
         runCatching {
             val prefs = context.getSharedPreferences(REPORT_PREFS_NAME, Context.MODE_PRIVATE)
+            val existingArr = runCatching {
+                JSONArray(prefs.getString(KEY_LOCAL_CRASH_REPORTS_LIST, null) ?: "[]")
+            }.getOrElse { JSONArray() }
+            val nextArr = JSONArray()
+            nextArr.put(report.toJson())
+            for (i in 0 until existingArr.length()) {
+                if (nextArr.length() >= MAX_LOCAL_CRASH_HISTORY) break
+                val item = existingArr.optJSONObject(i) ?: continue
+                if (item.optString("id") != report.id) {
+                    nextArr.put(item)
+                }
+            }
             prefs.edit()
                 .putString(KEY_LAST_STACK_TRACE, report.stackTrace)
                 .putLong(KEY_LAST_CRASH_TIME, report.timestampMillis)
                 .putString(KEY_LAST_CRASH_REPORT_JSON, report.toJson().toString())
-                .putBoolean(KEY_HAS_UNSHOWN_CRASH, markUnshown)
+                .putString(KEY_LOCAL_CRASH_REPORTS_LIST, nextArr.toString())
+                .putBoolean(KEY_HAS_UNSHOWN_CRASH, false)
                 .commit()
         }
     }
 
-    fun getLastUnshownCrashReport(context: Context): CrashDiagnosticReport? {
+    /**
+     * Always returns null so public/user screens never pop up technical crash diagnostics.
+     * Super Admin reads all saved reports via [getLocalCrashReports] inside AdminCrashMonitorScreen.
+     */
+    fun getLastUnshownCrashReport(context: Context): CrashDiagnosticReport? = null
+
+    fun getLocalCrashReports(context: Context): List<CrashDiagnosticReport> {
         return runCatching {
             val prefs = context.getSharedPreferences(REPORT_PREFS_NAME, Context.MODE_PRIVATE)
-            if (!prefs.getBoolean(KEY_HAS_UNSHOWN_CRASH, false)) return null
-            val rawJson = prefs.getString(KEY_LAST_CRASH_REPORT_JSON, null)
-            if (!rawJson.isNullOrBlank()) {
-                return CrashDiagnosticReport.fromJson(JSONObject(rawJson))
+            val result = mutableListOf<CrashDiagnosticReport>()
+            val seenIds = mutableSetOf<String>()
+            val rawList = prefs.getString(KEY_LOCAL_CRASH_REPORTS_LIST, null)
+            if (!rawList.isNullOrBlank()) {
+                val arr = JSONArray(rawList)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val report = runCatching { CrashDiagnosticReport.fromJson(obj) }.getOrNull() ?: continue
+                    if (report.id.isBlank() || seenIds.add(report.id)) {
+                        result.add(report)
+                    }
+                }
             }
-            val legacyTrace = prefs.getString(KEY_LAST_STACK_TRACE, null).orEmpty()
-            if (legacyTrace.isBlank()) return null
-            CrashDiagnosticReport(
-                id = "legacy_${prefs.getLong(KEY_LAST_CRASH_TIME, System.currentTimeMillis())}",
-                locationLabel = "Unknown.kt : ?",
-                rootExceptionType = "Crash",
-                rootExceptionMessage = legacyTrace.lineSequence().firstOrNull().orEmpty().take(300),
-                kaaranHindi = "पिछले रन में ऐप अचानक क्रैश हो गया था।",
-                kyaFixKarnaHaiHindi = "नीचे दिए गए बटन से Fix Prompt कॉपी करके AI Studio में पेस्ट करें।",
-                stackTrace = legacyTrace,
-                aiStudioFixPrompt = "Fix this crash in com.aistudio.oadrajputsamaj.kxmzpq:\n\n$legacyTrace",
-                timestampMillis = prefs.getLong(KEY_LAST_CRASH_TIME, System.currentTimeMillis())
-            )
-        }.getOrNull()
+            val latest = getLastCrashReport(context)
+            if (latest != null && (latest.id.isBlank() || seenIds.add(latest.id))) {
+                result.add(0, latest)
+            }
+            result.sortedByDescending { it.timestampMillis }
+        }.getOrDefault(emptyList())
+    }
+
+    fun markLocalCrashReportResolved(context: Context, docId: String, resolved: Boolean) {
+        if (docId.isBlank()) return
+        runCatching {
+            val prefs = context.getSharedPreferences(REPORT_PREFS_NAME, Context.MODE_PRIVATE)
+            val rawList = prefs.getString(KEY_LOCAL_CRASH_REPORTS_LIST, null)
+            if (!rawList.isNullOrBlank()) {
+                val arr = JSONArray(rawList)
+                val updated = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    if (obj.optString("id") == docId) {
+                        obj.put("resolved", resolved)
+                    }
+                    updated.put(obj)
+                }
+                prefs.edit().putString(KEY_LOCAL_CRASH_REPORTS_LIST, updated.toString()).apply()
+            }
+            val rawLatest = prefs.getString(KEY_LAST_CRASH_REPORT_JSON, null)
+            if (!rawLatest.isNullOrBlank()) {
+                val latestObj = JSONObject(rawLatest)
+                if (latestObj.optString("id") == docId) {
+                    latestObj.put("resolved", resolved)
+                    prefs.edit().putString(KEY_LAST_CRASH_REPORT_JSON, latestObj.toString()).apply()
+                }
+            }
+        }
     }
 
     fun getLastCrashReport(context: Context): CrashDiagnosticReport? {
@@ -584,12 +636,14 @@ object CrashLogger {
         context: Context,
         docId: String,
         resolved: Boolean,
+        collectionName: String = COLLECTION_CRASH_LOGS,
         onComplete: ((Result<Unit>) -> Unit)? = null
     ) {
         if (docId.isBlank()) {
             onComplete?.invoke(Result.failure(IllegalArgumentException("Blank crash log ID")))
             return
         }
+        markLocalCrashReportResolved(context, docId, resolved)
         runCatching {
             val db = FirebaseSamajRepository.getFirestoreInstance(context)
             val payload = hashMapOf<String, Any>(
@@ -597,10 +651,21 @@ object CrashLogger {
                 "resolvedByUid" to currentUidSafe(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection(COLLECTION_CRASH_LOGS).document(docId)
+            db.collection(collectionName).document(docId)
                 .update(payload)
                 .addOnSuccessListener { onComplete?.invoke(Result.success(Unit)) }
-                .addOnFailureListener { e -> onComplete?.invoke(Result.failure(e)) }
+                .addOnFailureListener {
+                    // Fallback to legacy collection when resolving older crash reports
+                    val fallbackCollection = if (collectionName == COLLECTION_CRASH_LOGS) {
+                        COLLECTION_LEGACY_CRASH_LOGS
+                    } else {
+                        COLLECTION_CRASH_LOGS
+                    }
+                    db.collection(fallbackCollection).document(docId)
+                        .update(payload)
+                        .addOnSuccessListener { onComplete?.invoke(Result.success(Unit)) }
+                        .addOnFailureListener { err -> onComplete?.invoke(Result.failure(err)) }
+                }
         }.onFailure { t ->
             onComplete?.invoke(Result.failure(t))
         }
@@ -619,6 +684,7 @@ object CrashLogger {
             val combinedHint = "$screenName ${featureName.orEmpty()} $message"
             if (combinedHint.contains(COLLECTION_ERROR_LOGS, ignoreCase = true) ||
                 combinedHint.contains(COLLECTION_CRASH_LOGS, ignoreCase = true) ||
+                combinedHint.contains(COLLECTION_LEGACY_CRASH_LOGS, ignoreCase = true) ||
                 combinedHint.contains("admin_config/app_control", ignoreCase = true)
             ) {
                 return

@@ -28,6 +28,9 @@ object SamajNotificationHelper {
     const val CHANNEL_DIRECT_CHAT = "samaj_direct_chat_channel"
     const val CHANNEL_GROUP_CHAT = "samaj_group_chat_channel"
     const val CHANNEL_SOCIAL_UPDATES = "samaj_social_updates_channel"
+    const val CHANNEL_OFFICIAL_ANNOUNCEMENTS = "samaj_official_announcements_channel"
+
+    const val TOPIC_ALL_SAMAJ_MEMBERS = "all_samaj_members"
 
     const val EXTRA_DEEP_LINK_TYPE = "extra_samaj_deep_link_type"
     const val EXTRA_DEEP_LINK_TARGET_ID = "extra_samaj_deep_link_target_id"
@@ -69,9 +72,19 @@ object SamajNotificationHelper {
                 enableVibration(true)
             }
 
+            val officialChannel = NotificationChannel(
+                CHANNEL_OFFICIAL_ANNOUNCEMENTS,
+                "ओड राजपूत समाज ऐप — ऑफ़िशियल घोषणाएँ",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "ओड राजपूत समाज ऐप (@oadrajputsamajapp) की महत्वपूर्ण व पिन की गई घोषणाएँ"
+                enableVibration(true)
+            }
+
             nm.createNotificationChannel(directChannel)
             nm.createNotificationChannel(groupChannel)
             nm.createNotificationChannel(socialChannel)
+            nm.createNotificationChannel(officialChannel)
         }.onFailure { t ->
             Log.w(TAG, "ensureNotificationChannels warning: ${t.message}")
         }
@@ -234,9 +247,45 @@ object SamajNotificationHelper {
             .onFailure { Log.w(TAG, "Reel notification skipped: ${it.message}") }
     }
 
+    fun showOfficialAnnouncementNotification(
+        context: Context,
+        targetId: String,
+        mediaType: String,
+        title: String,
+        body: String
+    ) {
+        if (targetId.isBlank() || !canPostNotifications(context)) return
+        ensureNotificationChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val isReel = mediaType.equals("REEL", ignoreCase = true) || mediaType.equals("VIDEO", ignoreCase = true)
+        val deepLinkType = if (isReel) TYPE_REEL else TYPE_POST
+        val cleanTitle = title.trim().ifBlank { "ओड राजपूत समाज ऐप • आधिकारिक घोषणा" }
+        val cleanBody = body.trim().ifBlank {
+            if (isReel) "@oadrajputsamajapp ने नई ऑफ़िशियल वीडियो रील साझा की है" else "@oadrajputsamajapp ने नई ऑफ़िशियल घोषणा पोस्ट की है"
+        }
+        val pendingIntent = buildDeepLinkPendingIntent(context, deepLinkType, targetId)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_OFFICIAL_ANNOUNCEMENTS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("✓ ओड राजपूत समाज ऐप • $cleanTitle")
+            .setContentText(cleanBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notifId = ("official_${deepLinkType}_$targetId").hashCode()
+        runCatching { nm.notify(notifId, notification) }
+            .onFailure { Log.w(TAG, "Official announcement notification skipped: ${it.message}") }
+    }
+
     fun subscribeToCommunityTopics(uid: String, groupRoomIds: List<String>) {
         runCatching {
             val messaging = FirebaseMessaging.getInstance()
+            messaging.subscribeToTopic(TOPIC_ALL_SAMAJ_MEMBERS)
             messaging.subscribeToTopic("samaj_posts")
             messaging.subscribeToTopic("samaj_reels")
             if (uid.isNotBlank()) {

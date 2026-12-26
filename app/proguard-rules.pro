@@ -155,8 +155,16 @@
 -keep class com.google.firebase.auth.** { *; }
 -keep class com.google.firebase.storage.** { *; }
 -keep class com.google.firebase.crashlytics.** { *; }
+-keep class com.google.firebase.analytics.** { *; }
+-keep class com.google.android.gms.measurement.** { *; }
+-keep class com.google.android.gms.internal.measurement.** { *; }
+-keepclassmembers class com.google.firebase.analytics.** { *; }
+-keepclassmembers class com.google.android.gms.measurement.** { *; }
 -keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
 -dontwarn com.google.firebase.**
+-dontwarn com.google.firebase.analytics.**
+-dontwarn com.google.android.gms.measurement.**
+-dontwarn com.google.android.gms.internal.measurement.**
 -dontwarn com.google.protobuf.**
 -dontwarn io.grpc.**
 -dontwarn io.opencensus.**
@@ -220,6 +228,16 @@
 -dontwarn com.google.android.gms.common.**
 -dontwarn android.adservices.**
 -dontwarn androidx.privacysandbox.**
+
+# Google Mobile Ads Mediation Adapters (Meta Audience Network & InMobi)
+-keep class com.google.ads.mediation.** { *; }
+-keep class com.facebook.ads.** { *; }
+-keepclassmembers class com.facebook.ads.** { *; }
+-keep class com.inmobi.** { *; }
+-keepclassmembers class com.inmobi.** { *; }
+-dontwarn com.google.ads.mediation.**
+-dontwarn com.facebook.ads.**
+-dontwarn com.inmobi.**
 
 # ------------------------------------------------------------------------------
 # 10. Networking (OkHttp / Okio), Coil & JSON

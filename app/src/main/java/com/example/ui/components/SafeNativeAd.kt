@@ -68,6 +68,7 @@ fun SafeNativeAd(
 
     val isAllowed = AdConfig.ADS_ENABLED &&
         !isBioDataGateBlocked &&
+        remoteAdConfig.isAnyNetworkEnabled() &&
         remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
     if (!isAllowed || !isSdkReady) {
         Box(modifier = modifier.height(0.dp))
@@ -173,7 +174,7 @@ fun SafeNativeAd(
                         .withNativeAdOptions(NativeAdOptions.Builder().build())
                         .build()
 
-                    adLoader.loadAd(AdRequest.Builder().build())
+                    adLoader.loadAd(SafeAdManager.buildMediationAdRequest(remoteAdConfig))
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true
@@ -606,6 +607,7 @@ fun PostNativeAdCard(
 
     val isAllowed = AdConfig.ADS_ENABLED &&
         !isBioDataGateBlocked &&
+        remoteAdConfig.isAnyNetworkEnabled() &&
         remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
     if (!isAllowed || !isSdkReady) {
         Box(modifier = modifier.height(0.dp))
@@ -711,7 +713,7 @@ fun PostNativeAdCard(
                         .withNativeAdOptions(NativeAdOptions.Builder().build())
                         .build()
 
-                    adLoader.loadAd(AdRequest.Builder().build())
+                    adLoader.loadAd(SafeAdManager.buildMediationAdRequest(remoteAdConfig))
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true

@@ -151,10 +151,15 @@ fun CreateContentBottomSheet(
     reelUploadError: String? = null,
     reelUploadStatusLabel: String = "",
     onClearReelUploadError: () -> Unit = {},
+    isOfficialMode: Boolean = false,
+    officialPinTop: Boolean = true,
+    onOfficialPinTopChange: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedContentType by remember { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
+    var selectedContentType by remember {
+        mutableIntStateOf(if (isOfficialMode) initialTab.coerceIn(0, 1) else initialTab.coerceIn(0, 3))
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -191,7 +196,7 @@ fun CreateContentBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "नया बनाएं",
+                    text = if (isOfficialMode) "ऑफ़िशियल घोषणा बनाएं" else "नया बनाएं",
                     style = MaterialTheme.typography.titleMedium.copy(
                         color = RoyalMaroon,
                         fontWeight = FontWeight.ExtraBold,
@@ -212,9 +217,76 @@ fun CreateContentBottomSheet(
                 }
             }
 
+            if (isOfficialMode) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = Color(0xFFE3F2FD),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.2.dp, Color(0xFF1E88E5)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("official_publish_identity_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            com.example.ui.components.MemberVerificationBadge(
+                                isSuperAdmin = false,
+                                hasBlueTick = true,
+                                iconSize = 18.dp,
+                                blueTickTestTag = "official_create_blue_tick"
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = com.example.model.OFFICIAL_APP_DISPLAY_NAME,
+                                    color = Color(0xFF0D47A1),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp
+                                )
+                                Text(
+                                    text = "${com.example.model.OFFICIAL_APP_USERNAME} • व्यक्तिगत पहचान पूरी तरह गोपनीय रहेगी",
+                                    color = Color(0xFF1565C0),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        if (onOfficialPinTopChange != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "📌 सभी की फ़ीड में सबसे ऊपर पिन करें",
+                                    color = TextDarkBrown,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = officialPinTop,
+                                    onCheckedChange = onOfficialPinTopChange,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = Color(0xFF1E88E5)
+                                    ),
+                                    modifier = Modifier.testTag("official_pin_top_switch")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Clean 4-Mode Pill Selector (पोस्ट | रील | स्टोरी | लाइव)
+            // Clean Mode Pill Selector (पोस्ट | रील | स्टोरी | लाइव — or फ़ोटो | रील in Official Mode)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -223,12 +295,19 @@ fun CreateContentBottomSheet(
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                val tabs = listOf(
-                    0 to "पोस्ट",
-                    1 to "रील",
-                    2 to "स्टोरी",
-                    3 to "लाइव"
-                )
+                val tabs = if (isOfficialMode) {
+                    listOf(
+                        0 to "फ़ोटो घोषणा",
+                        1 to "वीडियो रील घोषणा"
+                    )
+                } else {
+                    listOf(
+                        0 to "पोस्ट",
+                        1 to "रील",
+                        2 to "स्टोरी",
+                        3 to "लाइव"
+                    )
+                }
 
                 tabs.forEach { (typeIdx, label) ->
                     val isSelected = selectedContentType == typeIdx

@@ -87,6 +87,62 @@ service cloud.firestore {
         && incoming().get('blueTickVerificationId', '') == existing().get('blueTickVerificationId', '');
     }
 
+    function isProtectedUserAdminFieldsUnchanged() {
+      return incoming().get('walletBalance', 0) == existing().get('walletBalance', 0)
+        && incoming().get('totalEarnedInr', 0) == existing().get('totalEarnedInr', 0)
+        && incoming().get('totalWithdrawnInr', 0) == existing().get('totalWithdrawnInr', 0)
+        && incoming().get('isMonetizationApproved', false) == existing().get('isMonetizationApproved', false)
+        && incoming().get('referralWalletBalance', 0) == existing().get('referralWalletBalance', 0)
+        && incoming().get('referralTotalEarnedInr', 0) == existing().get('referralTotalEarnedInr', 0)
+        && incoming().get('referralTotalWithdrawnInr', 0) == existing().get('referralTotalWithdrawnInr', 0)
+        && incoming().get('isReferralBlocked', false) == existing().get('isReferralBlocked', false)
+        && incoming().get('isSuspended', false) == existing().get('isSuspended', false)
+        && incoming().get('isBlocked', false) == existing().get('isBlocked', false)
+        && incoming().get('isDeleted', false) == existing().get('isDeleted', false)
+        && incoming().get('samajVerified', false) == existing().get('samajVerified', false)
+        && incoming().get('isVerified', false) == existing().get('isVerified', false)
+        && incoming().get('isVerifiedMember', false) == existing().get('isVerifiedMember', false)
+        && incoming().get('verificationStatus', '') == existing().get('verificationStatus', '')
+        && incoming().get('verifiedAt', 0) == existing().get('verifiedAt', 0)
+        && incoming().get('verifiedBy', '') == existing().get('verifiedBy', '')
+        && incoming().get('accountStatus', '') == existing().get('accountStatus', '')
+        && incoming().get('suspensionReason', '') == existing().get('suspensionReason', '')
+        && incoming().get('suspendedAt', 0) == existing().get('suspendedAt', 0)
+        && incoming().get('deletedAt', 0) == existing().get('deletedAt', 0)
+        && incoming().get('genderVerified', false) == existing().get('genderVerified', false)
+        && incoming().get('femalePrivacyBlocked', false) == existing().get('femalePrivacyBlocked', false)
+        && incoming().get('deviceSpoofFlagged', false) == existing().get('deviceSpoofFlagged', false);
+    }
+
+    function isProtectedMemberVerificationFieldsUnchanged() {
+      return incoming().get('samajVerified', false) == existing().get('samajVerified', false)
+        && incoming().get('isVerified', false) == existing().get('isVerified', false)
+        && incoming().get('isVerifiedMember', false) == existing().get('isVerifiedMember', false)
+        && incoming().get('verificationStatus', '') == existing().get('verificationStatus', '')
+        && incoming().get('accountStatus', '') == existing().get('accountStatus', '')
+        && incoming().get('suspensionReason', '') == existing().get('suspensionReason', '')
+        && incoming().get('isDeleted', false) == existing().get('isDeleted', false);
+    }
+
+    function isVerifiedSamajAndGender(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && (
+          get(/databases/$(database)/documents/users/$(uid)).data.get('samajVerified', false) == true ||
+          get(/databases/$(database)/documents/users/$(uid)).data.get('isVerified', false) == true ||
+          get(/databases/$(database)/documents/users/$(uid)).data.get('verificationStatus', '') == 'VERIFIED'
+        )
+        && get(/databases/$(database)/documents/users/$(uid)).data.get('genderVerified', false) == true
+        && get(/databases/$(database)/documents/users/$(uid)).data.get('femalePrivacyBlocked', false) == false;
+    }
+
+    function isAcceptedProChatParticipant(chatId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/pro_page_chats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/pro_page_chats/$(chatId)).data.participantUids
+        && get(/databases/$(database)/documents/pro_page_chats/$(chatId)).data.get('isBlocked', false) == false
+        && get(/databases/$(database)/documents/pro_page_chats/$(chatId)).data.get('requestAccepted', false) == true;
+    }
+
     function isBlueTickExpiredCleanup() {
       return incoming().get('hasBlueTick', false) == false
         && existing().get('hasBlueTick', false) == true
@@ -357,12 +413,38 @@ service cloud.firestore {
     // 1. PRIVATE USER PROFILES (/users/{userId}) - Strict PII Isolation
     // =========================================================================
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get, list: if isSignedIn();
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
-        && (incoming().get('hasBlueTick', false) == false || isSuperAdmin());
+        && (incoming().get('hasBlueTick', false) == false || isSuperAdmin())
+        && (isSuperAdmin() || (
+          !('walletBalance' in incoming())
+          && !('totalEarnedInr' in incoming())
+          && !('totalWithdrawnInr' in incoming())
+          && !('isMonetizationApproved' in incoming())
+          && !('referralWalletBalance' in incoming())
+          && !('referralTotalEarnedInr' in incoming())
+          && !('referralTotalWithdrawnInr' in incoming())
+          && !('isReferralBlocked' in incoming())
+          && !('isSuspended' in incoming())
+          && !('isBlocked' in incoming())
+          && !('isDeleted' in incoming())
+          && !('samajVerified' in incoming())
+          && !('isVerified' in incoming())
+          && !('isVerifiedMember' in incoming())
+          && !('verificationStatus' in incoming())
+          && !('verifiedAt' in incoming())
+          && !('verifiedBy' in incoming())
+          && !('accountStatus' in incoming())
+          && !('suspensionReason' in incoming())
+          && !('suspendedAt' in incoming())
+          && !('appealStatus' in incoming())
+          && !('appealMessage' in incoming())
+          && !('appealSentAt' in incoming())
+          && !('deletedAt' in incoming())
+          && !('genderVerified' in incoming())
+        ));
       allow update: if isValidId(userId) && (
         (
           isOwner(userId)
@@ -370,6 +452,7 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
+          && (isProtectedUserAdminFieldsUnchanged() || isSuperAdmin())
           && (
             isBlueTickFieldsUnchanged()
             || isBlueTickExpiredCleanup()
@@ -398,6 +481,58 @@ service cloud.firestore {
           ])
           && isValidBlueTickOptionalFields(incoming())
           && isValidTimestamp(incoming().updatedAt)
+        ) || (
+          isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'referralCode', 'referredByCode', 'activeDates',
+            'totalActiveSeconds', 'totalActiveMinutes',
+            'dailyActiveSeconds', 'dailyPaidSeconds',
+            'timeUsageWalletBalance', 'timeUsageTotalEarnedInr',
+            'lastActiveDateKey', 'lastTimerSyncAtMillis', 'updatedAt', 'updatedAtMillis'
+          ])
+        ) || (
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'totalReach', 'totalReelViews', 'validMonetizedViews',
+            'followersCount', 'updatedAt', 'updatedAtMillis'
+          ])
+        ) || (
+          isSuperAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'walletBalance', 'totalEarnedInr', 'totalWithdrawnInr',
+            'isMonetizationApproved', 'referralWalletBalance',
+            'referralTotalEarnedInr', 'referralTotalWithdrawnInr',
+            'timeUsageWalletBalance', 'timeUsageTotalEarnedInr',
+            'profileCompletedRewarded', 'activeDaysRewarded',
+            'isReferralBlocked', 'updatedAt', 'updatedAtMillis'
+          ])
+        ) || (
+          isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'femalePrivacyBlocked', 'deviceSpoofFlagged', 'deviceSpoofReason',
+            'registeredAndroidId', 'updatedAt'
+          ])
+          && incoming().get('femalePrivacyBlocked', false) == true
+          && incoming().get('deviceSpoofFlagged', false) == true
+        ) || (
+          isOwner(userId)
+          && (existing().get('isSuspended', false) == true || existing().get('accountStatus', '') == 'SUSPENDED')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'appealMessage', 'appealStatus', 'appealSentAt', 'updatedAt'
+          ])
+          && incoming().appealStatus == 'PENDING'
+          && isOptionalString(incoming(), 'appealMessage', 1500)
+        ) || (
+          isSuperAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'samajVerified', 'isVerified', 'isVerifiedMember', 'verificationStatus',
+            'verifiedAt', 'verifiedBy', 'verifiedAtMillis', 'verifiedByUid',
+            'accountStatus', 'isSuspended', 'suspensionReason', 'suspendedAt',
+            'appealStatus', 'appealMessage', 'appealSentAt', 'isDeleted', 'deletedAt',
+            'genderVerified', 'femalePrivacyBlocked',
+            'deviceSpoofFlagged', 'deviceSpoofReason', 'gender', 'genderLocked',
+            'updatedAt', 'updatedAtMillis'
+          ])
         )
       );
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -424,6 +559,7 @@ service cloud.firestore {
           (
             isOwner(existing().ownerUid)
             && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
+            && (isProtectedMemberVerificationFieldsUnchanged() || isSuperAdmin())
             && (
               isBlueTickFieldsUnchanged()
               || isBlueTickExpiredCleanup()
@@ -452,6 +588,12 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && isValidPost(incoming())
         ) || (
+          isSuperAdmin()
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinnedTop', 'authorDesignation', 'updatedAt'])
+          && isValidTimestamp(incoming().updatedAt)
+        ) || (
           isPublicVisibility(existing())
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
@@ -462,6 +604,13 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(postId) && (isOwner(existing().ownerUid) || isSuperAdmin());
+
+      match /views/{viewerUid} {
+        allow get: if isValidId(viewerUid) && isSignedIn() && (isOwner(viewerUid) || isAdmin());
+        allow list: if isAdmin();
+        allow create, update: if isValidId(viewerUid) && isOwner(viewerUid);
+        allow delete: if isAdmin();
+      }
     }
 
     match /reels/{reelId} {
@@ -478,6 +627,12 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && isValidReel(incoming())
         ) || (
+          isSuperAdmin()
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinnedTop', 'authorDesignation', 'updatedAt'])
+          && isValidTimestamp(incoming().updatedAt)
+        ) || (
           isPublicVisibility(existing())
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
@@ -488,6 +643,13 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(reelId) && (isOwner(existing().ownerUid) || isSuperAdmin());
+
+      match /views/{viewerUid} {
+        allow get: if isValidId(viewerUid) && isSignedIn() && (isOwner(viewerUid) || isAdmin());
+        allow list: if isAdmin();
+        allow create, update: if isValidId(viewerUid) && isOwner(viewerUid);
+        allow delete: if isAdmin();
+      }
     }
 
     match /stories/{storyId} {
@@ -760,7 +922,7 @@ service cloud.firestore {
     match /admin_config/{configId} {
       allow get: if isValidId(configId) && isSignedIn() && (
         (configId == 'super_admin' && isSuperAdmin()) ||
-        configId in ['maintenance', 'version_control', 'popup_banner', 'trust_bank', 'toxic_filter', 'kundali_config', 'app_control', 'ad_control', 'remote_ui'] ||
+        configId in ['maintenance', 'version_control', 'popup_banner', 'trust_bank', 'toxic_filter', 'kundali_config', 'app_control', 'ad_control', 'remote_ui', 'creator_monetization', 'referral_settings', 'official_app_profile'] ||
         isAdmin()
       );
       allow list: if isAdmin();
@@ -812,6 +974,124 @@ service cloud.firestore {
         && (!('resolved' in incoming()) || incoming().resolved is bool)
         && isOptionalString(incoming(), 'resolvedByUid', 128);
       allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    // Structured crash diagnostics: silently created on crash, readable/manageable ONLY by Super Admin
+    match /crash_logs/{logId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isValidId(logId)
+        && isOptionalString(incoming(), 'fileName', 120)
+        && isOptionalString(incoming(), 'locationLabel', 160)
+        && isOptionalString(incoming(), 'rootExceptionType', 120)
+        && isOptionalString(incoming(), 'rootExceptionMessage', 1000)
+        && isOptionalString(incoming(), 'stackTrace', 8000)
+        && isOptionalString(incoming(), 'aiStudioFixPrompt', 9500)
+        && (!('resolved' in incoming()) || incoming().resolved is bool);
+      allow update: if isValidId(logId)
+        && isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved', 'resolvedByUid', 'resolvedAt', 'updatedAt']);
+      allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    // Legacy structured crash log collection retained for backward compatibility in Super Admin Monitor
+    match /app_crash_logs/{logId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isValidId(logId)
+        && isOptionalString(incoming(), 'fileName', 120)
+        && isOptionalString(incoming(), 'locationLabel', 160)
+        && isOptionalString(incoming(), 'rootExceptionType', 120)
+        && isOptionalString(incoming(), 'rootExceptionMessage', 1000)
+        && isOptionalString(incoming(), 'stackTrace', 8000)
+        && isOptionalString(incoming(), 'aiStudioFixPrompt', 9500)
+        && (!('resolved' in incoming()) || incoming().resolved is bool);
+      allow update: if isValidId(logId)
+        && isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved', 'resolvedByUid', 'resolvedAt', 'updatedAt']);
+      allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 7E. CREATOR MONETIZATION, BRAND COLLABS & REFERRAL / TIME-EARNING SYSTEM
+    // =========================================================================
+    match /monetization_requests/{requestId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        requestId == ('mon_' + request.auth.uid) ||
+        existing().creatorUid == request.auth.uid
+      );
+      allow create: if isValidId(requestId)
+        && isSignedIn()
+        && incoming().creatorUid == request.auth.uid;
+      allow update: if isValidId(requestId) && isSuperAdmin();
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    match /payout_requests/{requestId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        existing().creatorUid == request.auth.uid
+      );
+      allow create: if isValidId(requestId)
+        && isSignedIn()
+        && incoming().creatorUid == request.auth.uid
+        && incoming().amountInr is number
+        && incoming().amountInr > 0;
+      allow update: if isValidId(requestId) && isSuperAdmin();
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    match /brand_collabs/{offerId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(offerId)
+        && isSignedIn()
+        && incoming().businessOwnerUid == request.auth.uid;
+      allow update: if isValidId(offerId) && isSignedIn() && (
+        isSuperAdmin() ||
+        existing().businessOwnerUid == request.auth.uid ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'acceptedByCreatorUid', 'acceptedByCreatorName', 'acceptedAtMillis', 'updatedAt'
+        ])
+      );
+      allow delete: if isValidId(offerId) && (isSuperAdmin() || existing().businessOwnerUid == request.auth.uid);
+    }
+
+    match /referrals/{referralUid} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        referralUid == request.auth.uid ||
+        existing().referredUid == request.auth.uid ||
+        existing().referrerUid == request.auth.uid
+      );
+      allow create: if isValidId(referralUid)
+        && isSignedIn()
+        && (referralUid == request.auth.uid || isSuperAdmin());
+      allow update: if isValidId(referralUid) && isSignedIn() && (
+        isSuperAdmin() ||
+        referralUid == request.auth.uid ||
+        existing().referredUid == request.auth.uid
+      );
+      allow delete: if isValidId(referralUid) && isSuperAdmin();
+    }
+
+    match /referral_claims/{claimId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isValidId(claimId) && isSignedIn();
+      allow update, delete: if isSuperAdmin();
+    }
+
+    match /referral_payout_requests/{requestId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        existing().userUid == request.auth.uid
+      );
+      allow create: if isValidId(requestId)
+        && isSignedIn()
+        && incoming().userUid == request.auth.uid
+        && incoming().amountInr is number
+        && incoming().amountInr > 0;
+      allow update: if isValidId(requestId) && isSuperAdmin();
+      allow delete: if isValidId(requestId) && isSuperAdmin();
     }
 
     // =========================================================================
@@ -911,6 +1191,11 @@ service cloud.firestore {
     match /broadcasts/{broadcastId} {
       allow get, list: if isSignedIn() && (isPublicVisibility(existing()) || isAdmin());
       allow create, update, delete: if isValidId(broadcastId) && isAdmin();
+    }
+
+    match /official_notifications/{notifId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isValidId(notifId) && isSuperAdmin();
     }
 
     // =========================================================================
@@ -1023,6 +1308,143 @@ service cloud.firestore {
           && incoming().senderUid == request.auth.uid;
         allow delete: if isValidId(signalId) && (isOwner(existing().senderUid) || isAdmin());
       }
+    }
+
+    // =========================================================================
+    // 9. ANTI-SPOOFING DEVICE GENDER REGISTRY (/device_gender_registry/{androidId})
+    // =========================================================================
+    match /device_gender_registry/{androidId} {
+      allow get: if isValidId(androidId) && isSignedIn();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(androidId)
+        && isSignedIn()
+        && incoming().firstUid == request.auth.uid
+        && incoming().firstGender in ['MALE', 'FEMALE']
+        && isValidTimestamp(incoming().createdAt);
+      allow update: if isValidId(androidId) && isSignedIn() && (
+        isSuperAdmin() || (
+          incoming().firstUid == existing().firstUid
+          && incoming().firstGender == existing().firstGender
+          && incoming().get('firstPhone', '') == existing().get('firstPhone', '')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'spoofFlagged', 'flaggedUids', 'flaggedPhones', 'lastFlagReason', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(androidId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 10. PROFESSIONAL PAGE FRIEND / CHAT REQUESTS (/pro_page_requests/{requestId})
+    // Strict Gender Segregation & Verified Female Privacy Gate
+    // =========================================================================
+    match /pro_page_requests/{requestId} {
+      allow get, list: if isSignedIn() && (
+        existing().senderUid == request.auth.uid
+        || existing().recipientUid == request.auth.uid
+        || isSuperAdmin()
+      );
+      allow create: if isValidId(requestId)
+        && isSignedIn()
+        && incoming().senderUid == request.auth.uid
+        && incoming().recipientUid != request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().senderGender in ['MALE', 'FEMALE']
+        && incoming().recipientGender in ['MALE', 'FEMALE']
+        && incoming().senderGender == incoming().recipientGender
+        && (incoming().senderGender == 'MALE' || isVerifiedSamajAndGender(request.auth.uid))
+        && isValidTimestamp(incoming().createdAt)
+        && isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(requestId) && isSignedIn() && (
+        isSuperAdmin()
+        || (
+          existing().recipientUid == request.auth.uid
+          && incoming().senderUid == existing().senderUid
+          && incoming().recipientUid == existing().recipientUid
+          && incoming().senderGender == existing().senderGender
+          && incoming().recipientGender == existing().recipientGender
+          && incoming().status in ['ACCEPTED', 'DECLINED', 'BLOCKED']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedAtMillis'])
+        )
+        || (
+          existing().senderUid == request.auth.uid
+          && incoming().status in ['BLOCKED', 'DECLINED']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedAtMillis'])
+        )
+      );
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 11. ANONYMOUS PROFESSIONAL PAGE DM CHATS (/pro_page_chats/{chatId})
+    // Completely isolated from real-account chats; requires accepted request
+    // =========================================================================
+    match /pro_page_chats/{chatId} {
+      allow get, list: if isSignedIn() && (
+        request.auth.uid in existing().participantUids
+        || isSuperAdmin()
+      );
+      allow create: if isValidId(chatId)
+        && isSignedIn()
+        && incoming().participantUids is list
+        && incoming().participantUids.size() == 2
+        && request.auth.uid in incoming().participantUids
+        && incoming().gender in ['MALE', 'FEMALE']
+        && (
+          incoming().gender == 'MALE'
+          || (
+            incoming().requestAccepted == true
+            && ('requestId' in incoming())
+            && isValidId(incoming().requestId)
+            && exists(/databases/$(database)/documents/pro_page_requests/$(incoming().requestId))
+            && get(/databases/$(database)/documents/pro_page_requests/$(incoming().requestId)).data.status == 'ACCEPTED'
+          )
+        );
+      allow update: if isValidId(chatId) && isSignedIn() && (
+        isSuperAdmin() || (
+          request.auth.uid in existing().participantUids
+          && incoming().participantUids == existing().participantUids
+          && incoming().gender == existing().gender
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'lastMessageText', 'lastMessageType', 'lastMessageAtMillis',
+            'requestAccepted', 'isBlocked', 'blockedByUid', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(chatId) && isSuperAdmin();
+
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && (
+          (exists(/databases/$(database)/documents/pro_page_chats/$(chatId))
+            && request.auth.uid in get(/databases/$(database)/documents/pro_page_chats/$(chatId)).data.participantUids)
+          || isSuperAdmin()
+        );
+        allow create: if isValidId(msgId)
+          && isAcceptedProChatParticipant(chatId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().messageType in ['TEXT', 'IMAGE', 'VIDEO']
+          && isValidTimestamp(incoming().createdAt);
+        allow delete: if isValidId(msgId) && (isOwner(existing().senderUid) || isSuperAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 12. SUSPENSION APPEALS (/suspension_appeals/{appealUid})
+    // Suspended users can submit/update their own appeal; only Super Admin resolves
+    // =========================================================================
+    match /suspension_appeals/{appealUid} {
+      allow get: if isValidId(appealUid) && (isOwner(appealUid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(appealUid) && isSignedIn() && (
+        isSuperAdmin()
+        || (
+          isOwner(appealUid)
+          && incoming().uid == request.auth.uid
+          && isNonEmptyString(incoming().appealMessage, 1500)
+          && incoming().status == 'PENDING'
+        )
+      );
+      allow delete: if isValidId(appealUid) && isSuperAdmin();
     }
   }
 }

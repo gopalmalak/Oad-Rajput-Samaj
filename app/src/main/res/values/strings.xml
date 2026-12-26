@@ -21,4 +21,14 @@
     <string name="admob_interstitial_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/6418780987</string>
     <!-- Permanent Production Native Ad Unit ID -->
     <string name="admob_native_ad_unit_id" translatable="false">ca-app-pub-4698236314295289/2550679006</string>
+
+    <!-- Permanent Meta Audience Network Configuration -->
+    <string name="meta_app_id" translatable="false">2538153016711859</string>
+
+    <!-- Permanent InMobi Mediation & Fallback Configuration -->
+    <string name="inmobi_account_id" translatable="false">bc0723d29d3d4fa3ab9d18fc80a55cfc</string>
+    <string name="inmobi_app_key" translatable="false">10000275365</string>
+    <string name="inmobi_banner_placement_id" translatable="false">10000948705</string>
+    <string name="inmobi_interstitial_placement_id" translatable="false">10000948704</string>
+    <string name="inmobi_native_placement_id" translatable="false">10000948703</string>
 </resources>

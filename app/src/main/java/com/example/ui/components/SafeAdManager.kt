@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.example.model.AdCircuitBreakerStatus
+import com.example.model.AdNetwork
 import com.example.model.AdType
 import com.example.model.RemoteAdControlConfig
 import com.example.utils.CrashLogger
@@ -14,6 +15,7 @@ import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.example.SamajApplication
@@ -150,6 +152,138 @@ object SafeAdManager {
     private val _nativeLastErrorFlow = MutableStateFlow<String?>(null)
     val nativeLastErrorFlow: StateFlow<String?> = _nativeLastErrorFlow.asStateFlow()
 
+    private val _adapterStatusesFlow = MutableStateFlow<Map<String, String>>(
+        mapOf(
+            AdNetwork.ADMOB.key to "प्रतीक्षित",
+            AdNetwork.META.key to "प्रतीक्षित",
+            AdNetwork.INMOBI.key to "प्रतीक्षित"
+        )
+    )
+    val adapterStatusesFlow: StateFlow<Map<String, String>> = _adapterStatusesFlow.asStateFlow()
+
+    private val _metaInitialized = AtomicBoolean(false)
+    private val _inmobiInitialized = AtomicBoolean(false)
+
+    private fun updateAdapterStatus(network: AdNetwork, status: String) {
+        val next = _adapterStatusesFlow.value.toMutableMap()
+        next[network.key] = status
+        _adapterStatusesFlow.value = next
+    }
+
+    fun getOrderedEnabledNetworks(): List<AdNetwork> = _remoteConfigFlow.value.orderedEnabledNetworks()
+
+    fun getNextFallbackNetwork(failedNetwork: AdNetwork, config: RemoteAdControlConfig = _remoteConfigFlow.value): AdNetwork? {
+        val enabled = config.orderedEnabledNetworks()
+        if (enabled.isEmpty()) return null
+        val idx = enabled.indexOf(failedNetwork)
+        return if (idx >= 0 && idx + 1 < enabled.size) enabled[idx + 1] else null
+    }
+
+    fun getActiveMediationChainLabel(config: RemoteAdControlConfig = _remoteConfigFlow.value): String {
+        if (!config.masterAdsEnabled) return "बंद (Master Switch OFF)"
+        val enabled = config.orderedEnabledNetworks()
+        return if (enabled.isEmpty()) {
+            "बंद (सभी नेटवर्क OFF)"
+        } else {
+            enabled.joinToString(" → ") { it.shortLabel }
+        }
+    }
+
+    fun buildMediationAdRequest(config: RemoteAdControlConfig = _remoteConfigFlow.value): AdRequest {
+        return AdRequest.Builder().apply {
+            // Add mediation request metadata safely without crashing if an adapter is toggled off
+            runCatching {
+                val extras = android.os.Bundle().apply {
+                    putBoolean("meta_enabled", config.metaEnabled)
+                    putBoolean("inmobi_enabled", config.inmobiEnabled)
+                    putBoolean("test_mode", AdConfig.isDebugBuild() || config.testModeEnabled)
+                }
+                if (config.admobEnabled) {
+                    addNetworkExtrasBundle(com.google.ads.mediation.admob.AdMobAdapter::class.java, extras)
+                }
+            }
+        }.build()
+    }
+
+    private fun applyDebugTestConfiguration(config: RemoteAdControlConfig) {
+        runCatching {
+            val isTest = AdConfig.isDebugBuild() || config.testModeEnabled
+            val builder = RequestConfiguration.Builder()
+            if (isTest) {
+                builder.setTestDeviceIds(listOf(AdRequest.DEVICE_ID_EMULATOR))
+            } else {
+                builder.setTestDeviceIds(emptyList())
+            }
+            MobileAds.setRequestConfiguration(builder.build())
+        }.onFailure { t ->
+            Log.w(TAG, "Test configuration guard warning: ${t.message}")
+        }
+    }
+
+    private fun initializeMediationAdaptersSafely(appContext: Context, config: RemoteAdControlConfig) {
+        // 1. Meta Audience Network (Reflection-safe initialization; only when enabled)
+        if (!config.masterAdsEnabled || !config.metaEnabled) {
+            updateAdapterStatus(AdNetwork.META, "OFF (एडमिन से बंद)")
+        } else if (!_metaInitialized.get()) {
+            runCatching {
+                val audienceClass = Class.forName("com.facebook.ads.AudienceNetworkAds")
+                val initMethod = audienceClass.getMethod("initialize", Context::class.java)
+                initMethod.invoke(null, appContext)
+                _metaInitialized.set(true)
+                updateAdapterStatus(AdNetwork.META, "सक्रिय (Bidding Ready)")
+            }.onFailure { t ->
+                updateAdapterStatus(AdNetwork.META, "स्टैंडबाय (${t.javaClass.simpleName})")
+                Log.w(TAG, "Meta Audience Network init warning: ${t.message}")
+            }
+        }
+
+        // 2. InMobi SDK (Reflection-safe initialization; only when enabled)
+        if (!config.masterAdsEnabled || !config.inmobiEnabled) {
+            updateAdapterStatus(AdNetwork.INMOBI, "OFF (एडमिन से बंद)")
+        } else if (!_inmobiInitialized.get()) {
+            runCatching {
+                val inMobiClass = Class.forName("com.inmobi.sdk.InMobiSdk")
+                val accountId = config.effectiveInMobiAccountId()
+                val consent = org.json.JSONObject().apply {
+                    put("gdpr_consent_available", true)
+                    put("gdpr", "0")
+                }
+                val initMethod = inMobiClass.getMethod(
+                    "init",
+                    Context::class.java,
+                    String::class.java,
+                    org.json.JSONObject::class.java
+                )
+                initMethod.invoke(null, appContext, accountId, consent)
+                _inmobiInitialized.set(true)
+                updateAdapterStatus(AdNetwork.INMOBI, "सक्रिय (Bidding + Fallback)")
+            }.onFailure { t ->
+                // Try newer 4-arg SDK signature with SdkInitializationListener if present
+                runCatching {
+                    val inMobiClass = Class.forName("com.inmobi.sdk.InMobiSdk")
+                    val listenerClass = Class.forName("com.inmobi.sdk.SdkInitializationListener")
+                    val initMethod = inMobiClass.getMethod(
+                        "init",
+                        Context::class.java,
+                        String::class.java,
+                        org.json.JSONObject::class.java,
+                        listenerClass
+                    )
+                    val consent = org.json.JSONObject().apply {
+                        put("gdpr_consent_available", true)
+                        put("gdpr", "0")
+                    }
+                    initMethod.invoke(null, appContext, config.effectiveInMobiAccountId(), consent, null)
+                    _inmobiInitialized.set(true)
+                    updateAdapterStatus(AdNetwork.INMOBI, "सक्रिय (Bidding + Fallback)")
+                }.onFailure { fallbackErr ->
+                    updateAdapterStatus(AdNetwork.INMOBI, "स्टैंडबाय (${fallbackErr.javaClass.simpleName})")
+                    Log.w(TAG, "InMobi init warning: ${t.message} / ${fallbackErr.message}")
+                }
+            }
+        }
+    }
+
     fun isInventoryOrReviewNotice(message: String?): Boolean {
         if (message.isNullOrBlank()) return false
         val lower = message.lowercase()
@@ -177,10 +311,31 @@ object SafeAdManager {
         }
     }
 
+    fun isDnsOrOfflineError(errorMsg: String?, errorCode: Int = -1): Boolean {
+        val msg = errorMsg.orEmpty()
+        return errorCode == 0 ||
+            errorCode == AdRequest.ERROR_CODE_INTERNAL_ERROR ||
+            msg.contains("Unable to resolve host", ignoreCase = true) ||
+            msg.contains("Network is unreachable", ignoreCase = true) ||
+            msg.contains("No address associated with hostname", ignoreCase = true)
+    }
+
+    fun isDnsOrOfflineNotice(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val lower = message.lowercase()
+        return lower.contains("unable to resolve host") ||
+            lower.contains("code 0") ||
+            lower.contains("कोड 0") ||
+            lower.contains("नेटवर्क/dns")
+    }
+
     fun recordAdLoadError(adType: AdType, loadAdError: LoadAdError) {
         val rawMsg = "कोड ${loadAdError.code}: ${loadAdError.message}"
-        val isNotice = loadAdError.code == AdRequest.ERROR_CODE_NO_FILL || isInventoryOrReviewNotice(rawMsg)
-        val statusMsg = if (isNotice) {
+        val isDns = isDnsOrOfflineError(loadAdError.message, loadAdError.code)
+        val isNotice = loadAdError.code == AdRequest.ERROR_CODE_NO_FILL || isInventoryOrReviewNotice(rawMsg) || isDns
+        val statusMsg = if (isDns) {
+            "नेटवर्क/DNS अस्थायी रूप से धीमा है — इंटरनेट स्थिर होने पर विज्ञापन स्वतः लोड होगा"
+        } else if (isNotice) {
             val resolvedUnitId = when (adType) {
                 AdType.BANNER -> resolveBannerAdUnitId()
                 AdType.INTERSTITIAL -> resolveInterstitialAdUnitId()
@@ -248,21 +403,47 @@ object SafeAdManager {
         val previous = _remoteConfigFlow.value
         _remoteConfigFlow.value = config
         AdConfig.updateRemoteAdUnitIds(
-            bannerId = config.bannerAdUnitId,
-            interstitialId = config.interstitialAdUnitId,
-            nativeId = config.nativeAdUnitId
+            bannerId = config.effectiveBannerAdUnitId(),
+            interstitialId = config.effectiveInterstitialAdUnitId(),
+            nativeId = config.effectiveNativeAdUnitId()
+        )
+        AdConfig.updateRemoteMediationIds(
+            admobAppId = config.effectiveAdMobAppId(),
+            metaAppId = config.effectiveMetaAppId(),
+            inmobiAccountId = config.effectiveInMobiAccountId(),
+            inmobiAppKey = config.effectiveInMobiAppKey(),
+            inmobiBannerPlacementId = config.inmobiBannerPlacementId,
+            inmobiInterstitialPlacementId = config.inmobiInterstitialPlacementId,
+            inmobiNativePlacementId = config.inmobiNativePlacementId
         )
 
-        if (!config.masterAdsEnabled || !config.interstitialEnabled) {
+        if (!config.masterAdsEnabled) {
+            updateAdapterStatus(AdNetwork.ADMOB, "OFF (Master Switch)")
+            updateAdapterStatus(AdNetwork.META, "OFF (Master Switch)")
+            updateAdapterStatus(AdNetwork.INMOBI, "OFF (Master Switch)")
+        } else {
+            if (!config.admobEnabled) updateAdapterStatus(AdNetwork.ADMOB, "OFF (एडमिन से बंद)")
+            if (!config.metaEnabled) updateAdapterStatus(AdNetwork.META, "OFF (एडमिन से बंद)")
+            if (!config.inmobiEnabled) updateAdapterStatus(AdNetwork.INMOBI, "OFF (एडमिन से बंद)")
+        }
+
+        if (!config.masterAdsEnabled || !config.interstitialEnabled || !config.isAnyNetworkEnabled()) {
             cachedInterstitialAd = null
             isLoading.set(false)
             isRetryScheduled.set(false)
             AdMobInterstitialManager.clearCachedAd()
-        } else if (previous.interstitialAdUnitId != config.interstitialAdUnitId) {
+        } else if (previous.interstitialAdUnitId != config.interstitialAdUnitId ||
+            previous.admobEnabled != config.admobEnabled ||
+            previous.metaEnabled != config.metaEnabled ||
+            previous.inmobiEnabled != config.inmobiEnabled
+        ) {
             cachedInterstitialAd = null
             isRetryScheduled.set(false)
             AdMobInterstitialManager.clearCachedAd()
         }
+
+        applyDebugTestConfiguration(config)
+        initializeMediationAdaptersSafely(appContext, config)
 
         // Check remote circuit breaker reset nonce from Super Admin
         runCatching {
@@ -276,7 +457,7 @@ object SafeAdManager {
 
         refreshCircuitStatuses(appContext)
 
-        if (config.masterAdsEnabled && config.interstitialEnabled && isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
+        if (config.masterAdsEnabled && config.interstitialEnabled && config.isAnyNetworkEnabled() && isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
             if (!_isSdkInitializedFlow.value) {
                 initializeSdk(appContext)
             } else {
@@ -291,12 +472,14 @@ object SafeAdManager {
 
     /**
      * Central gate for Banner, Interstitial, and Native ads.
-     * Never permanently hides ads because of stale local SharedPreferences or normal load errors.
+     * Enforces Master switch, format switch, and at least one enabled network.
      */
     fun isAdTypeAllowed(context: Context, adType: AdType): Boolean {
         if (!AdConfig.ADS_ENABLED || isBioDataGateBlocked) return false
         return _remoteConfigFlow.value.isTypeEnabled(adType)
     }
+
+    fun isNetworkAllowed(network: AdNetwork): Boolean = _remoteConfigFlow.value.isNetworkEnabled(network)
 
     fun resolveBannerAdUnitId(explicitId: String? = null): String {
         val remote = _remoteConfigFlow.value.bannerAdUnitId.trim()
@@ -612,8 +795,14 @@ object SafeAdManager {
         AdConfigManager.startListening(appContext)
         refreshCircuitStatuses(appContext)
         if (!AdConfig.ADS_ENABLED) return
+        val config = _remoteConfigFlow.value
+        if (!config.isAnyNetworkEnabled()) {
+            Log.d(TAG, "Ads disabled by Super Admin remote config — skipping SDK ad initialization.")
+            return
+        }
         if (AdMobConfig.isSdkInitialized.value) {
             markSdkInitializedExternally()
+            initializeMediationAdaptersSafely(appContext, config)
             return
         }
         if (_isSdkInitializedFlow.value) return
@@ -621,9 +810,31 @@ object SafeAdManager {
 
         mainHandler.post {
             try {
+                applyDebugTestConfiguration(config)
+                initializeMediationAdaptersSafely(appContext, config)
                 AdMobConfig.prepareWebViewCacheDirectories(appContext)
                 MobileAds.initialize(appContext) { status ->
-                    Log.d(TAG, "MobileAds initialized successfully: $status")
+                    Log.d(TAG, "MobileAds mediation initialized: ${status.adapterStatusMap}")
+                    val map = status.adapterStatusMap
+                    map.forEach { (className, adapterStatus) ->
+                        val stateLabel = if (adapterStatus.initializationState.name == "READY") "सक्रिय (READY)" else adapterStatus.initializationState.name
+                        when {
+                            className.contains("facebook", ignoreCase = true) ||
+                                className.contains("meta", ignoreCase = true) -> {
+                                updateAdapterStatus(AdNetwork.META, stateLabel)
+                            }
+                            className.contains("inmobi", ignoreCase = true) -> {
+                                updateAdapterStatus(AdNetwork.INMOBI, stateLabel)
+                            }
+                            className.contains("google", ignoreCase = true) ||
+                                className.contains("admob", ignoreCase = true) -> {
+                                if (config.admobEnabled) updateAdapterStatus(AdNetwork.ADMOB, stateLabel)
+                            }
+                        }
+                    }
+                    if (config.admobEnabled && (_adapterStatusesFlow.value[AdNetwork.ADMOB.key] == "प्रतीक्षित")) {
+                        updateAdapterStatus(AdNetwork.ADMOB, "सक्रिय (READY)")
+                    }
                     _isSdkInitializedFlow.value = true
                     AdMobConfig.markSdkInitializedExternally()
                     if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
@@ -634,6 +845,7 @@ object SafeAdManager {
                 Log.w(TAG, "MobileAds initialization warning: ${t.message}")
                 isInitialized.set(false)
                 _isSdkInitializedFlow.value = false
+                updateAdapterStatus(AdNetwork.ADMOB, "त्रुटि (${t.javaClass.simpleName})")
                 CrashLogger.logError(
                     screenName = "SafeAdManager.initializeSdk",
                     featureName = "Ads",
@@ -682,7 +894,7 @@ object SafeAdManager {
 
         mainHandler.post {
             try {
-                val adRequest = AdRequest.Builder().build()
+                val adRequest = buildMediationAdRequest(_remoteConfigFlow.value)
                 InterstitialAd.load(
                     appContext,
                     adUnitId,
@@ -695,7 +907,7 @@ object SafeAdManager {
                             isRetryScheduled.set(false)
                             markAdRequestSucceeded(adUnitId)
                             recordAdSuccess(appContext, AdType.INTERSTITIAL)
-                            Log.d(TAG, "Interstitial ad loaded successfully.")
+                            Log.d(TAG, "Interstitial ad loaded via mediation.")
                         }
 
                         override fun onAdFailedToLoad(loadAdError: LoadAdError) {
@@ -703,8 +915,13 @@ object SafeAdManager {
                             isLoading.set(false)
                             markAdRequestFailed(adUnitId)
                             recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
-                            Log.w(TAG, "Interstitial failed to load (code=${loadAdError.code}): ${loadAdError.message}")
-                            scheduleInterstitialRetry(appContext, adUnitId)
+                            val fallback = getNextFallbackNetwork(AdNetwork.ADMOB)
+                            val isDns = isDnsOrOfflineError(loadAdError.message, loadAdError.code)
+                            Log.w(
+                                TAG,
+                                "Interstitial failed (code=${loadAdError.code}): ${loadAdError.message}; nextFallback=${fallback?.shortLabel ?: "NONE"}"
+                            )
+                            scheduleInterstitialRetry(appContext, adUnitId, isDnsError = isDns)
                         }
                     }
                 )
@@ -712,6 +929,7 @@ object SafeAdManager {
                 cachedInterstitialAd = null
                 isLoading.set(false)
                 markAdRequestFailed(adUnitId)
+                val isDns = isDnsOrOfflineError(t.message)
                 Log.w(TAG, "Interstitial load exception: ${t.message}")
                 CrashLogger.logError(
                     screenName = "SafeAdManager.preloadInterstitial",
@@ -720,16 +938,17 @@ object SafeAdManager {
                     throwable = t,
                     errorType = "HANDLED"
                 )
-                scheduleInterstitialRetry(appContext, adUnitId)
+                scheduleInterstitialRetry(appContext, adUnitId, isDnsError = isDns)
             }
         }
     }
 
-    private fun scheduleInterstitialRetry(appContext: Context, adUnitId: String = resolveInterstitialAdUnitId()) {
+    private fun scheduleInterstitialRetry(appContext: Context, adUnitId: String = resolveInterstitialAdUnitId(), isDnsError: Boolean = false) {
         if (!isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) return
         if (!isRetryScheduled.compareAndSet(false, true)) return
         retryCount.incrementAndGet()
-        val delayMs = maxOf(RETRY_BACKOFF_MS, remainingCooldownMs(adUnitId))
+        val backoff = if (isDnsError) 30_000L else RETRY_BACKOFF_MS
+        val delayMs = maxOf(backoff, remainingCooldownMs(adUnitId))
         mainHandler.postDelayed({
             isRetryScheduled.set(false)
             if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL) && cachedInterstitialAd == null) {

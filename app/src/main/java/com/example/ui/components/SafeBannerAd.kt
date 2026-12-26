@@ -67,6 +67,7 @@ fun SafeBannerAd(
 
     val isAllowed = AdConfig.ADS_ENABLED &&
         !isBioDataGateBlocked &&
+        remoteAdConfig.isAnyNetworkEnabled() &&
         remoteAdConfig.isTypeEnabled(AdType.BANNER)
     if (!isAllowed || !isSdkReady) {
         return
@@ -166,7 +167,7 @@ fun SafeBannerAd(
                 if (isLifecycleResumed && AdConfigManager.getCurrentConfig().isTypeEnabled(AdType.BANNER)) {
                     runCatching {
                         hasFailedToLoad = false
-                        currentView.loadAd(AdRequest.Builder().build())
+                        currentView.loadAd(SafeAdManager.buildMediationAdRequest(AdConfigManager.getCurrentConfig()))
                     }.onFailure { t ->
                         Log.w("SafeBannerAd", "Banner refresh warning: ${t.message}")
                     }
@@ -240,7 +241,7 @@ fun SafeBannerAd(
                                         }
                                     }
                                     try {
-                                        loadAd(AdRequest.Builder().build())
+                                        loadAd(SafeAdManager.buildMediationAdRequest(remoteAdConfig))
                                     } catch (t: Throwable) {
                                         hasFailedToLoad = true
                                         Log.w("SafeBannerAd", "Banner loadAd exception: ${t.message}")

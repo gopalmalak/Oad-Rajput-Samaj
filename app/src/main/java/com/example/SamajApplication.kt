@@ -14,6 +14,14 @@ import com.example.data.OnlineMusicRepository
 import com.example.ui.components.AdMobInterstitialManager
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.analytics.FirebaseAnalytics
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.PersistentCacheSettings
+import com.google.firebase.firestore.firestoreSettings
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -38,13 +46,21 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.provider.Settings
+import com.android.installreferrer.api.InstallReferrerClient
+import com.android.installreferrer.api.InstallReferrerStateListener
+import com.example.model.ReferralConfig
 import com.example.utils.CrashDiagnosticReport
 import com.example.utils.CrashLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
+import java.net.URLDecoder
 
 /**
  * Custom Application class for Oad Rajput Samaj.
@@ -84,9 +100,24 @@ class SamajApplication : Application(), ImageLoaderFactory {
         // Wrap all SDK initializations in individual try-catch blocks
         try {
             ensureFirebaseInitialized(this)
+            configureFirestorePersistentCache()
         } catch (t: Throwable) {
             Log.w(TAG, "Safe Application Firebase init warning: ${t.message}")
         }
+
+        runCatching {
+            registerNetworkQualityMonitor(this)
+        }.onFailure { t ->
+            Log.w(TAG, "NetworkQualityMonitor registration warning: ${t.message}")
+        }
+
+        runCatching {
+            FirebaseAnalytics.getInstance(this).setAnalyticsCollectionEnabled(true)
+        }.onFailure { t ->
+            Log.w(TAG, "FirebaseAnalytics init skipped safely: ${t.message}")
+        }
+
+        _pendingInstallReferrerCode.value = getPendingReferredByCode(this)
 
         appIoScope.launch {
             runCatching {
@@ -107,6 +138,12 @@ class SamajApplication : Application(), ImageLoaderFactory {
                 com.example.ui.components.AdConfigManager.startListening(this@SamajApplication)
             }.onFailure { t ->
                 Log.w(TAG, "Safe AdMob startup init warning: ${t.message}")
+            }
+            runCatching {
+                fetchAndStoreDeviceAndroidId(this@SamajApplication)
+                detectPlayInstallReferrerIfFirstLaunch(this@SamajApplication)
+            }.onFailure { t ->
+                Log.w(TAG, "Safe Install Referrer check warning: ${t.message}")
             }
         }
 
@@ -458,11 +495,333 @@ class SamajApplication : Application(), ImageLoaderFactory {
 
     companion object {
         private const val TAG = "SamajApplication"
+        private val _pendingInstallReferrerCode = MutableStateFlow("")
+        val pendingInstallReferrerCode: StateFlow<String> = _pendingInstallReferrerCode.asStateFlow()
+
+        private val _isWeakOrOfflineNetwork = MutableStateFlow(false)
+        val isWeakOrOfflineNetwork: StateFlow<Boolean> = _isWeakOrOfflineNetwork.asStateFlow()
+
+        @Volatile
+        var onLoadMoreReelsHook: (() -> Unit)? = null
+
+        @Volatile
+        private var firestoreCacheConfigured = false
+
+        @Volatile
+        private var serverSlowUntilMs = 0L
+
+        @Volatile
+        private var networkCallbackRegistered = false
+
+        fun configureFirestorePersistentCache() {
+            if (firestoreCacheConfigured) return
+            synchronized(initLock) {
+                if (firestoreCacheConfigured) return
+                runCatching {
+                    val settings = firestoreSettings {
+                        setLocalCacheSettings(
+                            PersistentCacheSettings.newBuilder()
+                                .setSizeBytes(100L * 1024L * 1024L)
+                                .build()
+                        )
+                    }
+                    FirebaseFirestore.getInstance().firestoreSettings = settings
+                    firestoreCacheConfigured = true
+                    Log.i(TAG, "Firestore 100MB PersistentCacheSettings enabled at startup")
+                }.onFailure { t ->
+                    firestoreCacheConfigured = true
+                    Log.w(TAG, "Firestore PersistentCacheSettings skipped: ${t.message}")
+                }
+            }
+        }
+
+        fun evaluateWeakOrOfflineNetwork(context: Context): Boolean {
+            val now = System.currentTimeMillis()
+            val transportWeakOrOffline = runCatching {
+                val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return@runCatching false
+                val activeNetwork = cm.activeNetwork ?: return@runCatching true
+                val caps = cm.getNetworkCapabilities(activeNetwork) ?: return@runCatching true
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                if (!hasInternet) return@runCatching true
+                val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (!isValidated) return@runCatching true
+                val isHighSpeedUnmetered = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                if (isHighSpeedUnmetered) return@runCatching false
+                val downKbps = caps.linkDownstreamBandwidthKbps
+                val congested = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
+                (downKbps in 1..1499) || congested
+            }.getOrDefault(false)
+            return transportWeakOrOffline || (now < serverSlowUntilMs)
+        }
+
+        fun refreshNetworkQuality(context: Context) {
+            _isWeakOrOfflineNetwork.value = evaluateWeakOrOfflineNetwork(context)
+        }
+
+        fun markTemporarySlowServerWindow(context: Context?, durationMs: Long = 30_000L) {
+            serverSlowUntilMs = System.currentTimeMillis() + durationMs
+            _isWeakOrOfflineNetwork.value = true
+            if (context != null) {
+                runCatching { refreshNetworkQuality(context) }
+            }
+        }
+
+        fun clearTemporarySlowServerWindow(context: Context?) {
+            serverSlowUntilMs = 0L
+            if (context != null) {
+                runCatching { refreshNetworkQuality(context) }
+            } else {
+                _isWeakOrOfflineNetwork.value = false
+            }
+        }
+
+        private fun registerNetworkQualityMonitor(context: Context) {
+            val appCtx = context.applicationContext
+            refreshNetworkQuality(appCtx)
+            if (networkCallbackRegistered) return
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            networkCallbackRegistered = true
+            runCatching {
+                cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        refreshNetworkQuality(appCtx)
+                    }
+
+                    override fun onLost(network: Network) {
+                        refreshNetworkQuality(appCtx)
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                        refreshNetworkQuality(appCtx)
+                    }
+                })
+            }.onFailure {
+                networkCallbackRegistered = false
+            }
+        }
 
         fun releaseMemoryCaches(context: Context, clearAds: Boolean = false) {
             runCatching {
                 val app = context.applicationContext as? SamajApplication
                 app?.trimAppMemoryCaches(clearAds = clearAds)
+            }
+        }
+
+        fun getDeviceAndroidId(context: Context): String {
+            return runCatching {
+                val prefs = context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                val cached = prefs.getString(ReferralConfig.KEY_DEVICE_ANDROID_ID, "").orEmpty()
+                if (cached.isNotBlank()) {
+                    cached
+                } else {
+                    fetchAndStoreDeviceAndroidId(context)
+                }
+            }.getOrDefault("")
+        }
+
+        private fun fetchAndStoreDeviceAndroidId(context: Context): String {
+            return runCatching {
+                val rawId = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ANDROID_ID
+                ).orEmpty().trim()
+                if (rawId.isNotBlank()) {
+                    context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(ReferralConfig.KEY_DEVICE_ANDROID_ID, rawId)
+                        .apply()
+                }
+                rawId
+            }.getOrDefault("")
+        }
+
+        private fun extractNormalizedInstallReferrerCode(rawReferrer: String?): String {
+            if (rawReferrer.isNullOrBlank()) return ""
+            var pass = rawReferrer.trim()
+            repeat(3) {
+                val direct = ReferralConfig.extractRefCodeFromReferrerString(pass)
+                if (direct.length >= 6) return direct
+                if (pass.contains("referrer=", ignoreCase = true)) {
+                    val sub = pass.substringAfter("referrer=").substringBefore("&")
+                    val fromSub = ReferralConfig.extractRefCodeFromReferrerString(sub)
+                    if (fromSub.length >= 6) return fromSub
+                    pass = sub
+                }
+                val decoded = runCatching { URLDecoder.decode(pass, "UTF-8") }.getOrDefault(pass)
+                if (decoded == pass) return@repeat
+                pass = decoded
+            }
+            return ReferralConfig.extractRefCodeFromReferrerString(pass)
+        }
+
+        fun getPendingReferredByCode(context: Context): String {
+            return runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(ReferralConfig.KEY_PENDING_REFERRER_CODE, "")
+                    .orEmpty()
+                    .trim()
+                    .uppercase()
+            }.getOrDefault("")
+        }
+
+        fun setPendingReferredByCode(context: Context, rawCode: String) {
+            val cleaned = extractNormalizedInstallReferrerCode(rawCode)
+                .ifBlank { rawCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' } }
+            if (cleaned.length < 6) return
+            val bounded = cleaned.take(20)
+            runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(ReferralConfig.KEY_PENDING_REFERRER_CODE, bounded)
+                    .apply()
+            }
+            _pendingInstallReferrerCode.value = bounded
+        }
+
+        fun clearPendingReferredByCode(context: Context) {
+            runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(ReferralConfig.KEY_PENDING_REFERRER_CODE)
+                    .apply()
+            }
+            _pendingInstallReferrerCode.value = ""
+        }
+
+        fun getDailyActiveSeconds(context: Context, dateKey: String): Long {
+            if (dateKey.isBlank()) return 0L
+            return runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getLong("${ReferralConfig.KEY_DAILY_ACTIVE_SECONDS_PREFIX}$dateKey", 0L)
+                    .coerceAtLeast(0L)
+            }.getOrDefault(0L)
+        }
+
+        fun setDailyActiveSeconds(context: Context, dateKey: String, seconds: Long) {
+            if (dateKey.isBlank()) return
+            runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong("${ReferralConfig.KEY_DAILY_ACTIVE_SECONDS_PREFIX}$dateKey", seconds.coerceAtLeast(0L))
+                    .apply()
+            }
+        }
+
+        fun addDailyActiveSeconds(context: Context, dateKey: String, deltaSeconds: Long): Long {
+            if (dateKey.isBlank() || deltaSeconds <= 0L) return getDailyActiveSeconds(context, dateKey)
+            return runCatching {
+                val prefs = context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                val dayKey = "${ReferralConfig.KEY_DAILY_ACTIVE_SECONDS_PREFIX}$dateKey"
+                val nextDay = (prefs.getLong(dayKey, 0L) + deltaSeconds).coerceAtLeast(0L)
+                val nextTotal = (prefs.getLong(ReferralConfig.KEY_TOTAL_LOCAL_ACTIVE_SECONDS, 0L) + deltaSeconds).coerceAtLeast(0L)
+                prefs.edit()
+                    .putLong(dayKey, nextDay)
+                    .putLong(ReferralConfig.KEY_TOTAL_LOCAL_ACTIVE_SECONDS, nextTotal)
+                    .apply()
+                nextDay
+            }.getOrDefault(0L)
+        }
+
+        fun getDailyPaidSeconds(context: Context, dateKey: String): Long {
+            if (dateKey.isBlank()) return 0L
+            return runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getLong("${ReferralConfig.KEY_DAILY_PAID_SECONDS_PREFIX}$dateKey", 0L)
+                    .coerceAtLeast(0L)
+            }.getOrDefault(0L)
+        }
+
+        fun setDailyPaidSeconds(context: Context, dateKey: String, seconds: Long) {
+            if (dateKey.isBlank()) return
+            runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong("${ReferralConfig.KEY_DAILY_PAID_SECONDS_PREFIX}$dateKey", seconds.coerceAtLeast(0L))
+                    .apply()
+            }
+        }
+
+        fun getTotalActiveSecondsCached(context: Context): Long {
+            return runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getLong(ReferralConfig.KEY_TOTAL_LOCAL_ACTIVE_SECONDS, 0L)
+                    .coerceAtLeast(0L)
+            }.getOrDefault(0L)
+        }
+
+        fun setTotalActiveSecondsCached(context: Context, totalSeconds: Long) {
+            runCatching {
+                context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(ReferralConfig.KEY_TOTAL_LOCAL_ACTIVE_SECONDS, totalSeconds.coerceAtLeast(0L))
+                    .apply()
+            }
+        }
+
+        private fun detectPlayInstallReferrerIfFirstLaunch(context: Context) {
+            val prefs = context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+            val cachedPending = getPendingReferredByCode(context)
+            if (cachedPending.isNotBlank()) {
+                _pendingInstallReferrerCode.value = cachedPending
+            }
+            if (prefs.getBoolean(ReferralConfig.KEY_INSTALL_REFERRER_CHECKED, false)) {
+                return
+            }
+
+            val client = runCatching {
+                InstallReferrerClient.newBuilder(context.applicationContext).build()
+            }.getOrElse { t ->
+                Log.w(TAG, "InstallReferrerClient build skipped: ${t.message}")
+                return
+            }
+
+            runCatching {
+                client.startConnection(object : InstallReferrerStateListener {
+                    override fun onInstallReferrerSetupFinished(responseCode: Int) {
+                        try {
+                            when (responseCode) {
+                                InstallReferrerClient.InstallReferrerResponse.OK -> {
+                                    val rawReferrer = runCatching {
+                                        client.installReferrer?.installReferrer
+                                    }.getOrNull()
+                                    val refCode = extractNormalizedInstallReferrerCode(rawReferrer)
+                                    val editor = prefs.edit()
+                                        .putBoolean(ReferralConfig.KEY_INSTALL_REFERRER_CHECKED, true)
+                                    if (refCode.isNotBlank()) {
+                                        editor.putString(ReferralConfig.KEY_PENDING_REFERRER_CODE, refCode)
+                                        _pendingInstallReferrerCode.value = refCode
+                                        Log.i(TAG, "Captured Play Install Referrer code: $refCode")
+                                    }
+                                    editor.apply()
+                                }
+                                InstallReferrerClient.InstallReferrerResponse.FEATURE_NOT_SUPPORTED,
+                                InstallReferrerClient.InstallReferrerResponse.DEVELOPER_ERROR -> {
+                                    prefs.edit()
+                                        .putBoolean(ReferralConfig.KEY_INSTALL_REFERRER_CHECKED, true)
+                                        .apply()
+                                }
+                                else -> {
+                                    // SERVICE_UNAVAILABLE — retry on next launch
+                                    Log.w(TAG, "InstallReferrer transient responseCode=$responseCode")
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "InstallReferrer read error: ${t.message}")
+                        } finally {
+                            runCatching { client.endConnection() }
+                        }
+                    }
+
+                    override fun onInstallReferrerServiceDisconnected() {
+                        Log.d(TAG, "InstallReferrer service disconnected")
+                    }
+                })
+            }.onFailure { t ->
+                Log.w(TAG, "InstallReferrer startConnection failed: ${t.message}")
+                runCatching { client.endConnection() }
             }
         }
         private val initLock = Any()

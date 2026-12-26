@@ -1,6 +1,11 @@
 package com.example.model
 
 import androidx.annotation.Keep
+import com.example.billing.BlueTickBillingSnapshot
+import com.example.data.WebSocketUiSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 fun canonicalizeStateName(raw: String): String {
     val clean = raw.trim().lowercase()
@@ -116,8 +121,16 @@ data class SamajMember(
     val blueTickExpiryAtMillis: Long = 0L,
     val blueTickGrantedBy: String = "",
     val blueTickVerificationId: String = "",
-    val profileCompleted: Boolean = false
+    val profileCompleted: Boolean = false,
+    val isOnline: Boolean = false,
+    val lastSeen: Long = 0L,
+    val verificationStatus: String = "",
+    val verifiedAt: Long = 0L,
+    val verifiedBy: String = ""
 ) {
+    val isTrulyOnline: Boolean
+        get() = isUserTrulyOnline(isOnline = isOnline, lastSeen = lastSeen)
+
     val photoUrl: String
         get() = photoStatusLabel.orEmpty()
 
@@ -174,6 +187,406 @@ data class SamajMember(
                 .trim()
             return cleaned.firstOrNull()?.toString() ?: "ओ"
         }
+}
+
+const val USER_ONLINE_TIMEOUT_MS: Long = 120_000L
+
+/**
+ * Returns true only when the user is marked online AND their lastSeen heartbeat is within 120 seconds,
+ * preventing stale "Online" states if the network drops or the app is force-closed.
+ */
+fun isUserTrulyOnline(isOnline: Boolean, lastSeen: Long): Boolean =
+    isOnline && lastSeen > 0L && (System.currentTimeMillis() - lastSeen) < USER_ONLINE_TIMEOUT_MS
+
+@Keep
+data class UserPresenceEntry(
+    val uid: String = "",
+    val isOnline: Boolean = false,
+    val lastSeen: Long = 0L
+) {
+    val isTrulyOnline: Boolean
+        get() = isUserTrulyOnline(isOnline = isOnline, lastSeen = lastSeen)
+}
+
+object UserPresenceLiveBridge {
+    private val _presenceByUid = MutableStateFlow<Map<String, UserPresenceEntry>>(emptyMap())
+    val presenceByUid: StateFlow<Map<String, UserPresenceEntry>> = _presenceByUid.asStateFlow()
+
+    private val _currentUserUid = MutableStateFlow("")
+    val currentUserUid: StateFlow<String> = _currentUserUid.asStateFlow()
+
+    fun publishPresenceMap(map: Map<String, UserPresenceEntry>) {
+        _presenceByUid.value = map
+    }
+
+    fun updateSingleUser(uid: String, isOnline: Boolean, lastSeen: Long) {
+        if (uid.isBlank()) return
+        val next = _presenceByUid.value.toMutableMap()
+        next[uid] = UserPresenceEntry(uid = uid, isOnline = isOnline, lastSeen = lastSeen)
+        _presenceByUid.value = next
+    }
+
+    fun setCurrentUserUid(uid: String) {
+        _currentUserUid.value = uid
+    }
+
+    fun isUidTrulyOnline(uid: String, fallbackIsOnline: Boolean = false, fallbackLastSeen: Long = 0L): Boolean {
+        val entry = _presenceByUid.value[uid]
+        return if (entry != null) {
+            isUserTrulyOnline(entry.isOnline, entry.lastSeen)
+        } else {
+            isUserTrulyOnline(fallbackIsOnline, fallbackLastSeen)
+        }
+    }
+
+    fun clear() {
+        _presenceByUid.value = emptyMap()
+        _currentUserUid.value = ""
+    }
+}
+
+// ============================================================================
+// OFFICIAL APP DASHBOARD (@oadrajputsamajapp) — ANONYMOUS BLUE TICK IDENTITY
+// ============================================================================
+
+const val OFFICIAL_APP_DISPLAY_NAME = "ओड राजपूत समाज ऐप"
+const val OFFICIAL_APP_USERNAME = "@oadrajputsamajapp"
+const val OFFICIAL_APP_CATEGORY_TAG = "OFFICIAL_ANNOUNCEMENT"
+const val OFFICIAL_APP_DESIGNATION_PINNED = "OFFICIAL_APP_PINNED"
+const val OFFICIAL_APP_DESIGNATION_UNPINNED = "OFFICIAL_APP"
+const val OFFICIAL_APP_DOC_ID = "official_app_profile"
+
+data class OfficialAppProfileConfig(
+    val displayName: String = OFFICIAL_APP_DISPLAY_NAME,
+    val username: String = OFFICIAL_APP_USERNAME,
+    val logoUrl: String = "",
+    val bioHindi: String = "ओड राजपूत समाज ऐप का आधिकारिक घोषणा मंच। समाज की महत्वपूर्ण सूचनाएँ, नए अपडेट और विशेष संदेश सबसे पहले यहाँ।",
+    val isBlueTickVerified: Boolean = true,
+    val totalReach: Long = 0L,
+    val totalViews: Long = 0L,
+    val followersCount: Long = 0L,
+    val publishedPostsCount: Int = 0,
+    val publishedReelsCount: Int = 0,
+    val updatedAtMillis: Long = 0L
+)
+
+data class OfficialAnnouncementMeta(
+    val targetId: String = "",
+    val mediaType: String = "POST", // "POST" or "REEL"
+    val isOfficialAnnouncement: Boolean = true,
+    val isPinnedTop: Boolean = true,
+    val isBlueTickVerified: Boolean = true,
+    val authorName: String = OFFICIAL_APP_DISPLAY_NAME,
+    val authorUsername: String = OFFICIAL_APP_USERNAME,
+    val title: String = "",
+    val caption: String = "",
+    val mediaUrl: String = "",
+    val viewsCount: Long = 0L,
+    val likesCount: Long = 0L,
+    val commentsCount: Int = 0,
+    val createdAtMillis: Long = 0L
+)
+
+data class OfficialAnnouncementNotification(
+    val id: String = "",
+    val targetId: String = "",
+    val mediaType: String = "POST", // "POST" or "REEL"
+    val title: String = "",
+    val message: String = "",
+    val authorName: String = OFFICIAL_APP_DISPLAY_NAME,
+    val authorUsername: String = OFFICIAL_APP_USERNAME,
+    val isBlueTickVerified: Boolean = true,
+    val isPinnedTop: Boolean = true,
+    val createdAtMillis: Long = 0L
+)
+
+data class OfficialAppBridgeState(
+    val profile: OfficialAppProfileConfig = OfficialAppProfileConfig(),
+    val officialMetaByPostId: Map<String, OfficialAnnouncementMeta> = emptyMap(),
+    val officialMetaByReelId: Map<String, OfficialAnnouncementMeta> = emptyMap(),
+    val officialNotifications: List<OfficialAnnouncementNotification> = emptyList(),
+    val isShowingPublicPage: Boolean = false,
+    val allPosts: List<SocialPost> = emptyList(),
+    val allReels: List<SocialReel> = emptyList()
+)
+
+object OfficialAppHelper {
+    fun isOfficialPost(
+        post: SocialPost,
+        metaById: Map<String, OfficialAnnouncementMeta> = emptyMap()
+    ): Boolean {
+        if (metaById[post.id]?.isOfficialAnnouncement == true) return true
+        return post.categoryTag.equals(OFFICIAL_APP_CATEGORY_TAG, ignoreCase = true) ||
+            post.authorLocation.contains(OFFICIAL_APP_USERNAME, ignoreCase = true) ||
+            post.authorDesignation.equals(OFFICIAL_APP_DESIGNATION_PINNED, ignoreCase = true) ||
+            post.authorDesignation.equals(OFFICIAL_APP_DESIGNATION_UNPINNED, ignoreCase = true) ||
+            post.authorName.trim() == OFFICIAL_APP_DISPLAY_NAME
+    }
+
+    fun isPinnedOfficialPost(
+        post: SocialPost,
+        metaById: Map<String, OfficialAnnouncementMeta> = emptyMap()
+    ): Boolean {
+        if (!isOfficialPost(post, metaById)) return false
+        val meta = metaById[post.id]
+        if (meta != null) return meta.isPinnedTop
+        return post.authorDesignation.equals(OFFICIAL_APP_DESIGNATION_PINNED, ignoreCase = true)
+    }
+
+    fun isOfficialReel(
+        reel: SocialReel,
+        metaById: Map<String, OfficialAnnouncementMeta> = emptyMap()
+    ): Boolean {
+        if (metaById[reel.id]?.isOfficialAnnouncement == true) return true
+        return reel.authorLocation.contains(OFFICIAL_APP_USERNAME, ignoreCase = true) ||
+            reel.authorName.trim() == OFFICIAL_APP_DISPLAY_NAME
+    }
+
+    fun isPinnedOfficialReel(
+        reel: SocialReel,
+        metaById: Map<String, OfficialAnnouncementMeta> = emptyMap()
+    ): Boolean {
+        if (!isOfficialReel(reel, metaById)) return false
+        val meta = metaById[reel.id]
+        if (meta != null) return meta.isPinnedTop
+        return reel.authorLocation.contains("PINNED", ignoreCase = true)
+    }
+
+    fun sortPostsWithPinnedFirst(
+        posts: List<SocialPost>,
+        metaById: Map<String, OfficialAnnouncementMeta>
+    ): List<SocialPost> {
+        if (posts.isEmpty()) return posts
+        val pinned = mutableListOf<SocialPost>()
+        val rest = mutableListOf<SocialPost>()
+        posts.forEach { post ->
+            if (isPinnedOfficialPost(post, metaById)) {
+                pinned.add(post)
+            } else {
+                rest.add(post)
+            }
+        }
+        return if (pinned.isEmpty()) posts else (pinned + rest)
+    }
+
+    fun sortReelsWithPinnedFirst(
+        reels: List<SocialReel>,
+        metaById: Map<String, OfficialAnnouncementMeta>
+    ): List<SocialReel> {
+        if (reels.isEmpty()) return reels
+        val pinned = mutableListOf<SocialReel>()
+        val rest = mutableListOf<SocialReel>()
+        reels.forEach { reel ->
+            if (isPinnedOfficialReel(reel, metaById)) {
+                pinned.add(reel)
+            } else {
+                rest.add(reel)
+            }
+        }
+        return if (pinned.isEmpty()) reels else (pinned + rest)
+    }
+}
+
+object OfficialAppLiveBridge {
+    private val _state = MutableStateFlow(OfficialAppBridgeState())
+    val state: StateFlow<OfficialAppBridgeState> = _state.asStateFlow()
+
+    var onOpenOfficialPublicPage: (() -> Unit)? = null
+    var onCloseOfficialPublicPage: (() -> Unit)? = null
+    var onRecordOfficialView: ((targetType: String, targetId: String) -> Unit)? = null
+
+    fun publishState(next: OfficialAppBridgeState) {
+        _state.value = next
+    }
+
+    fun clear() {
+        _state.value = OfficialAppBridgeState()
+        onOpenOfficialPublicPage = null
+        onCloseOfficialPublicPage = null
+        onRecordOfficialView = null
+    }
+}
+
+// ============================================================================
+// ANONYMOUS PROFESSIONAL PAGE DM, FRIEND REQUESTS & FEMALE PRIVACY PROTECTION
+// ============================================================================
+
+enum class ProPageRequestStatus {
+    PENDING,
+    ACCEPTED,
+    DECLINED,
+    BLOCKED
+}
+
+data class ProPageFriendRequest(
+    val id: String = "",
+    val senderUid: String = "",
+    val senderUsername: String = "",
+    val senderPageTitle: String = "",
+    val senderAvatarUrl: String = "",
+    val senderGender: String = "",
+    val recipientUid: String = "",
+    val recipientUsername: String = "",
+    val recipientPageTitle: String = "",
+    val recipientAvatarUrl: String = "",
+    val recipientGender: String = "",
+    val status: ProPageRequestStatus = ProPageRequestStatus.PENDING,
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L
+)
+
+data class ProPageChatThread(
+    val chatId: String = "",
+    val requestId: String = "",
+    val gender: String = "",
+    val participantUids: List<String> = emptyList(),
+    val participantUsernames: Map<String, String> = emptyMap(),
+    val participantPageTitles: Map<String, String> = emptyMap(),
+    val participantAvatarUrls: Map<String, String> = emptyMap(),
+    val lastMessageText: String = "",
+    val lastMessageType: String = "TEXT",
+    val lastMessageAtMillis: Long = 0L,
+    val requestAccepted: Boolean = false,
+    val isBlocked: Boolean = false,
+    val blockedByUid: String = ""
+)
+
+data class ProPageChatMessage(
+    val id: String = "",
+    val chatId: String = "",
+    val senderUid: String = "",
+    val senderUsername: String = "",
+    val senderPageTitle: String = "",
+    val senderAvatarUrl: String = "",
+    val messageType: String = "TEXT", // "TEXT", "IMAGE", "VIDEO"
+    val text: String = "",
+    val mediaUrl: String = "",
+    val createdAtMillis: Long = 0L
+)
+
+data class UserPrivacyVerificationRecord(
+    val uid: String = "",
+    val fullName: String = "",
+    val phone: String = "",
+    val gender: String = "",
+    val samajVerified: Boolean = false,
+    val genderVerified: Boolean = false,
+    val femalePrivacyBlocked: Boolean = false,
+    val deviceSpoofFlagged: Boolean = false,
+    val deviceSpoofReason: String = "",
+    val registeredAndroidId: String = "",
+    val updatedAtMillis: Long = 0L
+)
+
+data class ProPageDmBridgeState(
+    val viewerUid: String = "",
+    val viewerGender: String = "",
+    val isSamajVerified: Boolean = false,
+    val isGenderVerified: Boolean = false,
+    val isFemalePrivacyBlocked: Boolean = false,
+    val isDeviceSpoofFlagged: Boolean = false,
+    val deviceSpoofReason: String = "",
+    val isViewerSuperAdmin: Boolean = false,
+    val pageGenderByHandle: Map<String, String> = emptyMap(),
+    val pageVerifiedByHandle: Map<String, Boolean> = emptyMap(),
+    val allRequests: List<ProPageFriendRequest> = emptyList(),
+    val chatThreads: List<ProPageChatThread> = emptyList(),
+    val activeChatId: String? = null,
+    val activeChatMessages: List<ProPageChatMessage> = emptyList(),
+    val isShowingInbox: Boolean = false,
+    val isUploadingMedia: Boolean = false,
+    val uploadProgress: Float = 0f,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val allPublicPages: List<ProfessionalPageProfile> = emptyList()
+) {
+    val canAccessFemaleSection: Boolean
+        get() = isViewerSuperAdmin || (
+            viewerGender.equals("FEMALE", ignoreCase = true) &&
+                isSamajVerified &&
+                isGenderVerified &&
+                !isFemalePrivacyBlocked &&
+                !isDeviceSpoofFlagged
+            )
+
+    val incomingPendingRequests: List<ProPageFriendRequest>
+        get() = allRequests.filter {
+            it.recipientUid == viewerUid && it.status == ProPageRequestStatus.PENDING
+        }
+
+    val outgoingRequests: List<ProPageFriendRequest>
+        get() = allRequests.filter { it.senderUid == viewerUid }
+
+    fun findRequestBetween(otherUid: String): ProPageFriendRequest? {
+        if (viewerUid.isBlank() || otherUid.isBlank()) return null
+        return allRequests.firstOrNull {
+            (it.senderUid == viewerUid && it.recipientUid == otherUid) ||
+                (it.senderUid == otherUid && it.recipientUid == viewerUid)
+        }
+    }
+}
+
+object ProPageDmLiveBridge {
+    private val _state = MutableStateFlow(ProPageDmBridgeState())
+    val state: StateFlow<ProPageDmBridgeState> = _state.asStateFlow()
+
+    var onOpenInbox: (() -> Unit)? = null
+    var onCloseInbox: (() -> Unit)? = null
+    var onSendFriendRequest: ((ProfessionalPageProfile) -> Unit)? = null
+    var onRespondToRequest: ((ProPageFriendRequest, ProPageRequestStatus) -> Unit)? = null
+    var onOpenChatThread: ((String) -> Unit)? = null
+    var onOpenChatForPage: ((ProfessionalPageProfile) -> Unit)? = null
+    var onCloseActiveChat: (() -> Unit)? = null
+    var onSendMessage: ((chatId: String, text: String, mediaUri: String?) -> Unit)? = null
+    var onBlockChat: ((String) -> Unit)? = null
+    var onClearMessages: (() -> Unit)? = null
+
+    fun publishState(next: ProPageDmBridgeState) {
+        _state.value = next
+    }
+
+    fun clear() {
+        _state.value = ProPageDmBridgeState()
+        onOpenInbox = null
+        onCloseInbox = null
+        onSendFriendRequest = null
+        onRespondToRequest = null
+        onOpenChatThread = null
+        onOpenChatForPage = null
+        onCloseActiveChat = null
+        onSendMessage = null
+        onBlockChat = null
+        onClearMessages = null
+    }
+}
+
+/**
+ * Dynamic screenshot/screen-recording lock bridge observed by MainActivity.
+ * Keeps FLAG_SECURE enabled whenever any Female Professional Page or Pro DM screen is visible.
+ */
+object FlagSecureLiveBridge {
+    private val activeKeys = mutableSetOf<String>()
+    private val _isSecureActive = MutableStateFlow(false)
+    val isSecureActive: StateFlow<Boolean> = _isSecureActive.asStateFlow()
+
+    @Synchronized
+    fun acquire(key: String) {
+        if (key.isBlank()) return
+        activeKeys.add(key)
+        _isSecureActive.value = activeKeys.isNotEmpty()
+    }
+
+    @Synchronized
+    fun release(key: String) {
+        activeKeys.remove(key)
+        _isSecureActive.value = activeKeys.isNotEmpty()
+    }
+
+    @Synchronized
+    fun clearAll() {
+        activeKeys.clear()
+        _isSecureActive.value = false
+    }
 }
 
 fun isBioDataComplete(profile: SamajMember): Boolean {
@@ -1084,3 +1497,454 @@ object SamajSampleRepository {
         )
     }
 }
+
+// ============================================================================
+// NESTED UI STATE DATA CLASSES (Each < 18 fields to eliminate ART VerifyError)
+// ============================================================================
+
+data class AuthProfileState(
+    val isShowingLoginScreen: Boolean = false,
+    val loginPhoneInput: String = "",
+    val loginOtpInput: String = "",
+    val isOtpStep: Boolean = false,
+    val isSendingOtp: Boolean = false,
+    val isVerifyingOtp: Boolean = false,
+    val otpResendRemainingSeconds: Int = 0,
+    val lastOtpSentPhone: String = "",
+    val firebaseVerificationId: String? = null,
+    val firebaseAuthUid: String? = null,
+    val firebaseAuthPhoneOrEmail: String? = null,
+    val isCurrentAuthPhoneVerified: Boolean = false,
+    val accountStatus: String = "ACTIVE",
+    val isSuspended: Boolean = false,
+    val isDeletedAccount: Boolean = false,
+    val suspensionReason: String = "",
+    val suspendedAt: Long = 0L,
+    val appealMessage: String = "",
+    val appealStatus: String = "NONE",
+    val appealSentAt: Long = 0L,
+    val isSubmittingAppeal: Boolean = false,
+    val appealStatusNotice: String? = null
+)
+
+data class SuspendedUserAppealRecord(
+    val uid: String = "",
+    val fullName: String = "",
+    val phone: String = "",
+    val villageOrLocation: String = "",
+    val gotra: String = "",
+    val username: String = "",
+    val accountStatus: String = "SUSPENDED",
+    val isSuspended: Boolean = true,
+    val suspensionReason: String = "",
+    val suspendedAt: Long = 0L,
+    val appealMessage: String = "",
+    val appealStatus: String = "NONE",
+    val appealSentAt: Long = 0L
+)
+
+data class DeletedAccountRecoveryRecord(
+    val uid: String = "",
+    val fullName: String = "",
+    val phone: String = "",
+    val villageOrWard: String = "",
+    val district: String = "",
+    val state: String = "",
+    val gotra: String = "",
+    val username: String = "",
+    val deletedAt: Long = 0L,
+    val accountStatus: String = "DELETED",
+    val walletBalance: Double = 0.0,
+    val isVerified: Boolean = false
+)
+
+data class AuthOnboardingState(
+    val showKeystoreFingerprintDialog: Boolean = false,
+    val isAdminLoginModeOnOtpScreen: Boolean = false,
+    val showAdminEmailLoginDialog: Boolean = false,
+    val adminLoginEmailInput: String = "",
+    val adminLoginPasswordInput: String = "",
+    val isAuthenticatingAdminEmail: Boolean = false,
+    val showPostLoginBioDataModal: Boolean = false,
+    val hasJustCompletedOtpLogin: Boolean = false,
+    val bioDataValidationError: String? = null,
+    val isFetchingUserProfileAfterAuth: Boolean = false,
+    val userProfileFetchFailed: Boolean = false,
+    val userProfileFetchErrorHindi: String? = null,
+    val isMandatoryBioDataGateActive: Boolean = false,
+    val isSavingBioData: Boolean = false
+)
+
+data class AppLoadingState(
+    val isLoadingFeed: Boolean = true,
+    val isLoadingDirectory: Boolean = true,
+    val isLoadingEvents: Boolean = true,
+    val isLoadingProfile: Boolean = true,
+    val isLoadingAdmin: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val firestoreErrorMessage: String? = null,
+    val selectedProfileTab: Int = 0,
+    val isEditingProfile: Boolean = false,
+    val showReferralSheet: Boolean = false,
+    val selectedLanguage: AppLanguage = AppLanguage.HINDI,
+    val showSettingsScreen: Boolean = false
+)
+
+data class AdminControlState(
+    val isAdminLoggedIn: Boolean = false,
+    val isShowingAdminDashboard: Boolean = false,
+    val adminRole: AdminRole = AdminRole.NONE,
+    val adminState: String = "",
+    val adminDistrict: String = "",
+    val selectedAdminTab: Int = 0,
+    val selectedEnterpriseSectionFilter: Int = 0,
+    val verifiedSuperAdminUid: String = "",
+    val subAdminCoordinators: List<SubAdminCoordinatorRecord> = emptyList(),
+    val ugcModerationQueue: List<UgcModerationQueueItem> = emptyList(),
+    val broadcastHistory: List<CommunityBroadcastRecord> = emptyList(),
+    val exportedReportsLog: List<AdminDataExportReport> = emptyList(),
+    val activeExportPreviewReport: AdminDataExportReport? = null,
+    val blockedMemberIds: Set<String> = emptySet(),
+    val blockedAuthorNames: Set<String> = emptySet(),
+    val officialAppProfile: OfficialAppProfileConfig = OfficialAppProfileConfig(),
+    val officialNotifications: List<OfficialAnnouncementNotification> = emptyList(),
+    val isPublishingOfficialAnnouncement: Boolean = false,
+    val officialAnnouncementStatusMessage: String? = null,
+    val officialAnnouncementErrorMessage: String? = null,
+    val isShowingOfficialAppPublicPage: Boolean = false,
+    val currentUserSamajVerified: Boolean = false,
+    val currentUserGenderVerified: Boolean = false,
+    val currentUserFemalePrivacyBlocked: Boolean = false,
+    val currentUserDeviceSpoofFlagged: Boolean = false,
+    val currentUserDeviceSpoofReason: String = "",
+    val privacyVerificationQueue: List<UserPrivacyVerificationRecord> = emptyList(),
+    val suspendedUsersAndAppeals: List<SuspendedUserAppealRecord> = emptyList(),
+    val deletedAccountsForRecovery: List<DeletedAccountRecoveryRecord> = emptyList()
+)
+
+data class AdminConfigState(
+    val homeDynamicBanners: List<HomeDynamicNoticeBanner> = emptyList(),
+    val trustBankConfig: TrustBankAccountConfig = TrustBankAccountConfig(
+        trustNameHindi = "",
+        bankName = "",
+        accountHolderName = "",
+        accountNumber = "",
+        ifscCode = "",
+        officialUpiId = "",
+        qrCodeTitleLabel = ""
+    ),
+    val invalidatedReceiptNumbers: Set<String> = emptySet(),
+    val kundaliMilanConfig: KundaliMilanConfig = KundaliMilanConfig(approvedProfileIds = emptySet()),
+    val ugcAbuseReports: List<String> = emptyList(),
+    val adminPromptPreview: AdminPromptPreviewConfig = AdminPromptPreviewConfig(
+        showDynamicAnnouncementOnHome = false,
+        appliedHistoryLogs = emptyList()
+    ),
+    val maintenanceConfig: AppMaintenanceConfig = AppMaintenanceConfig(),
+    val versionControlConfig: AppVersionControlConfig = AppVersionControlConfig(
+        currentClientVersionCode = 1,
+        minimumSupportedVersionCode = 1,
+        latestPlayStoreVersionName = "",
+        isForceUpdateActive = false
+    ),
+    val simulatedClientVersionCode: Int = 1,
+    val adminUsersByUid: Map<String, SamajMember> = emptyMap(),
+    val communityExpenses: List<CommunityExpenseRecord> = emptyList(),
+    val auditLogs: List<AdminAuditLogEntry> = emptyList(),
+    val appErrorLogs: List<AppErrorLogEntry> = emptyList(),
+    val appControlConfig: AppRemoteControlConfig = AppRemoteControlConfig(),
+    val remoteUiConfig: RemoteUiConfig = RemoteUiConfig()
+)
+
+data class AdminModulesState(
+    val dynamicModules: List<DynamicModule> = emptyList(),
+    val adminAllDynamicModules: List<DynamicModule> = emptyList(),
+    val activeDynamicModule: DynamicModule? = null,
+    val isSubmittingDynamicForm: Boolean = false,
+    val dynamicFormStatusMessage: String? = null,
+    val dynamicModuleSubmissions: List<DynamicModuleSubmission> = emptyList(),
+    val isLoadingDynamicSubmissions: Boolean = false,
+    val dynamicSubmissionsError: String? = null,
+    val dynamicSubmissionsModuleTitle: String = "",
+    val showDynamicSubmissionsDialog: Boolean = false,
+    val analyticsSnapshot: AppHealthRevenueSnapshot = AppHealthRevenueSnapshot(),
+    val isLoadingAnalytics: Boolean = false,
+    val analyticsErrorMessage: String? = null,
+    val toxicWordFilterConfig: ToxicWordFilterConfig = ToxicWordFilterConfig(totalFilteredAttempts = 0),
+    val stateDemographics: List<StateDemographicMetric> = emptyList()
+)
+
+data class AdMobUiState(
+    val adControlConfig: RemoteAdControlConfig = RemoteAdControlConfig(),
+    val popupBannerConfig: AppOpenPopupBannerConfig = AppOpenPopupBannerConfig(
+        isEnabled = false,
+        imageUrl = "",
+        bannerMediaUrl = "",
+        bannerMediaType = "image",
+        titleHindi = "",
+        descriptionHindi = "",
+        actionButtonTextHindi = "",
+        destinationUrl = "",
+        actionUrlOrTarget = ""
+    ),
+    val hasDismissedPopupBannerInSession: Boolean = false,
+    val isUploadingPopupBanner: Boolean = false,
+    val popupBannerUploadProgress: Float = 0f,
+    val popupBannerUploadError: String? = null,
+    val isUploadingReel: Boolean = false,
+    val reelUploadProgress: Float = 0f,
+    val reelUploadError: String? = null,
+    val reelUploadStatusLabel: String = "",
+    val isUploadingChatMedia: Boolean = false
+)
+
+data class FeedContentState(
+    val homeFeedMode: Int = 0,
+    val stories: List<SocialStory> = emptyList(),
+    val posts: List<SocialPost> = emptyList(),
+    val reels: List<SocialReel> = emptyList(),
+    val followedAuthorIds: Set<String> = emptySet(),
+    val isFollowingProfileSelfDemo: Boolean = false,
+    val savedPostIds: Set<String> = emptySet(),
+    val baseFollowersCount: Int = 0,
+    val baseFollowingCount: Int = 0,
+    val focusedPostId: String? = null,
+    val focusedReelId: String? = null,
+    val isLoadingMorePosts: Boolean = false,
+    val hasMorePosts: Boolean = true,
+    val customHistoryChapters: List<HistoryChapter> = SamajSampleRepository.maaJasmaChapters,
+    val customLineageKings: List<SuryavanshKingNode> = SuryavanshLineageRepository.all103Generations,
+    val officialMetaByPostId: Map<String, OfficialAnnouncementMeta> = emptyMap(),
+    val officialMetaByReelId: Map<String, OfficialAnnouncementMeta> = emptyMap()
+)
+
+data class HistoryReaderState(
+    val selectedHistorySection: Int = 0,
+    val lineageSearchQuery: String = "",
+    val selectedLineageEra: LineageEraPart? = null,
+    val expandedLineageEras: Set<LineageEraPart> = LineageEraPart.entries.toSet(),
+    val readerFontScale: Float = 1.0f,
+    val activeChapterDialog: HistoryChapter? = null
+)
+
+data class DirectoryState(
+    val allMembers: List<SamajMember> = emptyList(),
+    val filterAreaType: AreaType? = null,
+    val filterState: String? = null,
+    val filterDistrict: String? = null,
+    val filterTehsilOrCity: String? = null,
+    val filterVillage: String? = null,
+    val searchQuery: String = "",
+    val isLoadingMoreDirectory: Boolean = false,
+    val hasMoreDirectory: Boolean = true,
+    val precomputedFilteredMembers: List<SamajMember>? = null
+)
+
+data class ChatCallState(
+    val chatRooms: List<ChatRoom> = emptyList(),
+    val selectedChatSubTab: Int = 0,
+    val activeChatRoomId: String? = null,
+    val activeCallSession: CallSession? = null,
+    val incomingCallSession: CallSession? = null,
+    val liveGroupCallsByRoomId: Map<String, CallSession> = emptyMap(),
+    val activeCallSignals: List<CallSignalMessage> = emptyList(),
+    val wsSnapshot: WebSocketUiSnapshot = WebSocketUiSnapshot(),
+    val proPageRequests: List<ProPageFriendRequest> = emptyList(),
+    val proPageChats: List<ProPageChatThread> = emptyList(),
+    val activeProChatId: String? = null,
+    val activeProChatMessages: List<ProPageChatMessage> = emptyList(),
+    val isShowingProDmInbox: Boolean = false,
+    val isUploadingProChatMedia: Boolean = false,
+    val proChatUploadProgress: Float = 0f,
+    val proChatStatusMessage: String? = null,
+    val proChatErrorMessage: String? = null,
+    val pageGenderByHandle: Map<String, String> = emptyMap(),
+    val pageVerifiedByHandle: Map<String, Boolean> = emptyMap()
+)
+
+data class MatrimonyJobState(
+    val activeServiceModule: SamajServiceModule? = null,
+    val matrimonyProfiles: List<MatrimonyProfile> = emptyList(),
+    val matrimonyGenderFilter: MatrimonyGender? = null,
+    val matrimonyMinAge: Int = 21,
+    val matrimonyMaxAge: Int = 35,
+    val excludeSelfGotra: Boolean = true,
+    val excludeNanihalGotra: Boolean = true,
+    val userSelfGotraForMatrimony: String = "",
+    val userNanihalGotraForMatrimony: String = "",
+    val matrimonyManglikFilter: ManglikStatus? = null,
+    val matrimonySearchQuery: String = "",
+    val jobsOrBusinessSubTab: Int = 0,
+    val jobListings: List<SamajJobListing> = emptyList(),
+    val businessListings: List<SamajBusinessListing> = emptyList(),
+    val selectedJobCategory: JobCategory? = null,
+    val jobBusinessSearchQuery: String = ""
+)
+
+data class BloodEventIdState(
+    val bloodDonors: List<BloodDonorRecord> = emptyList(),
+    val bloodSosRequests: List<BloodSosRequest> = emptyList(),
+    val currentUserBloodGroup: BloodGroup = BloodGroup.O_POS,
+    val isCurrentUserActiveDonor: Boolean = false,
+    val currentUserAllowBloodCall: Boolean = false,
+    val bloodFilterGroup: BloodGroup? = null,
+    val bloodFilterState: String? = null,
+    val bloodFilterDistrict: String? = null,
+    val bloodFilterTehsil: String? = null,
+    val eventsOrCondolenceSubTab: Int = 0,
+    val calendarEvents: List<SamajCalendarEvent> = emptyList(),
+    val condolenceNotices: List<CondolenceNotice> = emptyList(),
+    val mentorProfiles: List<SamajMentorProfile> = emptyList(),
+    val guidanceResources: List<GuidanceResourceItem> = emptyList(),
+    val digitalIdCardMeta: DigitalSamajIdCardMeta = DigitalSamajIdCardMeta(
+        membershipIdNumber = "",
+        issueDateHindi = "",
+        qrVerificationToken = ""
+    ),
+    val isDigitalIdHorizontal: Boolean = false,
+    val showDigitalIdModalInProfile: Boolean = false
+)
+
+data class DonationStayEmergencyState(
+    val donationCauses: List<DonationCauseItem> = emptyList(),
+    val donationReceipts: List<DigitalDonationReceipt> = emptyList(),
+    val latestGeneratedReceipt: DigitalDonationReceipt? = null,
+    val dharmashalaListings: List<DharmashalaStayListing> = emptyList(),
+    val dharmashalaBookings: List<DharmashalaBookingRecord> = emptyList(),
+    val selectedStayCategory: StayFacilityCategory = StayFacilityCategory.ALL,
+    val selectedStayCityFilter: String? = null,
+    val legalAdvisors: List<LegalAidAdvisorProfile> = emptyList(),
+    val selectedLegalCategory: LegalAidCategory? = null,
+    val panchayatPolls: List<SamajPanchayatPoll> = emptyList(),
+    val liveUserLocationLatLng: EmergencyLatLng? = null,
+    val nearbyEmergencyHelpers: List<NearbyEmergencyHelper> = emptyList(),
+    val selectedDistressReasonHindi: String = EmergencyRadarSampleRepository.presetDistressReasonsHindi.first(),
+    val incomingEmergencyAlert: IncomingEmergencyAlert? = null,
+    val activeEmergencyTrackingSession: LiveEmergencyTrackingSession? = null,
+    val isShowingLiveTrackingFullScreen: Boolean = false,
+    val completedEmergencySessionsCount: Int = 0
+)
+
+data class CreatorMonetizationUiFlags(
+    val isSubmittingMonetizationRequest: Boolean = false,
+    val isSubmittingPayoutRequest: Boolean = false,
+    val isPostingBrandCollab: Boolean = false,
+    val isSavingMonetizationConfig: Boolean = false,
+    val monetizationStatusMessage: String? = null,
+    val monetizationErrorMessage: String? = null
+)
+
+data class ProfessionalIdentityState(
+    val myProfessionalPage: ProfessionalPageProfile? = null,
+    val publishAsProfessionalPage: Boolean = false,
+    val isSavingProfessionalPage: Boolean = false,
+    val professionalPageStatusMessage: String? = null,
+    val professionalPageErrorMessage: String? = null,
+    val publicProfessionalPages: List<ProfessionalPageProfile> = emptyList(),
+    val followedProfessionalUsernames: Set<String> = emptySet(),
+    val selectedPublicPageToInspect: ProfessionalPageProfile? = null
+)
+
+data class CreatorMonetizationState(
+    val creatorTotalReach: Long = 0L,
+    val creatorTotalReelViews: Long = 0L,
+    val creatorValidMonetizedViews: Long = 0L,
+    val creatorMonetizationStatus: MonetizationStatus = MonetizationStatus.LOCKED,
+    val creatorMonetizationRequestId: String = "",
+    val creatorMonetizationSubmittedAtMillis: Long = 0L,
+    val creatorWalletBalance: Double = 0.0,
+    val creatorTotalEarnedInr: Double = 0.0,
+    val creatorTotalWithdrawnInr: Double = 0.0,
+    val creatorMonetizationConfig: CreatorMonetizationConfig = CreatorMonetizationConfig(),
+    val myPayoutRequests: List<PayoutRequest> = emptyList(),
+    val brandCollabOffers: List<BrandCollabOffer> = emptyList(),
+    val adminMonetizationRequests: List<MonetizationApplication> = emptyList(),
+    val adminPayoutRequests: List<PayoutRequest> = emptyList(),
+    val uiFlags: CreatorMonetizationUiFlags = CreatorMonetizationUiFlags(),
+    val professionalIdentity: ProfessionalIdentityState = ProfessionalIdentityState()
+) {
+    val isSubmittingMonetizationRequest: Boolean get() = uiFlags.isSubmittingMonetizationRequest
+    val isSubmittingPayoutRequest: Boolean get() = uiFlags.isSubmittingPayoutRequest
+    val isPostingBrandCollab: Boolean get() = uiFlags.isPostingBrandCollab
+    val isSavingMonetizationConfig: Boolean get() = uiFlags.isSavingMonetizationConfig
+    val monetizationStatusMessage: String? get() = uiFlags.monetizationStatusMessage
+    val monetizationErrorMessage: String? get() = uiFlags.monetizationErrorMessage
+}
+
+data class ReferralTimerState(
+    val todayActiveSeconds: Long = 0L,
+    val todayPaidSeconds: Long = 0L,
+    val myTotalActiveSeconds: Long = 0L,
+    val myDailyActiveSecondsMap: Map<String, Long> = emptyMap(),
+    val timeUsageTotalEarnedInr: Double = 0.0,
+    val isForegroundTimerRunning: Boolean = false
+)
+
+data class ReferralUiFlagsState(
+    val isSubmittingReferralPayout: Boolean = false,
+    val isApplyingReferralCode: Boolean = false,
+    val showPostProfileReferralCodePrompt: Boolean = false,
+    val referralStatusMessage: String? = null,
+    val referralErrorMessage: String? = null,
+    val blockedReferralUids: Set<String> = emptySet(),
+    val isSavingReferralSettings: Boolean = false
+)
+
+data class ReferralEarnState(
+    val myReferralCode: String = "",
+    val referredByCode: String = "",
+    val referralWalletBalance: Double = 0.0,
+    val referralTotalEarnedInr: Double = 0.0,
+    val referralTotalWithdrawnInr: Double = 0.0,
+    val myActiveDates: List<String> = emptyList(),
+    val myProfileCompletedRewarded: Boolean = false,
+    val myActiveDaysRewarded: Boolean = false,
+    val referralSettings: ReferralSettings = ReferralSettings(),
+    val referredMembers: List<ReferralMemberRecord> = emptyList(),
+    val referralPayoutRequests: List<ReferralPayoutRequest> = emptyList(),
+    val timeUsageWalletBalance: Double = 0.0,
+    val adminAllReferrals: List<ReferralMemberRecord> = emptyList(),
+    val adminReferralPayoutRequests: List<ReferralPayoutRequest> = emptyList(),
+    val timer: ReferralTimerState = ReferralTimerState(),
+    val uiFlags: ReferralUiFlagsState = ReferralUiFlagsState()
+) {
+    val isSubmittingReferralPayout: Boolean get() = uiFlags.isSubmittingReferralPayout
+    val isApplyingReferralCode: Boolean get() = uiFlags.isApplyingReferralCode
+    val showPostProfileReferralCodePrompt: Boolean get() = uiFlags.showPostProfileReferralCodePrompt
+    val referralStatusMessage: String? get() = uiFlags.referralStatusMessage
+    val referralErrorMessage: String? get() = uiFlags.referralErrorMessage
+    val blockedReferralUids: Set<String> get() = uiFlags.blockedReferralUids
+    val isSavingReferralSettings: Boolean get() = uiFlags.isSavingReferralSettings
+    val todayActiveSeconds: Long get() = timer.todayActiveSeconds
+    val todayPaidSeconds: Long get() = timer.todayPaidSeconds
+    val myTotalActiveSeconds: Long get() = timer.myTotalActiveSeconds
+    val myDailyActiveSecondsMap: Map<String, Long> get() = timer.myDailyActiveSecondsMap
+    val timeUsageTotalEarnedInr: Double get() = timer.timeUsageTotalEarnedInr
+    val isForegroundTimerRunning: Boolean get() = timer.isForegroundTimerRunning
+}
+
+data class BlueTickUiState(
+    val blueTickPlans: List<BlueTickPlan> = BlueTickPlansCatalog.defaultPlans,
+    val showBlueTickSubscriptionDialog: Boolean = false,
+    val isProcessingBlueTickPurchase: Boolean = false,
+    val blueTickStatusMessage: String? = null,
+    val billingSnapshot: BlueTickBillingSnapshot = BlueTickBillingSnapshot(),
+    val myGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
+    val adminGenderChangeRequests: List<GenderChangeRequest> = emptyList()
+)
+
+data class HistoryAndBlueTickState(
+    val selectedHistorySection: Int = 0,
+    val lineageSearchQuery: String = "",
+    val selectedLineageEra: LineageEraPart? = null,
+    val expandedLineageEras: Set<LineageEraPart> = LineageEraPart.entries.toSet(),
+    val readerFontScale: Float = 1.0f,
+    val blueTickPlans: List<BlueTickPlan> = BlueTickPlansCatalog.defaultPlans,
+    val showBlueTickSubscriptionDialog: Boolean = false,
+    val isProcessingBlueTickPurchase: Boolean = false,
+    val blueTickStatusMessage: String? = null,
+    val billingSnapshot: BlueTickBillingSnapshot = BlueTickBillingSnapshot(),
+    val myGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
+    val adminGenderChangeRequests: List<GenderChangeRequest> = emptyList()
+)
+

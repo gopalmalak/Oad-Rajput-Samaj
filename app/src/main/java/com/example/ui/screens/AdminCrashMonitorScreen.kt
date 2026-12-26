@@ -109,38 +109,90 @@ fun AdminCrashMonitorCard(
     var liveCrashLogs by remember { mutableStateOf<List<CrashDiagnosticReport>>(emptyList()) }
     var crashLogLoadError by remember { mutableStateOf<String?>(null) }
 
-    // Live Firestore listener for structured crash reports (`app_crash_logs`), sorted safely in Kotlin
-    DisposableEffect(context) {
-        val localLatest = CrashLogger.getLastCrashReport(context)
-        if (localLatest != null) {
-            liveCrashLogs = listOf(localLatest)
+    var primaryCrashLogs by remember { mutableStateOf<List<CrashDiagnosticReport>>(emptyList()) }
+    var legacyCrashLogs by remember { mutableStateOf<List<CrashDiagnosticReport>>(emptyList()) }
+    var localCrashLogs by remember { mutableStateOf<List<CrashDiagnosticReport>>(emptyList()) }
+
+    fun rebuildMergedCrashLogs(
+        primary: List<CrashDiagnosticReport>,
+        legacy: List<CrashDiagnosticReport>,
+        local: List<CrashDiagnosticReport>
+    ): List<CrashDiagnosticReport> {
+        val byId = LinkedHashMap<String, CrashDiagnosticReport>()
+        (primary + legacy + local).forEach { report ->
+            val key = report.id.ifBlank { "${report.timestampMillis}_${report.locationLabel}" }
+            val existing = byId[key]
+            if (existing == null || (report.resolved && !existing.resolved)) {
+                byId[key] = report
+            }
         }
-        val registration = runCatching {
+        return byId.values.sortedByDescending { it.timestampMillis }
+    }
+
+    // Strict Super Admin access gate inside Admin Crash Monitor
+    if (!uiState.isCurrentUserVerifiedSuperAdmin && uiState.adminRole != com.example.model.AdminRole.SUPER_ADMIN) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.2.dp, AlertCrimson.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "यह क्रैश डायग्नोस्टिक सेंटर केवल सत्यापित सुपर एडमिन के लिए उपलब्ध है।",
+                color = AlertCrimson,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+        return
+    }
+
+    // Live Firestore listeners for `crash_logs` + legacy `app_crash_logs`, merged with local CrashLogger reports
+    DisposableEffect(context) {
+        val initialLocal = CrashLogger.getLocalCrashReports(context)
+        localCrashLogs = initialLocal
+        liveCrashLogs = rebuildMergedCrashLogs(emptyList(), emptyList(), initialLocal)
+
+        val registrations = mutableListOf<com.google.firebase.firestore.ListenerRegistration>()
+        runCatching {
             CrashLogger.flushPendingLogs()
             val db = FirebaseSamajRepository.getFirestoreInstance(context)
-            db.collection(CrashLogger.COLLECTION_CRASH_LOGS)
+
+            val primaryReg = db.collection(CrashLogger.COLLECTION_CRASH_LOGS)
                 .limit(50)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        crashLogLoadError = error.localizedMessage ?: "app_crash_logs पढ़ने में त्रुटि"
+                        crashLogLoadError = error.localizedMessage ?: "crash_logs पढ़ने में त्रुटि"
                         return@addSnapshotListener
                     }
                     crashLogLoadError = null
                     val remoteList = snapshot?.documents
                         ?.mapNotNull { CrashLogger.parseCrashLogDocument(it) }
                         .orEmpty()
-                    val latestLocal = CrashLogger.getLastCrashReport(context)
-                    val merged = if (latestLocal != null && remoteList.none { it.id == latestLocal.id }) {
-                        listOf(latestLocal) + remoteList
-                    } else {
-                        remoteList
-                    }
-                    liveCrashLogs = merged.sortedByDescending { it.timestampMillis }
+                    val latestLocal = CrashLogger.getLocalCrashReports(context)
+                    primaryCrashLogs = remoteList
+                    localCrashLogs = latestLocal
+                    liveCrashLogs = rebuildMergedCrashLogs(primaryCrashLogs, legacyCrashLogs, localCrashLogs)
                 }
-        }.getOrNull()
+            registrations.add(primaryReg)
+
+            val legacyReg = db.collection(CrashLogger.COLLECTION_LEGACY_CRASH_LOGS)
+                .limit(50)
+                .addSnapshotListener { snapshot, _ ->
+                    val legacyList = snapshot?.documents
+                        ?.mapNotNull { CrashLogger.parseCrashLogDocument(it) }
+                        .orEmpty()
+                    val latestLocal = CrashLogger.getLocalCrashReports(context)
+                    legacyCrashLogs = legacyList
+                    localCrashLogs = latestLocal
+                    liveCrashLogs = rebuildMergedCrashLogs(primaryCrashLogs, legacyCrashLogs, localCrashLogs)
+                }
+            registrations.add(legacyReg)
+        }
 
         onDispose {
-            runCatching { registration?.remove() }
+            registrations.forEach { reg -> runCatching { reg.remove() } }
         }
     }
 
@@ -238,7 +290,7 @@ fun AdminCrashMonitorCard(
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = "Firestore: app_crash_logs • app_error_logs • admin_config/app_control",
+                                text = "Firestore: crash_logs • Local Reports • admin_config/app_control",
                                 color = Color.White.copy(alpha = 0.8f),
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -486,7 +538,7 @@ fun AdminCrashMonitorCard(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "लाइव क्रैश रिपोर्ट (app_crash_logs)",
+                                text = "लाइव क्रैश रिपोर्ट (crash_logs + Local)",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 13.5.sp,
                                 color = RoyalMaroon
@@ -1249,21 +1301,25 @@ private fun _StructuredCrashDiagnosticCard(
                 Text(report.timestampLabelHindi(), fontSize = 10.5.sp, color = TextMutedBrown)
             }
 
-            // Expandable full stack trace
+            // Expandable full scrollable stack trace
             if (expanded && report.stackTrace.isNotBlank()) {
                 Surface(
                     color = Color(0xFF1D1013),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
                 ) {
                     SelectionContainer {
                         Text(
-                            text = report.stackTrace.take(3600),
+                            text = report.stackTrace.take(7500),
                             color = Color(0xFFFFD8A8),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             lineHeight = 13.5.sp,
-                            modifier = Modifier.padding(10.dp)
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp)
                         )
                     }
                 }
@@ -1327,11 +1383,12 @@ private fun _StructuredCrashDiagnosticCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Copy Fix",
+                        text = "Copy Fix Prompt for AI Studio",
                         color = BrightGold,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.sp,
-                        maxLines = 1
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

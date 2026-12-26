@@ -712,7 +712,11 @@ fun DirectorySearchScreen(
                     _BioRow("कार्यस्थल (Workplace)", m.workLocation)
                     _BioRow(
                         "मोबाइल गोपनीयता",
-                        if (m.allowDirectCall) m.publicPhoneIfAllowed else "${m.maskedPhoneHint} (चैट द्वारा संपर्क करें)"
+                        if (m.allowDirectCall && m.publicPhoneIfAllowed.isNotBlank()) {
+                            m.publicPhoneIfAllowed
+                        } else {
+                            "${m.maskedPhoneHint.ifBlank { "गोपनीय" }} (चैट द्वारा संपर्क करें)"
+                        }
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -773,7 +777,6 @@ fun DirectorySearchScreen(
 
 @Composable
 private fun _BioRow(label: String, value: String) {
-    PaddingValues(vertical = 4.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -787,7 +790,7 @@ private fun _BioRow(label: String, value: String) {
             modifier = Modifier.weight(0.42f)
         )
         Text(
-            text = value,
+            text = value.ifBlank { "उपलब्ध नहीं" },
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = TextDarkBrown,
