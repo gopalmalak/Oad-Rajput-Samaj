@@ -169,8 +169,26 @@ object ReelUploadQueueManager {
 
     fun loadQueue(context: Context): List<PendingReelUploadItem> {
         val appContext = context.applicationContext ?: context
+        val staleIdsToCancel = mutableListOf<String>()
         val loaded = synchronized(lock) {
-            readListLocked(appContext).filter { it.status != ReelUploadStatus.COMPLETED }
+            val rawList = readListLocked(appContext)
+            val kept = mutableListOf<PendingReelUploadItem>()
+            rawList.forEach { item ->
+                val isCompleted = item.status == ReelUploadStatus.COMPLETED
+                val isMissingFileFailure = item.status == ReelUploadStatus.FAILED && !item.hasValidLocalFile(appContext)
+                if (isCompleted || isMissingFileFailure) {
+                    staleIdsToCancel.add(item.id)
+                } else {
+                    kept.add(item)
+                }
+            }
+            if (kept.size != rawList.size) {
+                writeListLocked(appContext, kept)
+            }
+            kept.toList()
+        }
+        staleIdsToCancel.forEach { staleId ->
+            runCatching { WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName(staleId)) }
         }
         _queueFlow.value = loaded
         return loaded
@@ -241,22 +259,117 @@ object ReelUploadQueueManager {
     }
 
     fun markCompletedAndCleanup(context: Context, id: String, deleteLocalFile: Boolean = true) {
+        markCompletedAndCleanupMatching(
+            context = context,
+            uploadId = id,
+            deleteLocalFile = deleteLocalFile,
+            clearOwnerStaleFailures = false
+        )
+    }
+
+    fun markCompletedAndCleanupMatching(
+        context: Context,
+        uploadId: String,
+        localFilePath: String? = null,
+        ownerUid: String? = null,
+        title: String? = null,
+        caption: String? = null,
+        deleteLocalFile: Boolean = true,
+        clearOwnerStaleFailures: Boolean = true
+    ) {
         val appContext = context.applicationContext ?: context
-        var fileToDelete: File? = null
+        val pendingRoot = runCatching { getQueueDir(appContext).canonicalFile }.getOrNull()
+        val normalizedTargetPath = localFilePath?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { File(raw).canonicalPath }.getOrNull()
+        }
+        val normTitle = title?.trim().orEmpty()
+        val normCaption = caption?.trim().orEmpty()
+        val normOwner = ownerUid?.trim().orEmpty()
+
+        val filesToDelete = mutableSetOf<File>()
+        val idsToCancel = mutableSetOf<String>()
+
         val updatedList = synchronized(lock) {
-            val current = readListLocked(appContext).toMutableList()
-            val existing = current.firstOrNull { it.id == id }
-            if (deleteLocalFile && existing != null) {
-                fileToDelete = existing.resolveSafeLocalFile(appContext)
+            val current = readListLocked(appContext)
+            val kept = mutableListOf<PendingReelUploadItem>()
+
+            // पहले exact uploadId से स्थानीय कॉपी path भी खोज लें ताकि डुप्लीकेट draft साफ़ हों
+            val exactItem = current.firstOrNull { it.id == uploadId }
+            val effectiveTargetPath = normalizedTargetPath ?: exactItem?.resolveSafeLocalFile(appContext)?.canonicalPath
+
+            if (deleteLocalFile && !effectiveTargetPath.isNullOrBlank() && pendingRoot != null) {
+                runCatching {
+                    val candidate = File(effectiveTargetPath).canonicalFile
+                    if (candidate.path.startsWith(pendingRoot.path + File.separator)) {
+                        filesToDelete.add(candidate)
+                    }
+                }
             }
-            current.removeAll { it.id == id }
-            writeListLocked(appContext, current)
-            current.toList()
+
+            current.forEach { item ->
+                val itemSafeFile = item.resolveSafeLocalFile(appContext)
+                val isExactMatch = item.id == uploadId
+                val isSameLocalFile = !effectiveTargetPath.isNullOrBlank() &&
+                    itemSafeFile?.canonicalPath == effectiveTargetPath
+                val isSameDraft = clearOwnerStaleFailures &&
+                    item.status != ReelUploadStatus.UPLOADING &&
+                    normOwner.isNotBlank() &&
+                    item.ownerUid == normOwner &&
+                    normTitle.isNotBlank() &&
+                    item.title.trim().equals(normTitle, ignoreCase = true) &&
+                    item.caption.trim().equals(normCaption, ignoreCase = true)
+                val isStaleFailedMissingFile = clearOwnerStaleFailures &&
+                    item.status == ReelUploadStatus.FAILED &&
+                    !item.hasValidLocalFile(appContext)
+                val isStaleOwnerMissingObjectErr = clearOwnerStaleFailures &&
+                    item.status == ReelUploadStatus.FAILED &&
+                    (normOwner.isBlank() || item.ownerUid == normOwner) &&
+                    isStaleMissingFileError(item.errorMessage)
+
+                val shouldRemove = item.status == ReelUploadStatus.COMPLETED ||
+                    isExactMatch ||
+                    isSameLocalFile ||
+                    isSameDraft ||
+                    isStaleFailedMissingFile ||
+                    isStaleOwnerMissingObjectErr
+
+                if (shouldRemove) {
+                    idsToCancel.add(item.id)
+                    if (deleteLocalFile && (isExactMatch || isSameLocalFile) && itemSafeFile != null) {
+                        filesToDelete.add(itemSafeFile)
+                    }
+                } else {
+                    kept.add(item)
+                }
+            }
+
+            writeListLocked(appContext, kept)
+            kept.toList()
+        }
+
+        idsToCancel.forEach { id ->
+            runCatching { WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName(id)) }
         }
         _queueFlow.value = updatedList
-        fileToDelete?.let { f ->
-            runCatching { if (f.exists()) f.delete() }
+
+        // केवल उसी पूर्ण हुए uploadId/मैचिंग स्थानीय कॉपी को filesDir/reel_uploads/ के भीतर सुरक्षित रूप से हटाएँ
+        filesToDelete.forEach { f ->
+            runCatching {
+                val safe = pendingRoot != null && f.canonicalPath.startsWith(pendingRoot.path + File.separator)
+                if (safe && f.exists()) f.delete()
+            }
         }
+    }
+
+    fun isStaleMissingFileError(message: String?): Boolean {
+        val m = message?.trim().orEmpty()
+        if (m.isBlank()) return false
+        return m.contains("does not exist", ignoreCase = true) ||
+            m.contains("object does not exist", ignoreCase = true) ||
+            m.contains("file missing", ignoreCase = true) ||
+            m.contains("not found", ignoreCase = true) ||
+            m.contains("उपलब्ध नहीं", ignoreCase = true) ||
+            m.contains("समाप्त हो गई", ignoreCase = true)
     }
 
     fun discardItem(context: Context, id: String) {

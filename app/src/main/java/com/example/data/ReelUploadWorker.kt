@@ -38,11 +38,13 @@ class ReelUploadWorker(
 
         val localFile = item.resolveSafeLocalFile(applicationContext)
         if (localFile == null || !localFile.exists() || localFile.length() <= 0L) {
-            ReelUploadQueueManager.markFailed(
+            // अनाथ/गायब लोकल फाइल वाली stale एंट्री को कतार से साफ़ करें ताकि झूठा Retry कार्ड न दिखे
+            ReelUploadQueueManager.markCompletedAndCleanup(
                 applicationContext,
                 uploadId,
-                "स्थानीय वीडियो कॉपी उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।"
+                deleteLocalFile = false
             )
+            Log.w(TAG, "Removed stale queued reel with missing local file: $uploadId")
             return@withContext Result.failure()
         }
 
@@ -177,8 +179,17 @@ class ReelUploadWorker(
                 }
             }
 
-            // Delete persisted local video copy ONLY after full upload + Firestore success!
-            ReelUploadQueueManager.markCompletedAndCleanup(applicationContext, uploadId, deleteLocalFile = true)
+            // अपलोड + Firestore पुष्टि होने पर केवल यही uploadId/मैचिंग लोकल कॉपी हटाएँ और stale विफलताएँ साफ़ करें
+            ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                context = applicationContext,
+                uploadId = uploadId,
+                localFilePath = localFile.canonicalPath,
+                ownerUid = uid,
+                title = item.title,
+                caption = item.caption,
+                deleteLocalFile = true,
+                clearOwnerStaleFailures = true
+            )
             Log.i(TAG, "Background reel upload succeeded: $uploadId")
             Result.success()
         } catch (t: Throwable) {

@@ -7595,11 +7595,14 @@ class SamajViewModel : ViewModel() {
     }
 
     fun clearReelUploadError() {
-        _uiState.update { it.copy(
-            adMobMedia = it.adMobMedia.copy(
-                                                reelUploadError = null
+        _uiState.update {
+            it.copy(
+                adMobMedia = it.adMobMedia.copy(
+                    reelUploadError = null,
+                    reelUploadProgress = if (!it.adMobMedia.isUploadingReel && it.adMobMedia.reelUploadProgress >= 1f) 0f else it.adMobMedia.reelUploadProgress
+                )
             )
-        ) }
+        }
     }
 
     private fun copyUriToTempVideoFile(
@@ -7776,6 +7779,7 @@ class SamajViewModel : ViewModel() {
 
         viewModelScope.launch {
             var localVideoFileToDeleteOnSuccess: java.io.File? = null
+            var verifiedVideoCanonicalPath: String? = null
             var uploadSucceeded = false
             var queuedItemId: String? = null
             try {
@@ -7865,6 +7869,7 @@ class SamajViewModel : ViewModel() {
                                 com.example.data.ReelUploadQueueManager.getQueueDir(queueCtx).canonicalPath
                             }.getOrNull()
                             val canonicalPath = runCatching { verifiedVideoFile.canonicalPath }.getOrNull()
+                            verifiedVideoCanonicalPath = canonicalPath
                             if (pendingDirRoot != null && canonicalPath != null &&
                                 canonicalPath.startsWith(pendingDirRoot + java.io.File.separator)
                             ) {
@@ -8032,18 +8037,21 @@ class SamajViewModel : ViewModel() {
                             reelUploadError = null,
                             reelUploadStatusLabel = ""
                         ),
-                        statusBannerMessage = "✅ रील सफलतापूर्वक अपलोड हो गई!"
+                        statusBannerMessage = "Reel safaltapoorvak upload ho gayi"
                     )
                 }
                 uploadSucceeded = true
-                queuedItemId?.let { qId ->
-                    appContextRef?.let { ctx ->
-                        com.example.data.ReelUploadQueueManager.markCompletedAndCleanup(
-                            ctx,
-                            qId,
-                            deleteLocalFile = true
-                        )
-                    }
+                appContextRef?.let { ctx ->
+                    com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                        context = ctx,
+                        uploadId = queuedItemId ?: reelId,
+                        localFilePath = verifiedVideoCanonicalPath,
+                        ownerUid = uid,
+                        title = newReel.reelTitleHindi,
+                        caption = newReel.captionHindi,
+                        deleteLocalFile = true,
+                        clearOwnerStaleFailures = true
+                    )
                 }
                 onUploadSuccess(reelId)
             } catch (e: kotlinx.coroutines.CancellationException) {

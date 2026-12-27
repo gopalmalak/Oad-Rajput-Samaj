@@ -604,15 +604,22 @@ private fun _CreateReelForm(
     var selectedVideoContentUri by remember { mutableStateOf<String?>(null) }
     var isPreparingVideo by remember { mutableStateOf(false) }
     var localPrepareError by remember { mutableStateOf<String?>(null) }
+    var hasAttemptedUploadInSession by remember { mutableStateOf(false) }
     val queuedReelUploads by com.example.data.ReelUploadQueueManager.queueFlow.collectAsStateWithLifecycle()
 
     LaunchedEffect(pickerContext) {
         com.example.data.ReelUploadQueueManager.loadQueue(pickerContext)
+        // शीट खुलने पर पुरानी stale missing-file त्रुटि को तुरंत साफ़ करें
+        if (!isUploading && com.example.data.ReelUploadQueueManager.isStaleMissingFileError(uploadError)) {
+            onClearError()
+        }
     }
 
-    // यदि कोई कतारबद्ध रील पहले ही फ़ीड में प्रकाशित हो चुकी है तो उसे तुरंत COMPLETED मार्क कर हटाएँ
+    // यदि कोई गैर-सक्रिय कतारबद्ध रील वास्तव में फ़ीड में प्रकाशित हो चुकी है तो उसे तुरंत COMPLETED मार्क कर हटाएँ
     LaunchedEffect(queuedReelUploads, publishedReelIds, pickerContext) {
-        val alreadyPublished = queuedReelUploads.filter { it.id in publishedReelIds }
+        val alreadyPublished = queuedReelUploads.filter {
+            it.id in publishedReelIds && it.status != com.example.data.ReelUploadStatus.UPLOADING
+        }
         if (alreadyPublished.isNotEmpty()) {
             alreadyPublished.forEach { item ->
                 com.example.data.ReelUploadQueueManager.markCompletedAndCleanup(
@@ -622,14 +629,25 @@ private fun _CreateReelForm(
                 )
             }
             localPrepareError = null
+            hasAttemptedUploadInSession = false
             onClearError()
         }
     }
 
-    // अपलोड सफल होने पर स्थानीय त्रुटि व Error स्थिति तुरंत साफ़ करें
+    // अपलोड सफल होने पर error banner, Retry स्थिति और पूरा draft state तुरंत साफ़ करें
     LaunchedEffect(isUploading, uploadProgress, uploadError) {
         if (!isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()) {
             localPrepareError = null
+            hasAttemptedUploadInSession = false
+            reelTitle = ""
+            reelCaption = ""
+            visualThemeId = 0
+            useMaaJasmaPhoto = false
+            selectedReelMediaUri = null
+            selectedVideoContentUri = null
+            localVideoFile = null
+            creativeOverlay = MediaCreativeOverlayConfig()
+            com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = false)
             onClearError()
         }
     }
@@ -640,6 +658,7 @@ private fun _CreateReelForm(
         if (uri != null) {
             onClearError()
             localPrepareError = null
+            hasAttemptedUploadInSession = false
             runCatching {
                 pickerContext.contentResolver.takePersistableUriPermission(
                     uri,
@@ -901,7 +920,13 @@ private fun _CreateReelForm(
             }
         }
 
-        val combinedError = localPrepareError?.takeIf { it.isNotBlank() } ?: uploadError
+        val isJustCompleted = !isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()
+        // जब तक सक्रिय अपलोड वास्तव में विफल न हो, stale "Object does not exist / file missing" बैनर न दिखाएँ
+        val visibleUploadError = uploadError?.takeIf { err ->
+            val isStaleErr = com.example.data.ReelUploadQueueManager.isStaleMissingFileError(err)
+            !isStaleErr || hasAttemptedUploadInSession
+        }
+        val combinedError = if (isJustCompleted) null else (localPrepareError?.takeIf { it.isNotBlank() } ?: visibleUploadError)
         if (!combinedError.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -925,6 +950,7 @@ private fun _CreateReelForm(
                     )
                     IconButton(onClick = {
                         localPrepareError = null
+                        hasAttemptedUploadInSession = false
                         onClearError()
                     }) {
                         Icon(
@@ -938,33 +964,15 @@ private fun _CreateReelForm(
             }
         }
 
-        // अपलोड सफल होने पर स्पष्ट पुष्टिकरण कार्ड दिखाएँ
-        if (!isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank() && localPrepareError.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFE8F5E9),
-                border = BorderStroke(1.2.dp, Color(0xFF2E7D32)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("reel_upload_success_card")
-            ) {
-                Text(
-                    text = "✅ रील सफलतापूर्वक अपलोड हो गई",
-                    color = Color(0xFF1B5E20),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                )
-            }
-        }
-
-        // केवल तभी Retry कार्ड दिखाएँ जब अपलोड वास्तव में असफल हुआ हो और फ़ीड में प्रकाशित न हुआ हो
-        val failedOnlyItems = remember(queuedReelUploads, publishedReelIds) {
+        // केवल तभी Retry कार्ड दिखाएँ जब अपलोड वास्तव में विफल हो, प्रकाशित न हो, और वैध लोकल कॉपी मौजूद हो
+        val failedOnlyItems = remember(queuedReelUploads, publishedReelIds, pickerContext) {
             queuedReelUploads.filter {
-                it.status == com.example.data.ReelUploadStatus.FAILED && it.id !in publishedReelIds
+                it.status == com.example.data.ReelUploadStatus.FAILED &&
+                    it.id !in publishedReelIds &&
+                    it.hasValidLocalFile(pickerContext)
             }
         }
-        if (failedOnlyItems.isNotEmpty()) {
+        if (!isUploading && !isJustCompleted && failedOnlyItems.isNotEmpty()) {
             val latestQueued = failedOnlyItems.first()
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1000,12 +1008,14 @@ private fun _CreateReelForm(
                         Button(
                             onClick = {
                                 localPrepareError = null
+                                hasAttemptedUploadInSession = true
                                 onClearError()
                                 val started = com.example.data.ReelUploadQueueManager.retryItem(
                                     pickerContext,
                                     latestQueued.id
                                 )
                                 if (!started) {
+                                    com.example.data.ReelUploadQueueManager.discardItem(pickerContext, latestQueued.id)
                                     localPrepareError = "स्थानीय वीडियो कॉपी उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।"
                                 }
                             },
@@ -1064,6 +1074,7 @@ private fun _CreateReelForm(
                 onClick = {
                     if (isUploading || isPreparingVideo) return@Button
                     localPrepareError = null
+                    hasAttemptedUploadInSession = true
                     onClearError()
                     val cleanTitle = reelTitle.trim().ifBlank { "ओड राजपूत समाज रील" }
                     val cleanCaption = reelCaption.trim().ifBlank { "॥ जय माता जसमा ओडन ॥" }
