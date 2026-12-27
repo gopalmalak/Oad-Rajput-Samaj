@@ -8427,7 +8427,9 @@ fun OfficialAppLogoAvatar(
 ) {
     val runtimeConfig by AppRuntimeConfigManager.configFlow.collectAsState()
     val disabled = runtimeConfig.disableSocialAvatars
-    val model = if (disabled) R.drawable.ic_oad_rajput_logo else logoUrl
+    val cleanLogoUrl = logoUrl?.trim().orEmpty()
+    // यदि लोगो URL खाली या अक्षम हो तो सुरक्षित ऐप लोगो ड्रॉएबल (या 'ओ' फ़ॉलबैक) दिखाएँ
+    val useLocalLogoFallback = disabled || cleanLogoUrl.isBlank()
 
     Surface(
         shape = CircleShape,
@@ -8435,15 +8437,49 @@ fun OfficialAppLogoAvatar(
         border = BorderStroke(1.5.dp, Color(0xFF1E88E5)),
         modifier = modifier.size(size)
     ) {
-        com.example.ui.components.SafeImage(
-            model = model,
-            fallbackResId = R.drawable.ic_oad_rajput_logo,
-            initials = OFFICIAL_APP_DISPLAY_NAME.take(1),
-            contentDescription = OFFICIAL_APP_DISPLAY_NAME,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-            shape = CircleShape
-        )
+        if (useLocalLogoFallback) {
+            val safeLogoPainter = com.example.ui.components.rememberSafeDrawablePainter(
+                resId = R.drawable.ic_oad_rajput_logo,
+                fallbackResId = R.drawable.ic_oad_rajput_logo
+            )
+            if (safeLogoPainter != null) {
+                Image(
+                    painter = safeLogoPainter,
+                    contentDescription = OFFICIAL_APP_DISPLAY_NAME,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                )
+            } else {
+                // ड्रॉएबल उपलब्ध न होने की स्थिति में 'ओ' अक्षर फ़ॉलबैक
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(RoyalMaroon),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "ओ",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = (size.value * 0.44f).sp
+                    )
+                }
+            }
+        } else {
+            // लोगो URL मौजूद होने पर SafeImage द्वारा लोड और विफलता पर सुरक्षित ऐप लोगो फ़ॉलबैक
+            com.example.ui.components.SafeImage(
+                model = cleanLogoUrl,
+                fallbackResId = R.drawable.ic_oad_rajput_logo,
+                initials = null,
+                contentDescription = OFFICIAL_APP_DISPLAY_NAME,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                shape = CircleShape
+            )
+        }
     }
 }
 

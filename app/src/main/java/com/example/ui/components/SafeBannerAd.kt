@@ -98,6 +98,7 @@ fun SafeBannerAd(
 
     key(resolvedAdUnitId) {
         var hasFailedToLoad by remember { mutableStateOf(false) }
+        var isNoFillPaused by remember { mutableStateOf(false) }
         var isAdLoaded by remember { mutableStateOf(false) }
         var retryTick by remember { mutableIntStateOf(0) }
         var adViewRef by remember { mutableStateOf<AdView?>(null) }
@@ -107,6 +108,7 @@ fun SafeBannerAd(
         LaunchedEffect(bannerReloadNonce) {
             if (bannerReloadNonce > 0L) {
                 hasFailedToLoad = false
+                isNoFillPaused = false
                 retryTick++
             }
         }
@@ -152,11 +154,12 @@ fun SafeBannerAd(
             }
         }
 
-        // Clean 30s retry whenever a load fails (never permanently disables the slot)
-        LaunchedEffect(hasFailedToLoad, isAllowed, isLifecycleResumed) {
-            if (hasFailedToLoad && isAllowed && isLifecycleResumed) {
-                delay(30_000L)
-                if (isAllowed && isLifecycleResumed) {
+        // सामान्य विफलता पर ही कूलडाउन के बाद प्रयास करें; No-Fill (कोड 3) या सर्किट ब्रेकर खुलने पर बार-बार retry loop न चलाएँ
+        LaunchedEffect(hasFailedToLoad, isNoFillPaused, isAllowed, isLifecycleResumed) {
+            if (hasFailedToLoad && !isNoFillPaused && isAllowed && isLifecycleResumed && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
+                val waitMs = maxOf(SafeAdManager.AD_FAILURE_COOLDOWN_MS, SafeAdManager.remainingCooldownMs(resolvedAdUnitId))
+                delay(waitMs)
+                if (isAllowed && isLifecycleResumed && !isNoFillPaused && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
                     hasFailedToLoad = false
                     retryTick++
                 }
@@ -164,30 +167,33 @@ fun SafeBannerAd(
         }
 
         val refreshIntervalSeconds = remoteAdConfig.safeBannerRefreshSeconds()
-        LaunchedEffect(resolvedAdUnitId, refreshIntervalSeconds, isAllowed, isLifecycleResumed, retryTick) {
-            if (!isAllowed || !isLifecycleResumed) return@LaunchedEffect
+        LaunchedEffect(resolvedAdUnitId, refreshIntervalSeconds, isAllowed, isNoFillPaused, isLifecycleResumed, retryTick) {
+            if (!isAllowed || isNoFillPaused || !isLifecycleResumed) return@LaunchedEffect
             val intervalMs = refreshIntervalSeconds * 1000L
             while (true) {
                 delay(intervalMs)
                 val currentView = adViewRef ?: continue
-                if (isLifecycleResumed && AdConfigManager.getCurrentConfig().isTypeEnabled(AdType.BANNER)) {
+                if (isLifecycleResumed && !isNoFillPaused &&
+                    !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER) &&
+                    AdConfigManager.getCurrentConfig().isTypeEnabled(AdType.BANNER)
+                ) {
                     runCatching {
                         hasFailedToLoad = false
                         currentView.loadAd(SafeAdManager.buildMediationAdRequest(AdConfigManager.getCurrentConfig()))
                     }.onFailure { t ->
-                        Log.w("SafeBannerAd", "Banner refresh warning: ${t.message}")
+                        Log.d("SafeBannerAd", "बैनर रिफ़्रेश चेतावनी: ${t.message}")
                     }
                 }
             }
         }
 
-        val containerModifier = if (hasFailedToLoad) {
+        val containerModifier = if (hasFailedToLoad || isNoFillPaused) {
             modifier.height(0.dp)
         } else {
             modifier.fillMaxWidth().wrapContentHeight()
         }
 
-        if (!hasFailedToLoad) {
+        if (!hasFailedToLoad && !isNoFillPaused) {
             Column(
                 modifier = containerModifier
                     .background(CardPureWhite)
@@ -244,14 +250,26 @@ fun SafeBannerAd(
                                             isAdLoaded = false
                                             hasFailedToLoad = true
                                             SafeAdManager.recordAdLoadError(AdType.BANNER, loadAdError)
-                                            SafeAdManager.recordAdFailureOrCrash(
-                                                context = ctx,
-                                                adType = AdType.BANNER,
-                                                source = "SafeBannerAd",
-                                                message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}",
-                                                isCrashOrException = false
-                                            )
-                                            Log.w("SafeBannerAd", "Banner failed to load (${loadAdError.code}): ${loadAdError.message}")
+                                            if (SafeAdManager.isNoFillError(loadAdError)) {
+                                                // कोड 3 (No fill): बिना गंभीर लॉग व बिना लेआउट शिफ्ट के स्थान शांत रूप से छिपाएँ
+                                                isNoFillPaused = true
+                                                SafeAdManager.recordNoFillSoftSkip(
+                                                    context = ctx,
+                                                    adType = AdType.BANNER,
+                                                    source = "SafeBannerAd",
+                                                    message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}"
+                                                )
+                                                Log.d("SafeBannerAd", "बैनर No-Fill soft-skip (${loadAdError.code}): स्थान सुरक्षित रूप से छिपाया गया")
+                                            } else {
+                                                SafeAdManager.recordAdFailureOrCrash(
+                                                    context = ctx,
+                                                    adType = AdType.BANNER,
+                                                    source = "SafeBannerAd",
+                                                    message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}",
+                                                    isCrashOrException = false
+                                                )
+                                                Log.w("SafeBannerAd", "बैनर लोड नहीं हुआ (${loadAdError.code}): ${loadAdError.message}")
+                                            }
                                         }
                                     }
                                     try {

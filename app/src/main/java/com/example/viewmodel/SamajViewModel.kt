@@ -8032,7 +8032,7 @@ class SamajViewModel : ViewModel() {
                             reelUploadError = null,
                             reelUploadStatusLabel = ""
                         ),
-                        statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
+                        statusBannerMessage = "✅ रील सफलतापूर्वक अपलोड हो गई!"
                     )
                 }
                 uploadSucceeded = true
@@ -16517,6 +16517,8 @@ class SamajViewModel : ViewModel() {
                         statusBannerMessage = "✅ ऑफ़िशियल ऐप प्रोफ़ाइल (@oadrajputsamajapp) अपडेट हो गई!"
                     )
                 }
+                // प्रोफ़ाइल सहेजने के बाद डैशबोर्ड और पब्लिक कार्ड तुरंत रिफ्रेश करें
+                refreshOfficialAppDashboard()
             }.onFailure { err ->
                 _uiState.update { state ->
                     state.copy(

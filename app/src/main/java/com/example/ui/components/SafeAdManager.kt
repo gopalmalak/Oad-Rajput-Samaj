@@ -357,28 +357,45 @@ object SafeAdManager {
             lower.contains("नेटवर्क/dns")
     }
 
+    /** जाँचता है कि AdMob त्रुटि कोड 3 (No fill) है या नहीं। */
+    fun isNoFillError(loadAdError: LoadAdError): Boolean {
+        return loadAdError.code == AdRequest.ERROR_CODE_NO_FILL
+    }
+
     fun recordAdLoadError(adType: AdType, loadAdError: LoadAdError) {
         val rawMsg = "कोड ${loadAdError.code}: ${loadAdError.message}"
+        val isNoFill = isNoFillError(loadAdError)
         val isDns = isDnsOrOfflineError(loadAdError.message, loadAdError.code)
-        val isNotice = loadAdError.code == AdRequest.ERROR_CODE_NO_FILL || isInventoryOrReviewNotice(rawMsg) || isDns
-        val statusMsg = if (isDns) {
-            "नेटवर्क/DNS अस्थायी रूप से धीमा है — इंटरनेट स्थिर होने पर विज्ञापन स्वतः लोड होगा"
-        } else if (isNotice) {
-            val resolvedUnitId = when (adType) {
-                AdType.BANNER -> resolveBannerAdUnitId()
-                AdType.INTERSTITIAL -> resolveInterstitialAdUnitId()
-                AdType.NATIVE -> resolveNativeAdUnitId()
+        val isNotice = isNoFill || isInventoryOrReviewNotice(rawMsg) || isDns
+        val statusMsg = when {
+            isNoFill -> {
+                val resolvedUnitId = when (adType) {
+                    AdType.BANNER -> resolveBannerAdUnitId()
+                    AdType.INTERSTITIAL -> resolveInterstitialAdUnitId()
+                    AdType.NATIVE -> resolveNativeAdUnitId()
+                }
+                if (AdConfig.isValidAdUnitId(resolvedUnitId)) {
+                    recordAdFailureCooldownOnly(resolvedUnitId)
+                }
+                "No fill (कोड 3) — शांत कूलडाउन सक्रिय, विज्ञापन स्थान छिपाया गया"
             }
-            if (AdConfig.isValidAdUnitId(resolvedUnitId)) {
-                recordAdFailureCooldownOnly(resolvedUnitId)
+            isDns -> "नेटवर्क/DNS अस्थायी रूप से धीमा है — इंटरनेट स्थिर होने पर विज्ञापन स्वतः लोड होगा"
+            isNotice -> {
+                val resolvedUnitId = when (adType) {
+                    AdType.BANNER -> resolveBannerAdUnitId()
+                    AdType.INTERSTITIAL -> resolveInterstitialAdUnitId()
+                    AdType.NATIVE -> resolveNativeAdUnitId()
+                }
+                if (AdConfig.isValidAdUnitId(resolvedUnitId)) {
+                    recordAdFailureCooldownOnly(resolvedUnitId)
+                }
+                if (adType == AdType.NATIVE) {
+                    "AdMob review/inventory pending — Banner fallback active (कोड ${loadAdError.code})"
+                } else {
+                    "AdMob review/inventory pending — कूलडाउन के बाद प्रयास होगा (कोड ${loadAdError.code})"
+                }
             }
-            if (adType == AdType.NATIVE) {
-                "AdMob review/inventory pending — Banner fallback active (कोड ${loadAdError.code})"
-            } else {
-                "AdMob review/inventory pending — 60s बाद स्वतः पुनः प्रयास होगा (कोड ${loadAdError.code})"
-            }
-        } else {
-            rawMsg
+            else -> rawMsg
         }
         when (adType) {
             AdType.BANNER -> _bannerLastErrorFlow.value = statusMsg
@@ -629,13 +646,35 @@ object SafeAdManager {
         }
     }
 
+    /**
+     * LoadAdError(3) "No fill" के लिए शांत soft-skip:
+     * बिना क्रैश/गंभीर CrashLogger त्रुटि के केवल सर्किट ब्रेकर कूलडाउन अपडेट करता है।
+     */
+    fun recordNoFillSoftSkip(
+        context: Context,
+        adType: AdType,
+        source: String,
+        message: String
+    ) {
+        recordAdFailureOrCrash(
+            context = context,
+            adType = adType,
+            source = source,
+            message = message,
+            throwable = null,
+            isCrashOrException = false,
+            isSoftSkipNoFill = true
+        )
+    }
+
     fun recordAdFailureOrCrash(
         context: Context,
         adType: AdType,
         source: String,
         message: String,
         throwable: Throwable? = null,
-        isCrashOrException: Boolean = false
+        isCrashOrException: Boolean = false,
+        isSoftSkipNoFill: Boolean = false
     ) {
         val appContext = context.applicationContext ?: context
         val config = _remoteConfigFlow.value
@@ -661,16 +700,24 @@ object SafeAdManager {
             editor.apply()
             refreshCircuitStatuses(appContext)
 
-            val logPrefix = if (trippedNow) "CIRCUIT TRIPPED (${config.safeCooldownMinutes()}m cooldown)" else "Ad error #$nextCount"
-            CrashLogger.logError(
-                screenName = source,
-                featureName = "Ads",
-                message = "[${adType.key}] $logPrefix: $message",
-                throwable = throwable,
-                errorType = "HANDLED"
-            )
-            if (trippedNow) {
-                Log.w(TAG, "Circuit breaker tripped for ${adType.key} (count=$nextCount). Disabled for ${config.safeCooldownMinutes()}m.")
+            if (isSoftSkipNoFill) {
+                // No-Fill (कोड 3) सामान्य विज्ञापन स्थिति है — इसे शांत debug लॉग के रूप में ही रखें
+                Log.d(
+                    TAG,
+                    "विज्ञापन No-Fill soft-skip [${adType.key}] #$nextCount (source=$source, cooldown=${if (trippedNow) "${config.safeCooldownMinutes()}m" else "प्रतीक्षा"}): $message"
+                )
+            } else {
+                val logPrefix = if (trippedNow) "CIRCUIT TRIPPED (${config.safeCooldownMinutes()}m cooldown)" else "Ad error #$nextCount"
+                CrashLogger.logError(
+                    screenName = source,
+                    featureName = "Ads",
+                    message = "[${adType.key}] $logPrefix: $message",
+                    throwable = throwable,
+                    errorType = "HANDLED"
+                )
+                if (trippedNow) {
+                    Log.w(TAG, "Circuit breaker tripped for ${adType.key} (count=$nextCount). Disabled for ${config.safeCooldownMinutes()}m.")
+                }
             }
         }.onFailure { t ->
             Log.w(TAG, "Circuit breaker recording warning: ${t.message}")
@@ -979,6 +1026,16 @@ object SafeAdManager {
                             isLoading.set(false)
                             markAdRequestFailed(adUnitId)
                             recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
+                            if (isNoFillError(loadAdError)) {
+                                // कोड 3 (No fill): बिना गंभीर त्रुटि लॉग और बिना बार-बार retry loop के शांत soft-skip
+                                recordNoFillSoftSkip(
+                                    context = appContext,
+                                    adType = AdType.INTERSTITIAL,
+                                    source = "SafeAdManager.preloadInterstitial",
+                                    message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}"
+                                )
+                                return
+                            }
                             recordAdFailureOrCrash(
                                 context = appContext,
                                 adType = AdType.INTERSTITIAL,
@@ -992,7 +1049,9 @@ object SafeAdManager {
                                 TAG,
                                 "Interstitial failed (code=${loadAdError.code}): ${loadAdError.message}; nextFallback=${fallback?.shortLabel ?: "NONE"}"
                             )
-                            scheduleInterstitialRetry(appContext, adUnitId, isDnsError = isDns)
+                            if (!isCircuitBreakerOpen(appContext, AdType.INTERSTITIAL)) {
+                                scheduleInterstitialRetry(appContext, adUnitId, isDnsError = isDns)
+                            }
                         }
                     }
                 )
@@ -1015,14 +1074,15 @@ object SafeAdManager {
     }
 
     private fun scheduleInterstitialRetry(appContext: Context, adUnitId: String = resolveInterstitialAdUnitId(), isDnsError: Boolean = false) {
-        if (!isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) return
+        // कूलडाउन या सर्किट ब्रेकर खुला होने पर बार-बार retry loop न चलाएँ
+        if (!isAdTypeAllowed(appContext, AdType.INTERSTITIAL) || isCircuitBreakerOpen(appContext, AdType.INTERSTITIAL)) return
         if (!isRetryScheduled.compareAndSet(false, true)) return
         retryCount.incrementAndGet()
         val backoff = if (isDnsError) 30_000L else RETRY_BACKOFF_MS
         val delayMs = maxOf(backoff, remainingCooldownMs(adUnitId))
         mainHandler.postDelayed({
             isRetryScheduled.set(false)
-            if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL) && cachedInterstitialAd == null) {
+            if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL) && !isCircuitBreakerOpen(appContext, AdType.INTERSTITIAL) && cachedInterstitialAd == null) {
                 preloadInterstitial(appContext)
             }
         }, delayMs)

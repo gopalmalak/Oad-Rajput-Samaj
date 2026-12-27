@@ -1513,6 +1513,7 @@ fun OadRajputSamajAppRoot(
             reelUploadProgress = uiState.reelUploadProgress,
             reelUploadError = uiState.reelUploadError,
             reelUploadStatusLabel = uiState.reelUploadStatusLabel,
+            publishedReelIds = uiState.reels.map { it.id }.toSet(),
             onClearReelUploadError = samajViewModel::clearReelUploadError,
             onPublishFeedPost = samajViewModel::addNewFeedPost,
             onPublishReel = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
@@ -1528,9 +1529,10 @@ fun OadRajputSamajAppRoot(
                         showCreateContentSheet = false
                         showDedicatedStoriesInReelsTab = false
                         samajViewModel.keepLiveAppOnReelsTab(reelId)
+                        // रील अपलोड पूर्ण होने का स्पष्ट हिंदी संदेश दिखाएँ
                         android.widget.Toast.makeText(
                             context,
-                            "✅ आपकी रील सफलतापूर्वक लाइव हो गई है!",
+                            "✅ रील सफलतापूर्वक अपलोड हो गई!",
                             android.widget.Toast.LENGTH_SHORT
                         ).show()
                         SamajApplication.releaseMemoryCaches(context, clearAds = false)

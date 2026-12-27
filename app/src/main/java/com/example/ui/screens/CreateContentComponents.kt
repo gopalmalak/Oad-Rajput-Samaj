@@ -153,6 +153,7 @@ fun CreateContentBottomSheet(
     reelUploadProgress: Float = 0f,
     reelUploadError: String? = null,
     reelUploadStatusLabel: String = "",
+    publishedReelIds: Set<String> = emptySet(),
     onClearReelUploadError: () -> Unit = {},
     isOfficialMode: Boolean = false,
     officialPinTop: Boolean = true,
@@ -357,6 +358,7 @@ fun CreateContentBottomSheet(
                         uploadProgress = reelUploadProgress,
                         uploadError = reelUploadError,
                         uploadStatusLabel = reelUploadStatusLabel,
+                        publishedReelIds = publishedReelIds,
                         onClearError = onClearReelUploadError,
                         onSubmit = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
                             onPublishReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
@@ -576,6 +578,7 @@ private fun _CreateReelForm(
     uploadProgress: Float = 0f,
     uploadError: String? = null,
     uploadStatusLabel: String = "",
+    publishedReelIds: Set<String> = emptySet(),
     onClearError: () -> Unit = {},
     onSubmit: (
         title: String,
@@ -605,6 +608,30 @@ private fun _CreateReelForm(
 
     LaunchedEffect(pickerContext) {
         com.example.data.ReelUploadQueueManager.loadQueue(pickerContext)
+    }
+
+    // यदि कोई कतारबद्ध रील पहले ही फ़ीड में प्रकाशित हो चुकी है तो उसे तुरंत COMPLETED मार्क कर हटाएँ
+    LaunchedEffect(queuedReelUploads, publishedReelIds, pickerContext) {
+        val alreadyPublished = queuedReelUploads.filter { it.id in publishedReelIds }
+        if (alreadyPublished.isNotEmpty()) {
+            alreadyPublished.forEach { item ->
+                com.example.data.ReelUploadQueueManager.markCompletedAndCleanup(
+                    context = pickerContext,
+                    id = item.id,
+                    deleteLocalFile = true
+                )
+            }
+            localPrepareError = null
+            onClearError()
+        }
+    }
+
+    // अपलोड सफल होने पर स्थानीय त्रुटि व Error स्थिति तुरंत साफ़ करें
+    LaunchedEffect(isUploading, uploadProgress, uploadError) {
+        if (!isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()) {
+            localPrepareError = null
+            onClearError()
+        }
     }
 
     val reelMediaPickerLauncher = rememberLauncherForActivityResult(
@@ -911,13 +938,34 @@ private fun _CreateReelForm(
             }
         }
 
-        val failedOrPendingItems = remember(queuedReelUploads) {
-            queuedReelUploads.filter { it.status != com.example.data.ReelUploadStatus.COMPLETED }
+        // अपलोड सफल होने पर स्पष्ट पुष्टिकरण कार्ड दिखाएँ
+        if (!isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank() && localPrepareError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFE8F5E9),
+                border = BorderStroke(1.2.dp, Color(0xFF2E7D32)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reel_upload_success_card")
+            ) {
+                Text(
+                    text = "✅ रील सफलतापूर्वक अपलोड हो गई",
+                    color = Color(0xFF1B5E20),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
         }
-        if (failedOrPendingItems.isNotEmpty()) {
-            val latestQueued = failedOrPendingItems.first()
-            val isQueuedUploading = latestQueued.status == com.example.data.ReelUploadStatus.UPLOADING ||
-                latestQueued.status == com.example.data.ReelUploadStatus.PENDING
+
+        // केवल तभी Retry कार्ड दिखाएँ जब अपलोड वास्तव में असफल हुआ हो और फ़ीड में प्रकाशित न हुआ हो
+        val failedOnlyItems = remember(queuedReelUploads, publishedReelIds) {
+            queuedReelUploads.filter {
+                it.status == com.example.data.ReelUploadStatus.FAILED && it.id !in publishedReelIds
+            }
+        }
+        if (failedOnlyItems.isNotEmpty()) {
+            val latestQueued = failedOnlyItems.first()
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = SoftGoldCream,
@@ -931,11 +979,7 @@ private fun _CreateReelForm(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = if (isQueuedUploading) {
-                            "⏳ लंबित रील बैकग्राउंड में अपलोड हो रही है (${failedOrPendingItems.size})"
-                        } else {
-                            "📁 स्थानीय कॉपी सुरक्षित है — बिना दोबारा चुने Retry करें (${failedOrPendingItems.size})"
-                        },
+                        text = "📁 रील अपलोड विफल — बिना दोबारा चुने Retry करें (${failedOnlyItems.size})",
                         color = RoyalMaroon,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
