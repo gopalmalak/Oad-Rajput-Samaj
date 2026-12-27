@@ -361,6 +361,70 @@ object ReelUploadQueueManager {
         }
     }
 
+    fun draftFingerprint(ownerUid: String, title: String, caption: String): String {
+        val u = ownerUid.trim().lowercase()
+        val t = title.trim().lowercase()
+        val c = caption.trim().lowercase()
+        if (u.isBlank() || t.isBlank()) return ""
+        return "$u|$t|$c"
+    }
+
+    fun reconcileWithPublishedReels(
+        context: Context,
+        publishedReelIds: Set<String>,
+        publishedDraftKeys: Set<String> = emptySet()
+    ) {
+        val appContext = context.applicationContext ?: context
+        val pendingRoot = runCatching { getQueueDir(appContext).canonicalFile }.getOrNull()
+        val filesToDelete = mutableSetOf<File>()
+        val idsToCancel = mutableSetOf<String>()
+        var changed = false
+
+        val updatedList = synchronized(lock) {
+            val current = readListLocked(appContext)
+            if (current.isEmpty()) return@synchronized emptyList()
+            val kept = mutableListOf<PendingReelUploadItem>()
+            current.forEach { item ->
+                val fp = draftFingerprint(item.ownerUid, item.title, item.caption)
+                val matchesPublishedId = item.id in publishedReelIds
+                val matchesPublishedDraft = item.status != ReelUploadStatus.UPLOADING &&
+                    fp.isNotBlank() && fp in publishedDraftKeys
+                val isMissingFileStale = item.status == ReelUploadStatus.FAILED &&
+                    (!item.hasValidLocalFile(appContext) || isStaleMissingFileError(item.errorMessage))
+
+                if (item.status == ReelUploadStatus.COMPLETED ||
+                    matchesPublishedId ||
+                    matchesPublishedDraft ||
+                    isMissingFileStale
+                ) {
+                    changed = true
+                    idsToCancel.add(item.id)
+                    if (matchesPublishedId || matchesPublishedDraft) {
+                        item.resolveSafeLocalFile(appContext)?.let { filesToDelete.add(it) }
+                    }
+                } else {
+                    kept.add(item)
+                }
+            }
+            if (changed) {
+                writeListLocked(appContext, kept)
+            }
+            kept.toList()
+        }
+
+        if (!changed) return
+        idsToCancel.forEach { id ->
+            runCatching { WorkManager.getInstance(appContext).cancelUniqueWork(uniqueWorkName(id)) }
+        }
+        _queueFlow.value = updatedList
+        filesToDelete.forEach { f ->
+            runCatching {
+                val safe = pendingRoot != null && f.canonicalPath.startsWith(pendingRoot.path + File.separator)
+                if (safe && f.exists()) f.delete()
+            }
+        }
+    }
+
     fun isStaleMissingFileError(message: String?): Boolean {
         val m = message?.trim().orEmpty()
         if (m.isBlank()) return false

@@ -154,6 +154,7 @@ fun CreateContentBottomSheet(
     reelUploadError: String? = null,
     reelUploadStatusLabel: String = "",
     publishedReelIds: Set<String> = emptySet(),
+    publishedDraftKeys: Set<String> = emptySet(),
     onClearReelUploadError: () -> Unit = {},
     isOfficialMode: Boolean = false,
     officialPinTop: Boolean = true,
@@ -359,6 +360,7 @@ fun CreateContentBottomSheet(
                         uploadError = reelUploadError,
                         uploadStatusLabel = reelUploadStatusLabel,
                         publishedReelIds = publishedReelIds,
+                        publishedDraftKeys = publishedDraftKeys,
                         onClearError = onClearReelUploadError,
                         onSubmit = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
                             onPublishReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
@@ -579,6 +581,7 @@ private fun _CreateReelForm(
     uploadError: String? = null,
     uploadStatusLabel: String = "",
     publishedReelIds: Set<String> = emptySet(),
+    publishedDraftKeys: Set<String> = emptySet(),
     onClearError: () -> Unit = {},
     onSubmit: (
         title: String,
@@ -607,34 +610,33 @@ private fun _CreateReelForm(
     var hasAttemptedUploadInSession by remember { mutableStateOf(false) }
     val queuedReelUploads by com.example.data.ReelUploadQueueManager.queueFlow.collectAsStateWithLifecycle()
 
+    // CreateReelForm खुलते ही stale errorBanner, retryQueueCard व pendingRetryCount हार्ड-रीसेट करें
     LaunchedEffect(pickerContext) {
+        com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
+            context = pickerContext,
+            publishedReelIds = publishedReelIds,
+            publishedDraftKeys = publishedDraftKeys
+        )
         com.example.data.ReelUploadQueueManager.loadQueue(pickerContext)
-        // शीट खुलने पर पुरानी stale missing-file त्रुटि को तुरंत साफ़ करें
-        if (!isUploading && com.example.data.ReelUploadQueueManager.isStaleMissingFileError(uploadError)) {
-            onClearError()
-        }
-    }
-
-    // यदि कोई गैर-सक्रिय कतारबद्ध रील वास्तव में फ़ीड में प्रकाशित हो चुकी है तो उसे तुरंत COMPLETED मार्क कर हटाएँ
-    LaunchedEffect(queuedReelUploads, publishedReelIds, pickerContext) {
-        val alreadyPublished = queuedReelUploads.filter {
-            it.id in publishedReelIds && it.status != com.example.data.ReelUploadStatus.UPLOADING
-        }
-        if (alreadyPublished.isNotEmpty()) {
-            alreadyPublished.forEach { item ->
-                com.example.data.ReelUploadQueueManager.markCompletedAndCleanup(
-                    context = pickerContext,
-                    id = item.id,
-                    deleteLocalFile = true
-                )
-            }
+        if (!isUploading) {
             localPrepareError = null
             hasAttemptedUploadInSession = false
             onClearError()
         }
     }
 
-    // अपलोड सफल होने पर error banner, Retry स्थिति और पूरा draft state तुरंत साफ़ करें
+    // यदि कोई कतारबद्ध रील/ड्राफ्ट पहले ही फ़ीड में प्रकाशित हो चुकी है तो उसे तुरंत auto-delete करें
+    LaunchedEffect(queuedReelUploads, publishedReelIds, publishedDraftKeys, pickerContext) {
+        if (queuedReelUploads.isNotEmpty() && (publishedReelIds.isNotEmpty() || publishedDraftKeys.isNotEmpty())) {
+            com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
+                context = pickerContext,
+                publishedReelIds = publishedReelIds,
+                publishedDraftKeys = publishedDraftKeys
+            )
+        }
+    }
+
+    // अपलोड सफल होने पर errorBanner, retryQueueCard, pendingRetryCount व draft state तुरंत साफ़ करें
     LaunchedEffect(isUploading, uploadProgress, uploadError) {
         if (!isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()) {
             localPrepareError = null
@@ -964,15 +966,22 @@ private fun _CreateReelForm(
             }
         }
 
-        // केवल तभी Retry कार्ड दिखाएँ जब अपलोड वास्तव में विफल हो, प्रकाशित न हो, और वैध लोकल कॉपी मौजूद हो
-        val failedOnlyItems = remember(queuedReelUploads, publishedReelIds, pickerContext) {
-            queuedReelUploads.filter {
-                it.status == com.example.data.ReelUploadStatus.FAILED &&
-                    it.id !in publishedReelIds &&
-                    it.hasValidLocalFile(pickerContext)
+        // जब तक वर्तमान सत्र में नया अपलोड वास्तव में विफल न हो, तब तक पुराना Retry कार्ड बिल्कुल न दिखाएँ
+        val failedOnlyItems = remember(queuedReelUploads, publishedReelIds, publishedDraftKeys, pickerContext) {
+            queuedReelUploads.filter { item ->
+                val fp = com.example.data.ReelUploadQueueManager.draftFingerprint(
+                    item.ownerUid,
+                    item.title,
+                    item.caption
+                )
+                val alreadyPublished = item.id in publishedReelIds ||
+                    (fp.isNotBlank() && fp in publishedDraftKeys)
+                item.status == com.example.data.ReelUploadStatus.FAILED &&
+                    !alreadyPublished &&
+                    item.hasValidLocalFile(pickerContext)
             }
         }
-        if (!isUploading && !isJustCompleted && failedOnlyItems.isNotEmpty()) {
+        if (!isUploading && !isJustCompleted && hasAttemptedUploadInSession && failedOnlyItems.isNotEmpty()) {
             val latestQueued = failedOnlyItems.first()
             Surface(
                 shape = RoundedCornerShape(12.dp),

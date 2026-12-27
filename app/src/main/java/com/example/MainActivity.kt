@@ -1525,6 +1525,20 @@ fun OadRajputSamajAppRoot(
                 }
                 .map { it.id }
                 .toSet(),
+            publishedDraftKeys = uiState.reels
+                .filter {
+                    it.mediaUrl.startsWith("http", ignoreCase = true) ||
+                        it.videoUrl.startsWith("http", ignoreCase = true) ||
+                        it.useMaaJasmaPhoto
+                }
+                .mapNotNull { r ->
+                    com.example.data.ReelUploadQueueManager.draftFingerprint(
+                        r.authorId,
+                        r.reelTitleHindi,
+                        r.captionHindi
+                    ).takeIf { it.isNotBlank() }
+                }
+                .toSet(),
             onClearReelUploadError = samajViewModel::clearReelUploadError,
             onPublishFeedPost = samajViewModel::addNewFeedPost,
             onPublishReel = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
@@ -1537,6 +1551,7 @@ fun OadRajputSamajAppRoot(
                     mediaUri = mediaUri,
                     creativeOverlay = creativeOverlay,
                     onUploadSuccess = { reelId ->
+                        samajViewModel.resetReelUploadUiState()
                         showCreateContentSheet = false
                         showDedicatedStoriesInReelsTab = false
                         samajViewModel.keepLiveAppOnReelsTab(reelId)

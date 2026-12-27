@@ -3019,6 +3019,29 @@ class SamajViewModel : ViewModel() {
                         )
                     )
                 }
+                // Firestore फ़ीड में पहले से मौजूद रील्स/ड्राफ्ट के stale retry आइटम्स और लोकल कॉपी स्वतः हटाएँ
+                if (ctx != null) {
+                    val confirmedReels = sortedReels.filter {
+                        it.mediaUrl.startsWith("http", ignoreCase = true) ||
+                            it.videoUrl.startsWith("http", ignoreCase = true) ||
+                            it.useMaaJasmaPhoto
+                    }
+                    val publishedIds = confirmedReels.map { it.id }.toSet()
+                    val publishedDraftKeys = confirmedReels.mapNotNull { r ->
+                        com.example.data.ReelUploadQueueManager.draftFingerprint(
+                            r.authorId,
+                            r.reelTitleHindi,
+                            r.captionHindi
+                        ).takeIf { it.isNotBlank() }
+                    }.toSet()
+                    viewModelScope.launch(Dispatchers.IO) {
+                        com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
+                            context = ctx,
+                            publishedReelIds = publishedIds,
+                            publishedDraftKeys = publishedDraftKeys
+                        )
+                    }
+                }
                 webSocketManager.markFirestoreLivePulse("रील्स लाइव सिंक (${sortedReels.size})")
             }
         }
@@ -7601,6 +7624,19 @@ class SamajViewModel : ViewModel() {
                 adMobMedia = it.adMobMedia.copy(
                     reelUploadError = null,
                     reelUploadProgress = if (!it.adMobMedia.isUploadingReel && it.adMobMedia.reelUploadProgress >= 1f) 0f else it.adMobMedia.reelUploadProgress
+                )
+            )
+        }
+    }
+
+    fun resetReelUploadUiState() {
+        _uiState.update {
+            it.copy(
+                adMobMedia = it.adMobMedia.copy(
+                    isUploadingReel = false,
+                    reelUploadProgress = 0f,
+                    reelUploadError = null,
+                    reelUploadStatusLabel = ""
                 )
             )
         }
