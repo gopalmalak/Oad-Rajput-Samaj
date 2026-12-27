@@ -1079,6 +1079,8 @@ object ReferralConfig {
     const val KEY_DAILY_ACTIVE_SECONDS_PREFIX: String = "daily_active_sec_"
     const val KEY_DAILY_PAID_SECONDS_PREFIX: String = "daily_paid_sec_"
     const val KEY_TOTAL_LOCAL_ACTIVE_SECONDS: String = "total_local_active_sec"
+    const val KEY_PENDING_UNSYNCED_SECONDS_PREFIX: String = "pending_unsynced_sec_"
+    const val KEY_PENDING_UNSYNCED_DATES: String = "pending_unsynced_dates"
 
     private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 

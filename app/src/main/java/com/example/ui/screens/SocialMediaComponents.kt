@@ -8426,30 +8426,8 @@ fun OfficialAppLogoAvatar(
     modifier: Modifier = Modifier
 ) {
     val runtimeConfig by AppRuntimeConfigManager.configFlow.collectAsState()
-    if (runtimeConfig.disableSocialAvatars) {
-        Surface(
-            shape = CircleShape,
-            color = Color(0xFFE3F2FD),
-            border = BorderStroke(1.5.dp, Color(0xFF1E88E5)),
-            modifier = modifier.size(size)
-        ) {
-            SafeDrawableImage(
-                resId = R.drawable.ic_oad_rajput_logo,
-                fallbackResId = R.drawable.img_maa_jasma_shrine,
-                contentDescription = OFFICIAL_APP_DISPLAY_NAME,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        return
-    }
-    val cleanUrl = logoUrl?.trim().orEmpty()
-    val fallbackPainter = rememberSafeDrawablePainter(
-        resId = R.drawable.ic_oad_rajput_logo,
-        fallbackResId = R.drawable.img_maa_jasma_shrine
-    )
-    var hasLoadError by remember(cleanUrl) { mutableStateOf(false) }
-    val showRemote = cleanUrl.isNotBlank() && isRenderableMediaUrl(cleanUrl) && !hasLoadError
+    val disabled = runtimeConfig.disableSocialAvatars
+    val model = if (disabled) R.drawable.ic_oad_rajput_logo else logoUrl
 
     Surface(
         shape = CircleShape,
@@ -8457,26 +8435,15 @@ fun OfficialAppLogoAvatar(
         border = BorderStroke(1.5.dp, Color(0xFF1E88E5)),
         modifier = modifier.size(size)
     ) {
-        if (showRemote) {
-            AsyncImage(
-                model = toCoilImageModel(cleanUrl),
-                contentDescription = OFFICIAL_APP_DISPLAY_NAME,
-                placeholder = fallbackPainter,
-                error = fallbackPainter,
-                fallback = fallbackPainter,
-                onError = { hasLoadError = true },
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            SafeDrawableImage(
-                resId = R.drawable.ic_oad_rajput_logo,
-                fallbackResId = R.drawable.img_maa_jasma_shrine,
-                contentDescription = OFFICIAL_APP_DISPLAY_NAME,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        com.example.ui.components.SafeImage(
+            model = model,
+            fallbackResId = R.drawable.ic_oad_rajput_logo,
+            initials = OFFICIAL_APP_DISPLAY_NAME.take(1),
+            contentDescription = OFFICIAL_APP_DISPLAY_NAME,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+            shape = CircleShape
+        )
     }
 }
 

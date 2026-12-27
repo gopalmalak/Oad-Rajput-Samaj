@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WbSunny
@@ -63,11 +64,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -598,6 +601,11 @@ private fun _CreateReelForm(
     var selectedVideoContentUri by remember { mutableStateOf<String?>(null) }
     var isPreparingVideo by remember { mutableStateOf(false) }
     var localPrepareError by remember { mutableStateOf<String?>(null) }
+    val queuedReelUploads by com.example.data.ReelUploadQueueManager.queueFlow.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pickerContext) {
+        com.example.data.ReelUploadQueueManager.loadQueue(pickerContext)
+    }
 
     val reelMediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -898,6 +906,95 @@ private fun _CreateReelForm(
                             tint = Color(0xFFC62828),
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        val failedOrPendingItems = remember(queuedReelUploads) {
+            queuedReelUploads.filter { it.status != com.example.data.ReelUploadStatus.COMPLETED }
+        }
+        if (failedOrPendingItems.isNotEmpty()) {
+            val latestQueued = failedOrPendingItems.first()
+            val isQueuedUploading = latestQueued.status == com.example.data.ReelUploadStatus.UPLOADING ||
+                latestQueued.status == com.example.data.ReelUploadStatus.PENDING
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SoftGoldCream,
+                border = BorderStroke(1.2.dp, HeritageGold),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reel_upload_queue_retry_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (isQueuedUploading) {
+                            "⏳ लंबित रील बैकग्राउंड में अपलोड हो रही है (${failedOrPendingItems.size})"
+                        } else {
+                            "📁 स्थानीय कॉपी सुरक्षित है — बिना दोबारा चुने Retry करें (${failedOrPendingItems.size})"
+                        },
+                        color = RoyalMaroon,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!latestQueued.errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = latestQueued.errorMessage,
+                            color = DeepSaffron,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                localPrepareError = null
+                                onClearError()
+                                val started = com.example.data.ReelUploadQueueManager.retryItem(
+                                    pickerContext,
+                                    latestQueued.id
+                                )
+                                if (!started) {
+                                    localPrepareError = "स्थानीय वीडियो कॉपी उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।"
+                                }
+                            },
+                            enabled = !isUploading,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("reel_queue_retry_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "पुनः अपलोड करें",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry करें", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                com.example.data.ReelUploadQueueManager.discardItem(
+                                    pickerContext,
+                                    latestQueued.id
+                                )
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reel_queue_discard_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("हटाएँ", fontSize = 12.sp)
+                        }
                     }
                 }
             }

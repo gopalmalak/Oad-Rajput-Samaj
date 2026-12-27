@@ -57,6 +57,8 @@ fun SafeBannerAd(
     val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
     val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
     val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+    val isStartupDelayElapsed by SafeAdManager.isStartupDelayElapsedFlow.collectAsState()
+    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
 
     LaunchedEffect(context) {
         AdConfig.ensureResourcesLoaded(context)
@@ -65,10 +67,14 @@ fun SafeBannerAd(
         }
     }
 
+    val isBannerTripped = circuitStatuses.firstOrNull { it.adType == AdType.BANNER }?.isDisabledNow == true
     val isAllowed = AdConfig.ADS_ENABLED &&
         !isBioDataGateBlocked &&
+        isStartupDelayElapsed &&
+        !isBannerTripped &&
         remoteAdConfig.isAnyNetworkEnabled() &&
-        remoteAdConfig.isTypeEnabled(AdType.BANNER)
+        remoteAdConfig.isTypeEnabled(AdType.BANNER) &&
+        SafeAdManager.isAdTypeAllowed(context, AdType.BANNER)
     if (!isAllowed || !isSdkReady) {
         return
     }
@@ -237,6 +243,14 @@ fun SafeBannerAd(
                                             super.onAdFailedToLoad(loadAdError)
                                             isAdLoaded = false
                                             hasFailedToLoad = true
+                                            SafeAdManager.recordAdLoadError(AdType.BANNER, loadAdError)
+                                            SafeAdManager.recordAdFailureOrCrash(
+                                                context = ctx,
+                                                adType = AdType.BANNER,
+                                                source = "SafeBannerAd",
+                                                message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}",
+                                                isCrashOrException = false
+                                            )
                                             Log.w("SafeBannerAd", "Banner failed to load (${loadAdError.code}): ${loadAdError.message}")
                                         }
                                     }
@@ -244,12 +258,28 @@ fun SafeBannerAd(
                                         loadAd(SafeAdManager.buildMediationAdRequest(remoteAdConfig))
                                     } catch (t: Throwable) {
                                         hasFailedToLoad = true
+                                        SafeAdManager.recordAdFailureOrCrash(
+                                            context = ctx,
+                                            adType = AdType.BANNER,
+                                            source = "SafeBannerAd.loadAd",
+                                            message = t.message ?: "Banner loadAd exception",
+                                            throwable = t,
+                                            isCrashOrException = true
+                                        )
                                         Log.w("SafeBannerAd", "Banner loadAd exception: ${t.message}")
                                     }
                                     adViewRef = this
                                 }
                             } catch (t: Throwable) {
                                 hasFailedToLoad = true
+                                SafeAdManager.recordAdFailureOrCrash(
+                                    context = ctx,
+                                    adType = AdType.BANNER,
+                                    source = "SafeBannerAd.create",
+                                    message = t.message ?: "AdView creation exception",
+                                    throwable = t,
+                                    isCrashOrException = true
+                                )
                                 Log.w("SafeBannerAd", "AdView creation exception: ${t.message}")
                                 android.view.View(ctx)
                             }

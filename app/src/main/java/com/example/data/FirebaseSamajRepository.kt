@@ -5308,7 +5308,7 @@ class FirebaseSamajRepository(context: Context) {
                             ?: com.example.model.AdMediationDefaults.INMOBI_NATIVE_PLACEMENT_ID,
                         mediationOrder = rawOrder,
                         testModeEnabled = doc.boolVal("testModeEnabled", false),
-                        autoRecoveryCooldownMinutes = doc.longVal("autoRecoveryCooldownMinutes", 30L).toInt().coerceIn(5, 1440),
+                        autoRecoveryCooldownMinutes = doc.longVal("autoRecoveryCooldownMinutes", 5L).toInt().coerceIn(5, 1440),
                         interstitialCooldownSeconds = doc.longVal("interstitialCooldownSeconds", 60L).toInt().coerceIn(10, 7200),
                         interstitialClickThreshold = doc.longVal("interstitialClickThreshold", 3L).toInt().coerceIn(1, 50),
                         nativeAdEveryNPosts = doc.longVal("nativeAdEveryNPosts", 5L).toInt().coerceIn(1, 50),
@@ -5485,6 +5485,8 @@ class FirebaseSamajRepository(context: Context) {
             "disable_social_avatars" to config.disableSocialAvatars,
             "forceSafeMode" to config.forceSafeMode,
             "force_safe_mode" to config.forceSafeMode,
+            "disableReferralPopup" to config.disableReferralPopup,
+            "disable_referral_popup" to config.disableReferralPopup,
             "clearCacheNonce" to config.clearCacheNonce,
             "clear_cache_nonce" to config.clearCacheNonce,
             "adsMasterEnabled" to config.adsMasterEnabled,
@@ -5743,7 +5745,7 @@ class FirebaseSamajRepository(context: Context) {
                 ((safeSessions.toDouble() / totalActiveSessions.toDouble()) * 100.0).coerceIn(0.0, 100.0)
             }
             totalCrashes == 0L -> 100.0
-            else -> (100.0 - (totalCrashes * 5.0)).coerceIn(0.0, 100.0)
+            else -> 95.0.coerceIn(0.0, 100.0)
         }
         val healthStatus = when {
             crashFreeRatio >= 98.0 -> AppHealthStatus.HEALTHY

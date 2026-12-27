@@ -52,6 +52,9 @@ object SafeAdManager {
     private const val KEY_LAST_RESET_NONCE = "last_circuit_reset_nonce"
     private const val MAX_ERRORS_BEFORE_TRIP = 3
     private const val MAX_EXCEPTIONS_BEFORE_TRIP = 2
+    const val DEFAULT_CIRCUIT_COOLDOWN_MINUTES = 5
+    const val STARTUP_AD_DELAY_MS = 20_000L
+    const val MIN_INTERSTITIAL_GAP_SECONDS = 60
 
     private val isInitialized = AtomicBoolean(false)
     private val isLoading = AtomicBoolean(false)
@@ -130,6 +133,31 @@ object SafeAdManager {
 
     private val _isSdkInitializedFlow = MutableStateFlow(false)
     val isSdkInitializedFlow: StateFlow<Boolean> = _isSdkInitializedFlow.asStateFlow()
+
+    private val _isStartupDelayElapsedFlow = MutableStateFlow(false)
+    val isStartupDelayElapsedFlow: StateFlow<Boolean> = _isStartupDelayElapsedFlow.asStateFlow()
+    private val isStartupTimerScheduled = AtomicBoolean(false)
+
+    fun isStartupDelayElapsed(): Boolean {
+        val elapsed = (System.currentTimeMillis() - appSessionStartMs) >= STARTUP_AD_DELAY_MS
+        if (elapsed && !_isStartupDelayElapsedFlow.value) {
+            _isStartupDelayElapsedFlow.value = true
+        }
+        return elapsed
+    }
+
+    private fun scheduleStartupDelayGate(appContext: Context) {
+        if (isStartupDelayElapsed()) return
+        if (!isStartupTimerScheduled.compareAndSet(false, true)) return
+        val remaining = (STARTUP_AD_DELAY_MS - (System.currentTimeMillis() - appSessionStartMs)).coerceAtLeast(1_000L)
+        mainHandler.postDelayed({
+            _isStartupDelayElapsedFlow.value = true
+            refreshCircuitStatuses(appContext)
+            if (isAdTypeAllowed(appContext, AdType.INTERSTITIAL) && cachedInterstitialAd == null) {
+                preloadInterstitial(appContext)
+            }
+        }, remaining)
+    }
 
     private val _remoteConfigFlow = MutableStateFlow(RemoteAdControlConfig())
     val remoteConfigFlow: StateFlow<RemoteAdControlConfig> = _remoteConfigFlow.asStateFlow()
@@ -367,21 +395,53 @@ object SafeAdManager {
     }
 
     /**
-     * Clears any legacy local circuit-breaker lockout flags persisted by older app versions
-     * so devices that were stuck with ads hidden immediately recover.
+     * Clears only expired or corrupt future circuit-breaker lockout timestamps while preserving
+     * valid active cooldowns (e.g., 5-minute cooldown after 3 failures) across app restarts.
      */
     fun clearStaleCircuitBreakerFlags(context: Context) {
         val appContext = context.applicationContext ?: context
         runCatching {
             val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val maxValidFuture = now + (24L * 60L * 60L * 1000L)
             val editor = prefs.edit()
+            var changed = false
             AdType.entries.forEach { t ->
-                editor.putInt(KEY_CRASH_COUNT_PREFIX + t.key, 0)
-                editor.putLong(KEY_DISABLED_UNTIL_PREFIX + t.key, 0L)
+                val untilKey = KEY_DISABLED_UNTIL_PREFIX + t.key
+                val countKey = KEY_CRASH_COUNT_PREFIX + t.key
+                val until = prefs.getLong(untilKey, 0L)
+                if (until > 0L && (until <= now || until > maxValidFuture)) {
+                    editor.putInt(countKey, 0)
+                    editor.putLong(untilKey, 0L)
+                    changed = true
+                }
             }
-            editor.apply()
+            if (changed) editor.apply()
             refreshCircuitStatuses(appContext)
         }
+    }
+
+    /**
+     * Returns true when this ad type is currently locked out by the 3-fail circuit breaker.
+     * Automatically clears the lockout flag once the cooldown window elapses.
+     */
+    fun isCircuitBreakerOpen(context: Context, adType: AdType): Boolean {
+        val appContext = context.applicationContext ?: context
+        return runCatching {
+            val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
+            val untilKey = KEY_DISABLED_UNTIL_PREFIX + adType.key
+            val until = prefs.getLong(untilKey, 0L)
+            val now = System.currentTimeMillis()
+            if (until <= 0L) return@runCatching false
+            if (until > now) return@runCatching true
+            // Cooldown elapsed — auto-recover cleanly
+            prefs.edit()
+                .putInt(KEY_CRASH_COUNT_PREFIX + adType.key, 0)
+                .putLong(untilKey, 0L)
+                .apply()
+            refreshCircuitStatuses(appContext)
+            false
+        }.getOrDefault(false)
     }
 
     fun recordUserClick(): Int = userClickCount.incrementAndGet()
@@ -472,11 +532,14 @@ object SafeAdManager {
 
     /**
      * Central gate for Banner, Interstitial, and Native ads.
-     * Enforces Master switch, format switch, and at least one enabled network.
+     * Enforces Master switch, format switch, enabled network, startup delay, and 3-fail circuit breaker cooldown.
      */
     fun isAdTypeAllowed(context: Context, adType: AdType): Boolean {
         if (!AdConfig.ADS_ENABLED || isBioDataGateBlocked) return false
-        return _remoteConfigFlow.value.isTypeEnabled(adType)
+        if (!_remoteConfigFlow.value.isTypeEnabled(adType)) return false
+        if (!isStartupDelayElapsed()) return false
+        if (isCircuitBreakerOpen(context, adType)) return false
+        return true
     }
 
     fun isNetworkAllowed(network: AdNetwork): Boolean = _remoteConfigFlow.value.isNetworkEnabled(network)
@@ -793,6 +856,7 @@ object SafeAdManager {
         val appContext = context.applicationContext ?: context
         AdConfig.ensureResourcesLoaded(appContext)
         AdConfigManager.startListening(appContext)
+        scheduleStartupDelayGate(appContext)
         refreshCircuitStatuses(appContext)
         if (!AdConfig.ADS_ENABLED) return
         val config = _remoteConfigFlow.value
@@ -915,6 +979,13 @@ object SafeAdManager {
                             isLoading.set(false)
                             markAdRequestFailed(adUnitId)
                             recordAdLoadError(AdType.INTERSTITIAL, loadAdError)
+                            recordAdFailureOrCrash(
+                                context = appContext,
+                                adType = AdType.INTERSTITIAL,
+                                source = "SafeAdManager.preloadInterstitial",
+                                message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}",
+                                isCrashOrException = false
+                            )
                             val fallback = getNextFallbackNetwork(AdNetwork.ADMOB)
                             val isDns = isDnsOrOfflineError(loadAdError.message, loadAdError.code)
                             Log.w(
@@ -976,6 +1047,11 @@ object SafeAdManager {
 
         val appContext = activity.applicationContext
         if (!AdConfig.SHOW_INTERSTITIAL_AFTER_REEL_UPLOAD || !isAdTypeAllowed(appContext, AdType.INTERSTITIAL)) {
+            triggerCompleteOnce()
+            return
+        }
+        val minGapMs = maxOf(MIN_INTERSTITIAL_GAP_SECONDS, _remoteConfigFlow.value.safeInterstitialCooldownSeconds()) * 1000L
+        if (lastInterstitialShownAtMs > 0L && (System.currentTimeMillis() - lastInterstitialShownAtMs) < minGapMs) {
             triggerCompleteOnce()
             return
         }
@@ -1078,16 +1154,15 @@ object SafeAdManager {
 
         val clicks = userClickCount.incrementAndGet()
         val remoteConfig = _remoteConfigFlow.value
-        val cooldownMs = remoteConfig.safeInterstitialCooldownSeconds() * 1000L
+        val cooldownMs = maxOf(MIN_INTERSTITIAL_GAP_SECONDS, remoteConfig.safeInterstitialCooldownSeconds()) * 1000L
         val clickThreshold = remoteConfig.safeInterstitialClickThreshold()
 
         val now = System.currentTimeMillis()
-        // Allow the FIRST interstitial immediately once click threshold is reached;
-        // enforce configured time interval between subsequent interstitials.
-        val hasShownBefore = lastInterstitialShownAtMs > 0L
-        val cooldownPassed = !hasShownBefore || (now - lastInterstitialShownAtMs) >= cooldownMs
+        // Never show an interstitial immediately on startup; enforce startup delay AND 60s minimum gap.
+        val startupPassed = (now - appSessionStartMs) >= STARTUP_AD_DELAY_MS
+        val cooldownPassed = lastInterstitialShownAtMs == 0L || (now - lastInterstitialShownAtMs) >= cooldownMs
 
-        if (clicks < clickThreshold || !cooldownPassed) {
+        if (!startupPassed || clicks < clickThreshold || !cooldownPassed) {
             triggerCompleteOnce()
             return
         }

@@ -239,7 +239,7 @@ object AdConfigManager {
             inmobiNativePlacementId = inmobiNativeId,
             mediationOrder = rawOrder,
             testModeEnabled = doc.getBoolean("testModeEnabled") ?: false,
-            autoRecoveryCooldownMinutes = (doc.getLong("autoRecoveryCooldownMinutes") ?: 30L).toInt().coerceIn(5, 1440),
+            autoRecoveryCooldownMinutes = (doc.getLong("autoRecoveryCooldownMinutes") ?: 5L).toInt().coerceIn(5, 1440),
             interstitialCooldownSeconds = (doc.getLong("interstitialCooldownSeconds") ?: 60L).toInt().coerceIn(10, 7200),
             interstitialClickThreshold = (doc.getLong("interstitialClickThreshold") ?: 3L).toInt().coerceIn(1, 50),
             nativeAdEveryNPosts = (doc.getLong("nativeAdEveryNPosts") ?: 5L).toInt().coerceIn(1, 50),

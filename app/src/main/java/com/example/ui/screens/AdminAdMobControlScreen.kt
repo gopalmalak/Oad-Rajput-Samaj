@@ -959,7 +959,7 @@ fun AdminAdMobControlCard(
                             inmobiBannerPlacementId = inmobiBannerInput.trim(),
                             inmobiInterstitialPlacementId = inmobiInterstitialInput.trim(),
                             inmobiNativePlacementId = inmobiNativeInput.trim(),
-                            autoRecoveryCooldownMinutes = parsedCooldown ?: 30,
+                            autoRecoveryCooldownMinutes = parsedCooldown ?: 5,
                             interstitialCooldownSeconds = resolvedInterstitialCooldownSeconds,
                             interstitialClickThreshold = parsedClickThreshold,
                             nativeAdEveryNPosts = parsedNativeGap,
@@ -1535,6 +1535,16 @@ fun AdminRuntimeKillSwitchCard(
                 onCheckedChange = { forceSafeMode = it },
                 tag = "toggle_force_safe_mode"
             )
+            HorizontalDivider(color = HeritageGold.copy(alpha = 0.25f))
+
+            var disableReferralPopup by remember(runtimeConfig.disableReferralPopup) { mutableStateOf(runtimeConfig.disableReferralPopup) }
+            _KillSwitchToggleRow(
+                title = "रेफ़र और कमाएँ पॉपअप बंद करें (Disable Refer & Earn Popup)",
+                subtitle = "सक्रिय होने पर लॉगिन या बायो-डाटा अपडेट के बाद रेफ़र & अर्न ऑटो-पॉपअप नहीं खुलेगा",
+                checked = disableReferralPopup,
+                onCheckedChange = { disableReferralPopup = it },
+                tag = "toggle_disable_referral_popup"
+            )
 
             HorizontalDivider(color = HeritageGold.copy(alpha = 0.4f))
 
@@ -1575,7 +1585,8 @@ fun AdminRuntimeKillSwitchCard(
                         val updated = runtimeConfig.copy(
                             disableOfficialAppCard = disableOfficialApp,
                             disableSocialAvatars = disableSocialAvatars,
-                            forceSafeMode = forceSafeMode
+                            forceSafeMode = forceSafeMode,
+                            disableReferralPopup = disableReferralPopup
                         )
                         samajViewModel.saveAppRuntimeConfig(updated, auditSummary = "Updated Kill-Switch & Recovery Toggles") { res ->
                             isSaving = false

@@ -735,6 +735,46 @@ object CrashLogger {
         }.getOrNull()
     }
 
+    private val VERSION_CODE_REGEX = Regex("\\((\\d+)\\)")
+
+    /**
+     * Extracts numeric versionCode from appVersion strings such as "1.0.41 (41)".
+     */
+    fun extractVersionCodeFromAppVersion(appVersion: String): Int? {
+        if (appVersion.isBlank()) return null
+        val parenMatch = VERSION_CODE_REGEX.find(appVersion)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (parenMatch != null) return parenMatch
+        return appVersion.trim().toIntOrNull()
+    }
+
+    /**
+     * स्थानीय कैश से पुराने संस्करणों (versionCode < currentVersionCode) के क्रैश रिपोर्ट्स को साफ़ करता है।
+     */
+    fun clearOldVersionReports(
+        context: Context,
+        currentVersionCode: Int = com.example.BuildConfig.VERSION_CODE
+    ) {
+        runCatching {
+            val prefs = context.getSharedPreferences(REPORT_PREFS_NAME, Context.MODE_PRIVATE)
+            val rawJson = prefs.getString(KEY_LOCAL_CRASH_REPORTS_LIST, null)
+            if (!rawJson.isNullOrBlank()) {
+                val arr = JSONArray(rawJson)
+                val filtered = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i)
+                    if (obj != null) {
+                        val verStr = obj.optString("appVersion", "")
+                        val parsedCode = extractVersionCodeFromAppVersion(verStr)
+                        if (parsedCode == null || parsedCode >= currentVersionCode) {
+                            filtered.put(obj)
+                        }
+                    }
+                }
+                prefs.edit().putString(KEY_LOCAL_CRASH_REPORTS_LIST, filtered.toString()).apply()
+            }
+        }
+    }
+
     fun markCrashLogResolved(
         context: Context,
         docId: String,

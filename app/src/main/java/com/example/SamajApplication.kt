@@ -57,6 +57,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
@@ -71,10 +74,11 @@ import java.net.URLDecoder
  */
 class SamajApplication : Application(), ImageLoaderFactory {
 
-    private var startedActivityCount = 0
     private val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val processStartTimeMs = System.currentTimeMillis()
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var processLifecycleObserverRegistered = false
     @Volatile
     private var currentActivityRef: WeakReference<Activity>? = null
     @Volatile
@@ -153,6 +157,48 @@ class SamajApplication : Application(), ImageLoaderFactory {
             }.onFailure { t ->
                 Log.w(TAG, "Safe Install Referrer check warning: ${t.message}")
             }
+            if (!isRobolectricTestRun) {
+                runCatching {
+                    com.example.data.ReelUploadQueueManager.resumeIncompleteUploads(this@SamajApplication)
+                }.onFailure { t ->
+                    Log.w(TAG, "ReelUploadQueueManager resume warning: ${t.message}")
+                }
+            }
+        }
+
+        // Register ProcessLifecycleOwner for accurate process-wide Online/Offline presence
+        // and Refer active timer auto-resume/pause (never flips Offline during internal Activity switches).
+        runCatching {
+            val registerObserver = {
+                if (!processLifecycleObserverRegistered) {
+                    processLifecycleObserverRegistered = true
+                    ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+                        override fun onStart(owner: LifecycleOwner) {
+                            runCatching {
+                                com.example.viewmodel.SamajViewModel.globalForegroundHook?.invoke(true)
+                            }.onFailure { t ->
+                                Log.w(TAG, "ProcessLifecycle onStart hook warning: ${t.message}")
+                            }
+                        }
+
+                        override fun onStop(owner: LifecycleOwner) {
+                            runCatching {
+                                trimAppMemoryCaches(clearAds = true)
+                                com.example.viewmodel.SamajViewModel.globalForegroundHook?.invoke(false)
+                            }.onFailure { t ->
+                                Log.w(TAG, "ProcessLifecycle onStop hook warning: ${t.message}")
+                            }
+                        }
+                    })
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                registerObserver()
+            } else {
+                mainHandler.post { runCatching { registerObserver() } }
+            }
+        }.onFailure { t ->
+            Log.w(TAG, "ProcessLifecycleOwner registration warning: ${t.message}")
         }
 
         runCatching {
@@ -162,7 +208,6 @@ class SamajApplication : Application(), ImageLoaderFactory {
                 }
 
                 override fun onActivityStarted(activity: Activity) {
-                    runCatching { startedActivityCount++ }
                     currentActivityRef = WeakReference(activity)
                 }
 
@@ -173,14 +218,7 @@ class SamajApplication : Application(), ImageLoaderFactory {
 
                 override fun onActivityPaused(activity: Activity) {}
 
-                override fun onActivityStopped(activity: Activity) {
-                    runCatching {
-                        startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
-                        if (startedActivityCount == 0) {
-                            trimAppMemoryCaches(clearAds = true)
-                        }
-                    }
-                }
+                override fun onActivityStopped(activity: Activity) {}
 
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
 
@@ -766,6 +804,68 @@ class SamajApplication : Application(), ImageLoaderFactory {
                     .edit()
                     .putLong(ReferralConfig.KEY_TOTAL_LOCAL_ACTIVE_SECONDS, totalSeconds.coerceAtLeast(0L))
                     .apply()
+            }
+        }
+
+        fun addPendingUnsyncedSeconds(context: Context, dateKey: String, deltaSeconds: Long) {
+            if (dateKey.isBlank() || deltaSeconds <= 0L) return
+            runCatching {
+                val prefs = context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                val key = "${ReferralConfig.KEY_PENDING_UNSYNCED_SECONDS_PREFIX}$dateKey"
+                val next = (prefs.getLong(key, 0L) + deltaSeconds).coerceAtLeast(0L)
+                val dates = (prefs.getStringSet(ReferralConfig.KEY_PENDING_UNSYNCED_DATES, emptySet()) ?: emptySet())
+                    .toMutableSet()
+                dates.add(dateKey)
+                prefs.edit()
+                    .putLong(key, next)
+                    .putStringSet(ReferralConfig.KEY_PENDING_UNSYNCED_DATES, dates)
+                    .apply()
+            }
+        }
+
+        fun getPendingUnsyncedSecondsMap(context: Context): Map<String, Long> {
+            return runCatching {
+                val prefs = context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                val dates = prefs.getStringSet(ReferralConfig.KEY_PENDING_UNSYNCED_DATES, emptySet()).orEmpty()
+                val result = LinkedHashMap<String, Long>()
+                dates.forEach { d ->
+                    val secs = prefs.getLong("${ReferralConfig.KEY_PENDING_UNSYNCED_SECONDS_PREFIX}$d", 0L)
+                    if (secs > 0L) result[d] = secs
+                }
+                result
+            }.getOrDefault(emptyMap())
+        }
+
+        fun consumePendingUnsyncedSeconds(context: Context, dateKey: String, syncedDelta: Long) {
+            if (dateKey.isBlank() || syncedDelta <= 0L) return
+            runCatching {
+                val prefs = context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                val key = "${ReferralConfig.KEY_PENDING_UNSYNCED_SECONDS_PREFIX}$dateKey"
+                val remaining = (prefs.getLong(key, 0L) - syncedDelta).coerceAtLeast(0L)
+                val dates = (prefs.getStringSet(ReferralConfig.KEY_PENDING_UNSYNCED_DATES, emptySet()) ?: emptySet())
+                    .toMutableSet()
+                val editor = prefs.edit()
+                if (remaining <= 0L) {
+                    editor.remove(key)
+                    dates.remove(dateKey)
+                } else {
+                    editor.putLong(key, remaining)
+                }
+                editor.putStringSet(ReferralConfig.KEY_PENDING_UNSYNCED_DATES, dates)
+                editor.apply()
+            }
+        }
+
+        fun clearAllPendingUnsyncedSeconds(context: Context) {
+            runCatching {
+                val prefs = context.getSharedPreferences(ReferralConfig.PREFS_NAME, Context.MODE_PRIVATE)
+                val dates = prefs.getStringSet(ReferralConfig.KEY_PENDING_UNSYNCED_DATES, emptySet()).orEmpty()
+                val editor = prefs.edit()
+                dates.forEach { d ->
+                    editor.remove("${ReferralConfig.KEY_PENDING_UNSYNCED_SECONDS_PREFIX}$d")
+                }
+                editor.remove(ReferralConfig.KEY_PENDING_UNSYNCED_DATES)
+                editor.apply()
             }
         }
 

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -198,9 +199,42 @@ fun AdminCrashMonitorCard(
         }
     }
 
+    val currentVersionCode = com.example.BuildConfig.VERSION_CODE
+    var selectedVersionTab by remember { mutableStateOf("CURRENT") } // "CURRENT", "OLD", "ALL"
+
+    fun isCurrentVersionReport(appVersion: String): Boolean {
+        val parsed = CrashLogger.extractVersionCodeFromAppVersion(appVersion)
+        if (parsed != null) return parsed >= currentVersionCode
+        if (appVersion.isBlank()) return true
+        return appVersion.contains(currentVersionCode.toString())
+    }
+
     val productionErrorLogs = remember(uiState.appErrorLogs) {
         CrashMonitorHelper.filterProductionErrors(uiState.appErrorLogs)
     }
+
+    val versionFilteredProductionErrors = remember(productionErrorLogs, selectedVersionTab) {
+        productionErrorLogs.filter { err ->
+            val isCurr = isCurrentVersionReport(err.appVersion)
+            when (selectedVersionTab) {
+                "CURRENT" -> isCurr
+                "OLD" -> !isCurr
+                else -> true
+            }
+        }
+    }
+
+    val versionFilteredCrashLogs = remember(liveCrashLogs, selectedVersionTab) {
+        liveCrashLogs.filter { report ->
+            val isCurr = isCurrentVersionReport(report.appVersion)
+            when (selectedVersionTab) {
+                "CURRENT" -> isCurr
+                "OLD" -> !isCurr
+                else -> true
+            }
+        }
+    }
+
     val ignoredTestNoiseCount = remember(uiState.appErrorLogs, productionErrorLogs, primaryCrashLogs, legacyCrashLogs, localCrashLogs) {
         val ignoredErrors = (uiState.appErrorLogs.size - productionErrorLogs.size).coerceAtLeast(0)
         val ignoredCrashReports = (primaryCrashLogs + legacyCrashLogs + localCrashLogs)
@@ -208,16 +242,16 @@ fun AdminCrashMonitorCard(
             .count { CrashLogger.isTestHarnessReport(it) }
         ignoredErrors + ignoredCrashReports
     }
-    val allGroups = remember(productionErrorLogs) {
-        CrashMonitorHelper.groupErrors(productionErrorLogs)
+    val allGroups = remember(versionFilteredProductionErrors) {
+        CrashMonitorHelper.groupErrors(versionFilteredProductionErrors)
     }
-    val totalErrors = productionErrorLogs.size + liveCrashLogs.size
-    val unresolvedErrors = remember(productionErrorLogs, liveCrashLogs) {
-        productionErrorLogs.count { !it.resolved } + liveCrashLogs.count { !it.resolved }
+    val totalErrors = versionFilteredProductionErrors.size + versionFilteredCrashLogs.size
+    val unresolvedErrors = remember(versionFilteredProductionErrors, versionFilteredCrashLogs) {
+        versionFilteredProductionErrors.count { !it.resolved } + versionFilteredCrashLogs.count { !it.resolved }
     }
-    val affectedModules = remember(allGroups, liveCrashLogs) {
+    val affectedModules = remember(allGroups, versionFilteredCrashLogs) {
         (allGroups.filter { it.unresolvedCount > 0 }.map { it.featureName } +
-            liveCrashLogs.filter { !it.resolved }.map { it.featureName }).distinct()
+            versionFilteredCrashLogs.filter { !it.resolved }.map { it.featureName }).distinct()
     }
     val availableFeatures = remember(allGroups) {
         (listOf("ALL") + allGroups.map { it.featureName }.distinct().sorted())
@@ -235,8 +269,8 @@ fun AdminCrashMonitorCard(
         }
     }
 
-    val filteredCrashLogs = remember(liveCrashLogs, statusFilter) {
-        liveCrashLogs.filter { report ->
+    val filteredCrashLogs = remember(versionFilteredCrashLogs, statusFilter) {
+        versionFilteredCrashLogs.filter { report ->
             when (statusFilter) {
                 "UNRESOLVED" -> !report.resolved
                 "RESOLVED" -> report.resolved
@@ -348,6 +382,89 @@ fun AdminCrashMonitorCard(
                         accent = Color(0xFFFFD54F),
                         modifier = Modifier.weight(1f)
                     )
+                }
+            }
+        }
+
+        // वर्शन-वाइज क्रैश फ़िल्टर व पुराने वर्शन के लॉग्स हटाने का एक्शन
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.dp, HeritageGold),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "वर्शन-वाइज क्रैश फ़िल्टर (Version Filter)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    color = RoyalMaroon
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedVersionTab == "CURRENT",
+                        onClick = { selectedVersionTab = "CURRENT" },
+                        label = { Text("वर्तमान वर्शन ($currentVersionCode)", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = selectedVersionTab == "OLD",
+                        onClick = { selectedVersionTab = "OLD" },
+                        label = { Text("पुराने वर्शन (<$currentVersionCode)", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = selectedVersionTab == "ALL",
+                        onClick = { selectedVersionTab = "ALL" },
+                        label = { Text("सभी", fontSize = 11.sp) },
+                        modifier = Modifier.weight(0.6f)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val db = FirebaseSamajRepository.getFirestoreInstance(context)
+                            listOf(CrashLogger.COLLECTION_CRASH_LOGS, CrashLogger.COLLECTION_LEGACY_CRASH_LOGS, CrashLogger.COLLECTION_ERROR_LOGS).forEach { col ->
+                                db.collection(col).get().addOnSuccessListener { qs ->
+                                    val batch = db.batch()
+                                    var count = 0
+                                    qs.documents.forEach { doc ->
+                                        val ver = doc.getString("appVersion").orEmpty()
+                                        if (!isCurrentVersionReport(ver)) {
+                                            batch.delete(doc.reference)
+                                            count++
+                                        }
+                                    }
+                                    if (count > 0) {
+                                        batch.commit().addOnSuccessListener {
+                                            Log.i("AdminCrashMonitor", "Deleted $count old version crash docs from $col")
+                                        }
+                                    }
+                                }
+                            }
+                            CrashLogger.clearOldVersionReports(context, currentVersionCode)
+                            localCrashLogs = CrashLogger.getLocalCrashReports(context)
+                            liveCrashLogs = rebuildMergedCrashLogs(primaryCrashLogs, legacyCrashLogs, localCrashLogs)
+                            Toast.makeText(context, "पुराने वर्शन के सभी क्रैश लॉग्स हटा दिए गए!", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "त्रुटि: ${err.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.2.dp, AlertCrimson),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertCrimson),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("पुराने वर्शन के लॉग्स हटाएँ (Clear Old Version Logs)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

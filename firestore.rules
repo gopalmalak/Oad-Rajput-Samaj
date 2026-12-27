@@ -3,17 +3,14 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // =========================================================================
-    // DEFAULT DENY CATCH-ALL (Zero-Trust Baseline)
-    // =========================================================================
-    match /{document=**} {
-      allow read, write: if false;
-    }
-
-    // =========================================================================
     // CORE SECURITY HELPER FUNCTIONS
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
+    }
+
+    function isAuthenticated() {
+      return isSignedIn();
     }
 
     function isValidId(id) {
@@ -26,8 +23,15 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isSignedIn()
-        && request.auth.uid == '6H9FiZlPbmd6PTg3RrJ54hljcSC2'
-        && ('email' in request.auth.token && (request.auth.token.email.lower() == 'gopalmalak71@gmail.com'));
+        && (
+          (
+            'email' in request.auth.token
+            && request.auth.token.email != null
+            && request.auth.token.email.lower() == 'gopalmalak71@gmail.com'
+            && request.auth.token.get('email_verified', false) == true
+          )
+          || request.auth.token.get('admin', false) == true
+        );
     }
 
     function isAdmin() {
@@ -85,6 +89,8 @@ service cloud.firestore {
 
     function isProtectedUserAdminFieldsUnchanged() {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'role', 'isSuperAdmin', 'verifiedBadge', 'totalReferrals',
+        'adminRole', 'isAdmin',
         'walletBalance', 'totalEarnedInr', 'totalWithdrawnInr', 'isMonetizationApproved',
         'referralWalletBalance', 'referralTotalEarnedInr', 'referralTotalWithdrawnInr',
         'isReferralBlocked', 'referralBlocked', 'referralBlockedByUid', 'referralBlockedAtMillis',
@@ -401,7 +407,13 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && (incoming().get('hasBlueTick', false) == false || isSuperAdmin())
         && (isSuperAdmin() || (
-          !('walletBalance' in incoming())
+          !('role' in incoming())
+          && !('isSuperAdmin' in incoming())
+          && !('verifiedBadge' in incoming())
+          && !('totalReferrals' in incoming())
+          && !('adminRole' in incoming())
+          && !('isAdmin' in incoming())
+          && !('walletBalance' in incoming())
           && !('totalEarnedInr' in incoming())
           && !('totalWithdrawnInr' in incoming())
           && !('isMonetizationApproved' in incoming())
@@ -486,7 +498,7 @@ service cloud.firestore {
               && (!('uid' in existing()) || incoming().uid == existing().uid)
               && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
               && (!hasLockedGender(existing()) || (('gender' in incoming()) && incoming().gender == existing().gender))
-              && (isProtectedUserAdminFieldsUnchanged() || isAdmin())
+              && (isProtectedUserAdminFieldsUnchanged() || isSuperAdmin())
               && (
                 isBlueTickFieldsUnchanged()
                 || isBlueTickExpiredCleanup()
@@ -529,10 +541,11 @@ service cloud.firestore {
               && isValidBlueTickOptionalFields(incoming())
               && isValidTimestamp(incoming().updatedAt)
             )
-            // 2D. Super Admin wallet, payout & monetization controls
+            // 2D. Super Admin role, badge, referral count, wallet, payout & monetization controls
             || (
               isSuperAdmin()
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'role', 'isSuperAdmin', 'verifiedBadge', 'totalReferrals',
                 'walletBalance', 'totalEarnedInr', 'totalWithdrawnInr',
                 'isMonetizationApproved', 'referralWalletBalance',
                 'referralTotalEarnedInr', 'referralTotalWithdrawnInr',
@@ -544,33 +557,15 @@ service cloud.firestore {
             )
           )
         )
-        // 3. SIGNED-IN PEER UPDATES (creator reach/views/followers & referred-user bonus credit)
+        // 3. SIGNED-IN PEER UPDATES (non-owner only; walletBalance/role/badge/referrals strictly blocked)
         || (
-          isSignedIn() && (
+          isSignedIn() && request.auth.uid != userId && (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'totalReach', 'totalReelViews', 'validMonetizedViews',
               'followersCount', 'updatedAt', 'updatedAtMillis'
             ])
             || (
-              existing().get('isMonetizationApproved', false) == true
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'totalReach', 'totalReelViews', 'validMonetizedViews',
-                'walletBalance', 'totalEarnedInr', 'updatedAt', 'updatedAtMillis'
-              ])
-              && (!('walletBalance' in incoming()) || (
-                (incoming().walletBalance is int || incoming().walletBalance is float)
-                && incoming().walletBalance >= existing().get('walletBalance', 0)
-                && incoming().walletBalance <= existing().get('walletBalance', 0) + 100
-              ))
-              && (!('totalEarnedInr' in incoming()) || (
-                (incoming().totalEarnedInr is int || incoming().totalEarnedInr is float)
-                && incoming().totalEarnedInr >= existing().get('totalEarnedInr', 0)
-                && incoming().totalEarnedInr <= existing().get('totalEarnedInr', 0) + 100
-              ))
-            )
-            || (
-              request.auth.uid != userId
-              && exists(/databases/$(database)/documents/referrals/$(request.auth.uid))
+              exists(/databases/$(database)/documents/referrals/$(request.auth.uid))
               && get(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId
               && get(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.get('isBlocked', false) == false
               && existing().get('referralBlocked', false) == false
@@ -970,19 +965,36 @@ service cloud.firestore {
     // 7. ADMIN CONFIGURATION & ENTERPRISE COLLECTIONS
     // =========================================================================
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(adminUid) && isSuperAdmin();
+      allow read: if isSuperAdmin();
+      allow write: if isValidId(adminUid) && isSuperAdmin();
     }
 
     match /admin_config/{configId} {
-      allow get: if isValidId(configId) && isSignedIn() && (
-        (configId == 'super_admin' && isSuperAdmin()) ||
-        configId in ['maintenance', 'version_control', 'popup_banner', 'trust_bank', 'toxic_filter', 'kundali_config', 'app_control', 'ad_control', 'remote_ui', 'creator_monetization', 'referral_settings', 'official_app_profile'] ||
-        isAdmin()
-      );
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(configId) && isSuperAdmin();
+      allow read: if isSuperAdmin();
+      allow write: if isValidId(configId) && isSuperAdmin();
+    }
+
+    // Runtime kill-switch & remote config: readable by authenticated users, writable strictly by Super Admin
+    match /app_runtime_config/{configId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    // Sensitive Super-Admin-only collections (blocked for regular users & sub-admins)
+    match /super_admin_data/{docPath=**} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /admin_audit_logs/{logPath=**} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /payouts/{payoutPath=**} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /revenue_config/{configPath=**} {
+      allow read, write: if isSuperAdmin();
     }
 
     match /sub_admins/{coordId} {
@@ -1032,10 +1044,11 @@ service cloud.firestore {
       allow delete: if isValidId(logId) && isSuperAdmin();
     }
 
-    // Structured crash diagnostics: silently created on crash, readable/manageable ONLY by Super Admin
+    // Structured crash diagnostics: created by authenticated users, readable/manageable ONLY by Super Admin
     match /crash_logs/{logId} {
       allow get, list: if isSuperAdmin();
       allow create: if isValidId(logId)
+        && isAuthenticated()
         && isOptionalString(incoming(), 'fileName', 120)
         && isOptionalString(incoming(), 'locationLabel', 160)
         && isOptionalString(incoming(), 'rootExceptionType', 120)
@@ -1053,6 +1066,7 @@ service cloud.firestore {
     match /app_crash_logs/{logId} {
       allow get, list: if isSuperAdmin();
       allow create: if isValidId(logId)
+        && isAuthenticated()
         && isOptionalString(incoming(), 'fileName', 120)
         && isOptionalString(incoming(), 'locationLabel', 160)
         && isOptionalString(incoming(), 'rootExceptionType', 120)
@@ -1111,28 +1125,37 @@ service cloud.firestore {
       allow delete: if isValidId(offerId) && (isSuperAdmin() || existing().businessOwnerUid == request.auth.uid);
     }
 
-    match /referrals/{referralUid} {
+    match /referrals/{referralId} {
       allow get, list: if isSignedIn() && (
         isAdmin() ||
-        referralUid == request.auth.uid ||
+        referralId == request.auth.uid ||
         existing().referredUid == request.auth.uid ||
         existing().referrerUid == request.auth.uid
       );
-      allow create: if isValidId(referralUid)
-        && isSignedIn()
-        && (referralUid == request.auth.uid || isSuperAdmin());
-      allow update: if isValidId(referralUid) && isSignedIn() && (
-        isSuperAdmin() ||
-        referralUid == request.auth.uid ||
-        existing().referredUid == request.auth.uid
-      );
-      allow delete: if isValidId(referralUid) && isSuperAdmin();
+      allow create: if isValidId(referralId)
+        && isAuthenticated()
+        && (
+          isSuperAdmin()
+          || (
+            request.auth.uid == referralId
+            && !exists(/databases/$(database)/documents/referrals/$(referralId))
+            && incoming().referredUid == request.auth.uid
+            && incoming().referrerUid is string
+            && incoming().referrerUid.size() > 0
+            && incoming().referrerUid != request.auth.uid
+          )
+        );
+      allow update: if isValidId(referralId) && isSuperAdmin();
+      allow delete: if isValidId(referralId) && isSuperAdmin();
     }
 
     match /referral_claims/{claimId} {
-      allow get: if isSignedIn();
-      allow list: if isAdmin();
-      allow create: if isValidId(claimId) && isSignedIn();
+      allow get: if isAuthenticated() && (isSuperAdmin() || existing().uid == request.auth.uid);
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(claimId)
+        && isAuthenticated()
+        && incoming().uid == request.auth.uid
+        && !exists(/databases/$(database)/documents/referral_claims/$(claimId));
       allow update, delete: if isSuperAdmin();
     }
 
@@ -1501,6 +1524,13 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(appealUid) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // DEFAULT DENY CATCH-ALL (Zero-Trust Baseline - Block all unmatched paths)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

@@ -105,13 +105,8 @@ object AppRuntimeConfigManager {
                         if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                             listenerRegistration?.remove()
                             listenerRegistration = null
-                            CrashLogger.logError(
-                                screenName = "AppRuntimeConfigManager",
-                                featureName = "KillSwitch",
-                                message = "PERMISSION_DENIED on app_runtime_config/global snapshot listener",
-                                throwable = error,
-                                errorType = "PERMISSION_DENIED"
-                            )
+                            // PERMISSION_DENIED पर क्रैश लॉग में स्पैम भेजने के बजाय स्थानीय कैश या डिफ़ॉल्ट कॉन्फ़िगरेशन का मौन फॉलबैक उपयोग करें।
+                            Log.w(TAG, "PERMISSION_DENIED on app_runtime_config/global. Falling back to local cache silently without error logging.")
                         }
                         return@addSnapshotListener
                     }
@@ -174,6 +169,7 @@ object AppRuntimeConfigManager {
             disableOfficialAppCard = doc.getBoolean("disableOfficialAppCard") ?: doc.getBoolean("disable_official_app_card") ?: false,
             disableSocialAvatars = doc.getBoolean("disableSocialAvatars") ?: doc.getBoolean("disable_social_avatars") ?: false,
             forceSafeMode = doc.getBoolean("forceSafeMode") ?: doc.getBoolean("force_safe_mode") ?: false,
+            disableReferralPopup = doc.getBoolean("disableReferralPopup") ?: doc.getBoolean("disable_referral_popup") ?: false,
             clearCacheNonce = doc.getLong("clearCacheNonce") ?: doc.getLong("clear_cache_nonce") ?: 0L,
             adsMasterEnabled = doc.getBoolean("adsMasterEnabled") ?: doc.getBoolean("ads_master_enabled") ?: true,
             admobEnabled = doc.getBoolean("admobEnabled") ?: doc.getBoolean("admob_enabled") ?: true,

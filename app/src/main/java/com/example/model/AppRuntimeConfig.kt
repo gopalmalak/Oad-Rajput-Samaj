@@ -10,6 +10,7 @@ data class AppRuntimeConfig(
     val disableOfficialAppCard: Boolean = false,
     val disableSocialAvatars: Boolean = false,
     val forceSafeMode: Boolean = false,
+    val disableReferralPopup: Boolean = false,
     val clearCacheNonce: Long = 0L,
     val adsMasterEnabled: Boolean = true,
     val admobEnabled: Boolean = true,
@@ -28,6 +29,7 @@ data class AppRuntimeConfig(
             put("disableOfficialAppCard", disableOfficialAppCard)
             put("disableSocialAvatars", disableSocialAvatars)
             put("forceSafeMode", forceSafeMode)
+            put("disableReferralPopup", disableReferralPopup)
             put("clearCacheNonce", clearCacheNonce)
             put("adsMasterEnabled", adsMasterEnabled)
             put("admobEnabled", admobEnabled)
@@ -53,6 +55,7 @@ data class AppRuntimeConfig(
                     disableOfficialAppCard = root.optBoolean("disableOfficialAppCard", false),
                     disableSocialAvatars = root.optBoolean("disableSocialAvatars", false),
                     forceSafeMode = root.optBoolean("forceSafeMode", false),
+                    disableReferralPopup = root.optBoolean("disableReferralPopup", false),
                     clearCacheNonce = root.optLong("clearCacheNonce", 0L),
                     adsMasterEnabled = root.optBoolean("adsMasterEnabled", true),
                     admobEnabled = root.optBoolean("admobEnabled", true),

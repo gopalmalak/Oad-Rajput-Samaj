@@ -380,8 +380,8 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
     await assertFails(regularDb.collection("sub_admins").get());
     await assertFails(regularDb.collection("audit_logs").get());
 
-    // Regular user can read public app config and submit UGC report
-    await assertSucceeds(regularDb.collection("admin_config").doc("maintenance").get());
+    // Regular user CANNOT read admin_config anymore (strict Super Admin only); can still submit UGC report
+    await assertFails(regularDb.collection("admin_config").doc("maintenance").get());
     await assertSucceeds(
       regularDb.collection("moderation_queue").doc("rep_1").set({
         reporterUid: "regular_user",
@@ -1124,6 +1124,198 @@ describe("Oad Rajput Samaj — Zero-Trust Firestore Rules Suite", () => {
         updatedAt: pastDate(),
       })
     );
+  });
+
+  it("enforces bottom catch-all deny, strict Super Admin collections, app_runtime_config, protected user fields, referrals, and crash_logs", async () => {
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    const aliceDb = testEnv
+      .authenticatedContext("alice", { email: "alice@example.com", email_verified: true })
+      .firestore();
+    const subAdminDb = testEnv
+      .authenticatedContext("subadmin_1", { email: "sub@example.com", email_verified: true })
+      .firestore();
+    const unverifiedEmailSuperDb = testEnv
+      .authenticatedContext("spoof_uid", { email: "gopalmalak71@gmail.com", email_verified: false })
+      .firestore();
+    const verifiedSuperDb = testEnv
+      .authenticatedContext("6H9FiZlPbmd6PTg3RrJ54hljcSC2", {
+        email: "GopalMalak71@gmail.com",
+        email_verified: true,
+      })
+      .firestore();
+    const customClaimAdminDb = testEnv
+      .authenticatedContext("claim_admin", {
+        email: "ops@example.com",
+        admin: true,
+      })
+      .firestore();
+    const now = pastDate();
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminFs = ctx.firestore();
+      await adminFs.collection("admins").doc("subadmin_1").set({ uid: "subadmin_1", role: "STATE_ADMIN" });
+      await adminFs.collection("users").doc("alice").set({
+        uid: "alice",
+        fullName: "ठाकुर एलिस",
+        role: "MEMBER",
+        isSuperAdmin: false,
+        verifiedBadge: false,
+        totalReferrals: 0,
+        walletBalance: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    // 1. Default deny catch-all on unlisted collections
+    await assertFails(verifiedSuperDb.collection("unlisted_collection").doc("x1").get());
+    await assertFails(aliceDb.collection("unlisted_collection").doc("x1").set({ a: 1 }));
+
+    // 2. app_runtime_config: authenticated read, Super Admin write only
+    await assertFails(anonDb.collection("app_runtime_config").doc("global").get());
+    await assertSucceeds(
+      verifiedSuperDb.collection("app_runtime_config").doc("global").set({ forceSafeMode: false })
+    );
+    await assertSucceeds(aliceDb.collection("app_runtime_config").doc("global").get());
+    await assertFails(
+      aliceDb.collection("app_runtime_config").doc("global").update({ forceSafeMode: true })
+    );
+    await assertFails(
+      subAdminDb.collection("app_runtime_config").doc("global").update({ forceSafeMode: true })
+    );
+    await assertFails(
+      unverifiedEmailSuperDb.collection("app_runtime_config").doc("global").update({ forceSafeMode: true })
+    );
+    await assertSucceeds(
+      customClaimAdminDb.collection("app_runtime_config").doc("global").update({ forceSafeMode: false })
+    );
+
+    // 3. Sensitive Super Admin collections (including recursive paths, admins, admin_config) locked strictly to isSuperAdmin()
+    for (const col of ["super_admin_data", "admin_audit_logs", "payouts", "revenue_config", "admins", "admin_config"]) {
+      await assertSucceeds(verifiedSuperDb.collection(col).doc("doc1").set({ secret: true }));
+      await assertFails(aliceDb.collection(col).doc("doc1").get());
+      await assertFails(subAdminDb.collection(col).doc("doc1").get());
+      await assertFails(subAdminDb.collection(col).doc("doc1").set({ hacked: true }));
+      await assertFails(unverifiedEmailSuperDb.collection(col).doc("doc1").get());
+    }
+    // Recursive nested path check
+    await assertSucceeds(
+      verifiedSuperDb.collection("super_admin_data").doc("root").collection("nested").doc("n1").set({ ok: true })
+    );
+    await assertFails(
+      aliceDb.collection("super_admin_data").doc("root").collection("nested").doc("n1").get()
+    );
+    await assertFails(
+      subAdminDb.collection("super_admin_data").doc("root").collection("nested").doc("n1").get()
+    );
+
+    // 4. Users cannot self-modify or peer-modify role, isSuperAdmin, verifiedBadge, totalReferrals, walletBalance
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().collection("users").doc("monetized_creator").set({
+        uid: "monetized_creator",
+        fullName: "Creator",
+        isMonetizationApproved: true,
+        walletBalance: 100,
+        totalEarnedInr: 100,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    for (const fieldUpdate of [
+      { role: "SUPER_ADMIN" },
+      { isSuperAdmin: true },
+      { verifiedBadge: true },
+      { totalReferrals: 999 },
+      { walletBalance: 50000 },
+    ]) {
+      await assertFails(
+        aliceDb.collection("users").doc("alice").update({
+          ...fieldUpdate,
+          updatedAt: pastDate(),
+        })
+      );
+    }
+    // Peer cannot inflate monetized creator's walletBalance either
+    await assertFails(
+      aliceDb.collection("users").doc("monetized_creator").update({
+        walletBalance: 150,
+        totalEarnedInr: 150,
+        updatedAt: pastDate(),
+      })
+    );
+    // Super Admin CAN update protected fields
+    await assertSucceeds(
+      verifiedSuperDb.collection("users").doc("alice").update({
+        verifiedBadge: true,
+        totalReferrals: 3,
+        updatedAt: pastDate(),
+      })
+    );
+    // Owner CAN still update allowed profile fields
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").update({
+        district: "उदयपुर",
+        updatedAt: pastDate(),
+      })
+    );
+
+    // 5. Referrals & referral_claims: self-referral, wrong ID, duplicate claims & cross-user updates blocked
+    await assertFails(
+      aliceDb.collection("referrals").doc("alice").set({
+        referredUid: "alice",
+        referrerUid: "alice",
+      })
+    );
+    await assertFails(
+      aliceDb.collection("referrals").doc("other_uid").set({
+        referredUid: "alice",
+        referrerUid: "bob",
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("referrals").doc("alice").set({
+        referredUid: "alice",
+        referrerUid: "bob",
+      })
+    );
+    // Duplicate referral create blocked
+    await assertFails(
+      aliceDb.collection("referrals").doc("alice").set({
+        referredUid: "alice",
+        referrerUid: "charlie",
+      })
+    );
+    await assertFails(
+      aliceDb.collection("referrals").doc("alice").update({ profileCompleted: true })
+    );
+    await assertSucceeds(
+      verifiedSuperDb.collection("referrals").doc("alice").update({ profileCompleted: true })
+    );
+
+    // Duplicate & spoofed referral_claims blocked
+    await assertFails(
+      aliceDb.collection("referral_claims").doc("dev_hash_1").set({ uid: "bob" })
+    );
+    await assertSucceeds(
+      aliceDb.collection("referral_claims").doc("dev_hash_1").set({ uid: "alice" })
+    );
+    await assertFails(
+      aliceDb.collection("referral_claims").doc("dev_hash_1").set({ uid: "alice" })
+    );
+
+    // 6. crash_logs & app_crash_logs: authenticated create only; read/update/delete strictly Super Admin
+    await assertFails(anonDb.collection("crash_logs").doc("c1").set({ fileName: "Test.kt" }));
+    await assertFails(anonDb.collection("app_crash_logs").doc("ac1").set({ fileName: "Test.kt" }));
+    await assertSucceeds(aliceDb.collection("crash_logs").doc("c1").set({ fileName: "Test.kt" }));
+    await assertSucceeds(aliceDb.collection("app_crash_logs").doc("ac1").set({ fileName: "Test.kt" }));
+    await assertFails(aliceDb.collection("crash_logs").doc("c1").get());
+    await assertFails(subAdminDb.collection("crash_logs").doc("c1").get());
+    await assertFails(aliceDb.collection("crash_logs").doc("c1").delete());
+    await assertSucceeds(verifiedSuperDb.collection("crash_logs").doc("c1").get());
+    await assertSucceeds(
+      verifiedSuperDb.collection("crash_logs").doc("c1").update({ resolved: true })
+    );
+    await assertSucceeds(verifiedSuperDb.collection("crash_logs").doc("c1").delete());
   });
 });
 

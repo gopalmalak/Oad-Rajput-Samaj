@@ -58,6 +58,8 @@ fun SafeNativeAd(
     val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
     val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
     val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+    val isStartupDelayElapsed by SafeAdManager.isStartupDelayElapsedFlow.collectAsState()
+    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
 
     LaunchedEffect(context) {
         AdConfig.ensureResourcesLoaded(context)
@@ -66,10 +68,14 @@ fun SafeNativeAd(
         }
     }
 
+    val isNativeTripped = circuitStatuses.firstOrNull { it.adType == com.example.model.AdType.NATIVE }?.isDisabledNow == true
     val isAllowed = AdConfig.ADS_ENABLED &&
         !isBioDataGateBlocked &&
+        isStartupDelayElapsed &&
+        !isNativeTripped &&
         remoteAdConfig.isAnyNetworkEnabled() &&
-        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
+        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE) &&
+        SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.NATIVE)
     if (!isAllowed || !isSdkReady) {
         Box(modifier = modifier.height(0.dp))
         return
@@ -165,9 +171,16 @@ fun SafeNativeAd(
                             override fun onAdFailedToLoad(error: LoadAdError) {
                                 releaseSlotFailure()
                                 hasFailedToLoad = true
-                                showBannerFallback = true
+                                showBannerFallback = SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.BANNER)
                                 loadedNativeAd = null
                                 SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
+                                SafeAdManager.recordAdFailureOrCrash(
+                                    context = context,
+                                    adType = com.example.model.AdType.NATIVE,
+                                    source = "SafeNativeAd",
+                                    message = "LoadAdError(${error.code}): ${error.message}",
+                                    isCrashOrException = false
+                                )
                                 Log.w("SafeNativeAd", "Native ad failed to load (${error.code}): ${error.message} — falling back to Banner $fallbackBannerAdUnitId")
                             }
                         })
@@ -178,7 +191,15 @@ fun SafeNativeAd(
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true
-                    showBannerFallback = true
+                    showBannerFallback = SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.BANNER)
+                    SafeAdManager.recordAdFailureOrCrash(
+                        context = context,
+                        adType = com.example.model.AdType.NATIVE,
+                        source = "SafeNativeAd.loadAd",
+                        message = t.message ?: "Native ad loader exception",
+                        throwable = t,
+                        isCrashOrException = true
+                    )
                     Log.w("SafeNativeAd", "Native ad loader exception: ${t.message} — falling back to Banner")
                 }
             }
@@ -325,6 +346,8 @@ fun FullScreenReelNativeAd(
     val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
     val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
     val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+    val isStartupDelayElapsed by SafeAdManager.isStartupDelayElapsedFlow.collectAsState()
+    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
 
     LaunchedEffect(context) {
         AdConfig.ensureResourcesLoaded(context)
@@ -333,9 +356,13 @@ fun FullScreenReelNativeAd(
         }
     }
 
+    val isNativeTripped = circuitStatuses.firstOrNull { it.adType == com.example.model.AdType.NATIVE }?.isDisabledNow == true
     val isAllowed = AdConfig.ADS_ENABLED &&
         !isBioDataGateBlocked &&
-        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
+        isStartupDelayElapsed &&
+        !isNativeTripped &&
+        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE) &&
+        SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.NATIVE)
     if (!isAllowed || !isSdkReady) {
         Box(modifier = modifier.size(0.dp))
         return
@@ -431,9 +458,16 @@ fun FullScreenReelNativeAd(
                             override fun onAdFailedToLoad(error: LoadAdError) {
                                 releaseSlotFailure()
                                 hasFailedToLoad = true
-                                showBannerFallback = true
+                                showBannerFallback = SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.BANNER)
                                 loadedNativeAd = null
                                 SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
+                                SafeAdManager.recordAdFailureOrCrash(
+                                    context = context,
+                                    adType = com.example.model.AdType.NATIVE,
+                                    source = "FullScreenReelNativeAd",
+                                    message = "LoadAdError(${error.code}): ${error.message}",
+                                    isCrashOrException = false
+                                )
                                 Log.w("FullScreenReelNativeAd", "Full-screen native ad failed to load (${error.code}): ${error.message} — falling back to Banner $fallbackBannerAdUnitId")
                             }
                         })
@@ -444,7 +478,15 @@ fun FullScreenReelNativeAd(
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true
-                    showBannerFallback = true
+                    showBannerFallback = SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.BANNER)
+                    SafeAdManager.recordAdFailureOrCrash(
+                        context = context,
+                        adType = com.example.model.AdType.NATIVE,
+                        source = "FullScreenReelNativeAd.loadAd",
+                        message = t.message ?: "Full-screen native ad loader exception",
+                        throwable = t,
+                        isCrashOrException = true
+                    )
                     Log.w("FullScreenReelNativeAd", "Full-screen native ad loader exception: ${t.message} — falling back to Banner")
                 }
             }
@@ -597,6 +639,8 @@ fun PostNativeAdCard(
     val remoteAdConfig by AdConfigManager.configFlow.collectAsState()
     val isSdkReady by SafeAdManager.isSdkInitializedFlow.collectAsState()
     val isBioDataGateBlocked by SafeAdManager.isBioDataGateBlockedFlow.collectAsState()
+    val isStartupDelayElapsed by SafeAdManager.isStartupDelayElapsedFlow.collectAsState()
+    val circuitStatuses by SafeAdManager.circuitStatusesFlow.collectAsState()
 
     LaunchedEffect(context) {
         AdConfig.ensureResourcesLoaded(context)
@@ -605,10 +649,14 @@ fun PostNativeAdCard(
         }
     }
 
+    val isNativeTripped = circuitStatuses.firstOrNull { it.adType == com.example.model.AdType.NATIVE }?.isDisabledNow == true
     val isAllowed = AdConfig.ADS_ENABLED &&
         !isBioDataGateBlocked &&
+        isStartupDelayElapsed &&
+        !isNativeTripped &&
         remoteAdConfig.isAnyNetworkEnabled() &&
-        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE)
+        remoteAdConfig.isTypeEnabled(com.example.model.AdType.NATIVE) &&
+        SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.NATIVE)
     if (!isAllowed || !isSdkReady) {
         Box(modifier = modifier.height(0.dp))
         return
@@ -704,9 +752,16 @@ fun PostNativeAdCard(
                             override fun onAdFailedToLoad(error: LoadAdError) {
                                 releaseSlotFailure()
                                 hasFailedToLoad = true
-                                showBannerFallback = true
+                                showBannerFallback = SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.BANNER)
                                 loadedNativeAd = null
                                 SafeAdManager.recordAdLoadError(com.example.model.AdType.NATIVE, error)
+                                SafeAdManager.recordAdFailureOrCrash(
+                                    context = context,
+                                    adType = com.example.model.AdType.NATIVE,
+                                    source = "PostNativeAdCard",
+                                    message = "LoadAdError(${error.code}): ${error.message}",
+                                    isCrashOrException = false
+                                )
                                 Log.w("PostNativeAdCard", "Post native ad failed to load (${error.code}): ${error.message} — falling back to Banner $fallbackBannerAdUnitId")
                             }
                         })
@@ -717,7 +772,15 @@ fun PostNativeAdCard(
                 } catch (t: Throwable) {
                     releaseSlotFailure()
                     hasFailedToLoad = true
-                    showBannerFallback = true
+                    showBannerFallback = SafeAdManager.isAdTypeAllowed(context, com.example.model.AdType.BANNER)
+                    SafeAdManager.recordAdFailureOrCrash(
+                        context = context,
+                        adType = com.example.model.AdType.NATIVE,
+                        source = "PostNativeAdCard.loadAd",
+                        message = t.message ?: "Post native ad loader exception",
+                        throwable = t,
+                        isCrashOrException = true
+                    )
                     Log.w("PostNativeAdCard", "Post native ad loader exception: ${t.message} — falling back to Banner")
                 }
             }

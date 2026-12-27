@@ -926,7 +926,7 @@ class SamajViewModel : ViewModel() {
         const val ADMIN_LOCKOUT_MILLIS = 60_000L
         private val INDIAN_MOBILE_REGEX = Regex("^[6-9][0-9]{9}$")
 
-        const val PENDING_REELS_DIR_NAME = "pending_reels"
+        const val PENDING_REELS_DIR_NAME = "reel_uploads"
         private const val PENDING_REEL_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
         @Volatile
@@ -934,6 +934,9 @@ class SamajViewModel : ViewModel() {
 
         @Volatile
         var pendingOriginalVideoUri: String? = null
+
+        @Volatile
+        var globalForegroundHook: ((Boolean) -> Unit)? = null
 
         fun getPendingReelsDir(context: android.content.Context): java.io.File {
             return java.io.File(context.filesDir, PENDING_REELS_DIR_NAME).apply {
@@ -1076,6 +1079,13 @@ class SamajViewModel : ViewModel() {
         bindCreatorDashboardBridge()
         bindOfficialAppBridge()
         bindProPageDmBridge()
+        globalForegroundHook = { foreground ->
+            if (foreground) {
+                onAppForegroundResumed()
+            } else {
+                onAppForegroundPaused()
+            }
+        }
     }
 
     private fun bindCreatorDashboardBridge() {
@@ -3157,15 +3167,40 @@ class SamajViewModel : ViewModel() {
     fun signOutUser() {
         val currentLang = _uiState.value.selectedLanguage
         val signingOutUid = activeSignedInUid()
+        val ctx = appContextRef
+        isAppInForeground = false
+        foregroundTimerJob?.cancel()
+        foregroundTimerJob = null
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+        val pendingDelta = unsyncedForegroundSeconds
+        unsyncedForegroundSeconds = 0L
+        val pendingDateKey = lastTimerDateKey.ifBlank { ReferralConfig.todayCalendarDateKey() }
+        if (ctx != null && pendingDelta > 0L) {
+            com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, pendingDateKey, pendingDelta)
+        }
         cancelOtpResendTimer(clearLastPhone = true)
         pendingOpenAdminDashboardAfterAuth = false
         setAdminExitedToUserApp(exited = false)
-        clearCachedUserProfileSummary(appContextRef)
+        clearCachedUserProfileSummary(ctx)
         viewModelScope.launch {
             withContext(NonCancellable) {
                 if (signingOutUid.isNotBlank()) {
+                    if (ctx != null) {
+                        val pendingMap = com.example.SamajApplication.getPendingUnsyncedSecondsMap(ctx)
+                        pendingMap.forEach { (dKey, secs) ->
+                            if (secs > 0L) {
+                                runCatching {
+                                    flushActiveTimeAndCreditUsageEarningsBlocking(signingOutUid, dKey, secs)
+                                }
+                            }
+                        }
+                        com.example.SamajApplication.clearAllPendingUnsyncedSeconds(ctx)
+                    }
                     writeUserPresenceToFirestore(uid = signingOutUid, isOnline = false, force = true)
                 }
+                lastWrittenPresenceOnline = null
+                lastWrittenPresenceAtMillis = 0L
                 stopLiveFirestoreSync()
                 UserPresenceLiveBridge.clear()
                 runCatching { Firebase.auth.signOut() }
@@ -3184,9 +3219,17 @@ class SamajViewModel : ViewModel() {
 
     override fun onCleared() {
         val activeUid = activeSignedInUid()
+        val ctx = appContextRef
+        val pendingDelta = unsyncedForegroundSeconds
+        unsyncedForegroundSeconds = 0L
+        if (ctx != null && pendingDelta > 0L) {
+            val dKey = lastTimerDateKey.ifBlank { ReferralConfig.todayCalendarDateKey() }
+            com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, dKey, pendingDelta)
+        }
         if (activeUid.isNotBlank()) {
             writeUserPresenceToFirestore(uid = activeUid, isOnline = false, force = true)
         }
+        isAppInForeground = false
         presenceHeartbeatJob?.cancel()
         presenceHeartbeatJob = null
         foregroundTimerJob?.cancel()
@@ -3767,6 +3810,7 @@ class SamajViewModel : ViewModel() {
         }
             )
         }
+        maybeTriggerReferralPopupDirectly()
 
         // Persist the OTP mobile number to Firestore /users/{uid} immediately
         val repo = firebaseRepo
@@ -3830,6 +3874,7 @@ class SamajViewModel : ViewModel() {
                 statusBannerMessage = "✅ Google अकाउंट (${email ?: updatedName}) से सफलतापूर्वक साइन-इन हो गया!"
             )
         }
+        maybeTriggerReferralPopupDirectly()
         if (shouldGate) {
             checkAndFetchUserProfileAfterAuth(uid, forceRefresh = true)
         }
@@ -3919,6 +3964,36 @@ class SamajViewModel : ViewModel() {
                     firebaseAuthUid = uid
                 )
             )
+        }
+        checkAndTriggerReferralPopupIfNeeded()
+    }
+
+    /**
+     * रेफ़र और कमाएँ पॉपअप को ऐप रीओपन या अपडेट पर (वर्जन 1.0.38) स्वतः ट्रिगर करता है,
+     * बशर्ते सुपर एडमिन किल-स्विच (disableReferralPopup) सक्रिय न हो।
+     */
+    private fun checkAndTriggerReferralPopupIfNeeded() {
+        val cfg = com.example.ui.components.AppRuntimeConfigManager.getCurrentConfig()
+        if (cfg.disableReferralPopup) return
+        val uid = activeSignedInUid()
+        if (uid.isBlank()) return
+        val ctx = appContextRef
+        if (ctx != null) {
+            val prefs = ctx.getSharedPreferences("OadReferralPopupPrefs", android.content.Context.MODE_PRIVATE)
+            val shown = prefs.getBoolean("referral_popup_shown_v1.0.38", false)
+            if (!shown) {
+                prefs.edit().putBoolean("referral_popup_shown_v1.0.38", true).apply()
+                toggleReferralSheet(true)
+            }
+        } else {
+            toggleReferralSheet(true)
+        }
+    }
+
+    private fun maybeTriggerReferralPopupDirectly() {
+        val cfg = com.example.ui.components.AppRuntimeConfigManager.getCurrentConfig()
+        if (!cfg.disableReferralPopup) {
+            toggleReferralSheet(true)
         }
     }
 
@@ -6561,6 +6636,7 @@ class SamajViewModel : ViewModel() {
         }
             )
         }
+        maybeTriggerReferralPopupDirectly()
         saveCachedUserProfileSummary(appContextRef, updatedUser)
         val repo = firebaseRepo
         val uid = _uiState.value.firebaseAuthUid ?: updatedUser.uid
@@ -7700,6 +7776,8 @@ class SamajViewModel : ViewModel() {
 
         viewModelScope.launch {
             var localVideoFileToDeleteOnSuccess: java.io.File? = null
+            var uploadSucceeded = false
+            var queuedItemId: String? = null
             try {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = initialReelMediaType
@@ -7780,6 +7858,47 @@ class SamajViewModel : ViewModel() {
                             throw IllegalStateException("रील फ़ाइल उपलब्ध नहीं है या समाप्त हो गई है। कृपया गैलरी से दोबारा चुनें या पुनः प्रयास करें।")
                         }
                         val uploadUri = android.net.Uri.fromFile(verifiedVideoFile)
+                        // Persist metadata in durable queue referencing filesDir/reel_uploads/ copy BEFORE upload
+                        val queueCtx = appContextRef
+                        if (queueCtx != null) {
+                            val pendingDirRoot = runCatching {
+                                com.example.data.ReelUploadQueueManager.getQueueDir(queueCtx).canonicalPath
+                            }.getOrNull()
+                            val canonicalPath = runCatching { verifiedVideoFile.canonicalPath }.getOrNull()
+                            if (pendingDirRoot != null && canonicalPath != null &&
+                                canonicalPath.startsWith(pendingDirRoot + java.io.File.separator)
+                            ) {
+                                queuedItemId = reelId
+                                com.example.data.ReelUploadQueueManager.upsertItem(
+                                    queueCtx,
+                                    com.example.data.PendingReelUploadItem(
+                                        id = reelId,
+                                        ownerUid = uid,
+                                        localFilePath = canonicalPath,
+                                        mimeType = videoMime,
+                                        ext = ext,
+                                        isOfficialAnnouncement = false,
+                                        authorName = resolvedReelAuthorName,
+                                        authorLocation = resolvedReelAuthorLocation,
+                                        avatarStyleId = user.avatarStyleId,
+                                        title = newReel.reelTitleHindi,
+                                        caption = newReel.captionHindi,
+                                        audioTrack = newReel.audioTrackName,
+                                        visualThemeId = visualThemeId,
+                                        useMaaJasmaPhoto = false,
+                                        mediaFilterId = newReel.mediaFilterId,
+                                        overlayText = newReel.overlayText,
+                                        overlayEmoji = newReel.overlayEmoji,
+                                        overlayTextColorHex = newReel.overlayTextColorHex,
+                                        overlayPosition = newReel.overlayPosition,
+                                        audioArtistName = newReel.audioArtistName,
+                                        audioPreviewUrl = newReel.audioPreviewUrl,
+                                        audioArtworkUrl = newReel.audioArtworkUrl,
+                                        status = com.example.data.ReelUploadStatus.UPLOADING
+                                    )
+                                )
+                            }
+                        }
                         val storageInstance = com.google.firebase.storage.FirebaseStorage.getInstance()
                         storageInstance.maxUploadRetryTimeMillis = 180_000L
                         val videoRef = storageInstance.reference
@@ -7916,6 +8035,16 @@ class SamajViewModel : ViewModel() {
                         statusBannerMessage = "✅ आपकी रील सफलतापूर्वक प्रकाशित हो गई है!"
                     )
                 }
+                uploadSucceeded = true
+                queuedItemId?.let { qId ->
+                    appContextRef?.let { ctx ->
+                        com.example.data.ReelUploadQueueManager.markCompletedAndCleanup(
+                            ctx,
+                            qId,
+                            deleteLocalFile = true
+                        )
+                    }
+                }
                 onUploadSuccess(reelId)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -7930,7 +8059,13 @@ class SamajViewModel : ViewModel() {
                 } else {
                     rawMsg.takeIf { it.isNotBlank() } ?: "नेटवर्क या स्टोरेज अनुमति जाँच कर पुनः प्रयास करें।"
                 }
-                Log.w("SamajViewModel", "Reel upload failed safely: $errMsg", t)
+                Log.w("SamajViewModel", "Reel upload failed safely (local copy retained for Retry): $errMsg", t)
+                queuedItemId?.let { qId ->
+                    appContextRef?.let { ctx ->
+                        // Keep local video in filesDir/reel_uploads/ and schedule/allow Retry via WorkManager
+                        com.example.data.ReelUploadQueueManager.markFailed(ctx, qId, errMsg)
+                    }
+                }
                 _uiState.update { state ->
                     state.copy(
                         adMobMedia = state.adMobMedia.copy(
@@ -7942,23 +8077,53 @@ class SamajViewModel : ViewModel() {
                         adminControl = state.adminControl.copy(
                             isShowingAdminDashboard = false
                         ),
-                        statusBannerMessage = "⚠️ रील अपलोड नहीं हो सकी: $errMsg"
+                        statusBannerMessage = "⚠️ रील अपलोड नहीं हो सकी (स्थानीय कॉपी सुरक्षित है — Retry करें): $errMsg"
                     )
                 }
                 onUploadFailure(errMsg)
             } finally {
-                localVideoFileToDeleteOnSuccess?.let { file ->
-                    val appCtx = appContextRef
-                    val pendingRoot = appCtx?.let { getPendingReelsDir(it).absolutePath }
-                    val cacheRoot = appCtx?.cacheDir?.absolutePath
-                    val isManagedTempFile = (pendingRoot != null && file.absolutePath.startsWith(pendingRoot)) ||
-                        (cacheRoot != null && file.absolutePath.startsWith(cacheRoot))
-                    if (isManagedTempFile) {
-                        runCatching { if (file.exists()) file.delete() }
+                // Delete managed local video file ONLY when upload actually succeeded.
+                // On failure, retain it inside filesDir/reel_uploads/ so Retry never asks for gallery again!
+                if (uploadSucceeded) {
+                    localVideoFileToDeleteOnSuccess?.let { file ->
+                        val appCtx = appContextRef
+                        val pendingRoot = appCtx?.let { getPendingReelsDir(it).absolutePath }
+                        val cacheRoot = appCtx?.cacheDir?.absolutePath
+                        val isManagedTempFile = (pendingRoot != null && file.absolutePath.startsWith(pendingRoot)) ||
+                            (cacheRoot != null && file.absolutePath.startsWith(cacheRoot))
+                        if (isManagedTempFile) {
+                            runCatching { if (file.exists()) file.delete() }
+                        }
                     }
+                    clearPendingReelSelection(deleteFile = false)
                 }
-                clearPendingReelSelection(deleteFile = false)
             }
+        }
+    }
+
+    fun retryQueuedReelUpload(itemId: String) {
+        val ctx = appContextRef ?: return
+        val ok = com.example.data.ReelUploadQueueManager.retryItem(ctx, itemId)
+        _uiState.update { st ->
+            st.copy(
+                adMobMedia = st.adMobMedia.copy(reelUploadError = if (ok) null else "स्थानीय वीडियो कॉपी उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।"),
+                statusBannerMessage = if (ok) {
+                    "🔄 रील बैकग्राउंड में (WorkManager) पुनः अपलोड हो रही है..."
+                } else {
+                    "⚠️ स्थानीय वीडियो कॉपी उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।"
+                }
+            )
+        }
+    }
+
+    fun discardQueuedReelUpload(itemId: String) {
+        val ctx = appContextRef ?: return
+        com.example.data.ReelUploadQueueManager.discardItem(ctx, itemId)
+        _uiState.update { st ->
+            st.copy(
+                adMobMedia = st.adMobMedia.copy(reelUploadError = null),
+                statusBannerMessage = "लंबित रील अपलोड हटा दिया गया।"
+            )
         }
     }
 
@@ -14994,7 +15159,17 @@ class SamajViewModel : ViewModel() {
 
         foregroundTimerJob?.cancel()
         foregroundTimerJob = viewModelScope.launch {
+            // Retry any persisted unsynced foreground seconds left from previous offline/killed session
+            if (liveUid.isNotBlank()) {
+                val pendingMap = com.example.SamajApplication.getPendingUnsyncedSecondsMap(ctx)
+                pendingMap.forEach { (dKey, pendingSecs) ->
+                    if (pendingSecs > 0L) {
+                        flushActiveTimeAndCreditUsageEarnings(dKey, pendingSecs, alreadyPersisted = true)
+                    }
+                }
+            }
             var secondsSinceLastFlush = 0L
+            var secondsSincePersist = 0L
             while (isAppInForeground) {
                 kotlinx.coroutines.delay(1_000L)
                 if (!isAppInForeground) break
@@ -15004,8 +15179,10 @@ class SamajViewModel : ViewModel() {
                     val prevKey = lastTimerDateKey
                     val prevDelta = unsyncedForegroundSeconds
                     unsyncedForegroundSeconds = 0L
+                    secondsSincePersist = 0L
                     if (prevDelta > 0L && prevKey.isNotBlank()) {
-                        flushActiveTimeAndCreditUsageEarnings(prevKey, prevDelta)
+                        com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, prevKey, prevDelta)
+                        flushActiveTimeAndCreditUsageEarnings(prevKey, prevDelta, alreadyPersisted = true)
                     }
                     lastTimerDateKey = currentKey
                     val freshToday = com.example.SamajApplication.getDailyActiveSeconds(ctx, currentKey)
@@ -15024,7 +15201,12 @@ class SamajViewModel : ViewModel() {
 
                 unsyncedForegroundSeconds++
                 secondsSinceLastFlush++
+                secondsSincePersist++
                 com.example.SamajApplication.addDailyActiveSeconds(ctx, currentKey, 1L)
+                if (secondsSincePersist >= 5L) {
+                    com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, currentKey, secondsSincePersist)
+                    secondsSincePersist = 0L
+                }
 
                 _uiState.update { st ->
                     val nextToday = st.todayActiveSeconds + 1L
@@ -15047,15 +15229,23 @@ class SamajViewModel : ViewModel() {
                 if (secondsSinceLastFlush >= 60L) {
                     val deltaToFlush = unsyncedForegroundSeconds
                     unsyncedForegroundSeconds = 0L
+                    if (secondsSincePersist > 0L) {
+                        com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, currentKey, secondsSincePersist)
+                        secondsSincePersist = 0L
+                    }
                     secondsSinceLastFlush = 0L
-                    flushActiveTimeAndCreditUsageEarnings(currentKey, deltaToFlush)
+                    flushActiveTimeAndCreditUsageEarnings(currentKey, deltaToFlush, alreadyPersisted = true)
                 }
+            }
+            if (secondsSincePersist > 0L) {
+                val k = lastTimerDateKey.ifBlank { ReferralConfig.todayCalendarDateKey() }
+                com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, k, secondsSincePersist)
             }
         }
     }
 
     /**
-     * Stops foreground screen-time ticker strictly on Lifecycle ON_PAUSE and flushes remaining seconds.
+     * Stops foreground screen-time ticker strictly on Lifecycle ON_PAUSE/ON_STOP and persists + flushes remaining seconds.
      */
     fun onAppForegroundPaused() {
         isAppInForeground = false
@@ -15075,119 +15265,141 @@ class SamajViewModel : ViewModel() {
             )
         ) }
 
+        val ctx = appContextRef ?: return
         val dateKey = lastTimerDateKey.ifBlank { ReferralConfig.todayCalendarDateKey() }
         val delta = unsyncedForegroundSeconds
         unsyncedForegroundSeconds = 0L
         if (delta > 0L) {
-            flushActiveTimeAndCreditUsageEarnings(dateKey, delta)
+            com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, dateKey, delta)
+            flushActiveTimeAndCreditUsageEarnings(dateKey, delta, alreadyPersisted = true)
         }
     }
 
     /**
      * Syncs foreground active seconds to Firestore `users/{uid}` (and `referrals/{uid}` if referred),
      * credits separate daily-capped Time-Usage Earnings (`timeUsageWalletBalance`), and checks Stage 2.
+     * Persisted pending seconds are only cleared AFTER Firestore succeeds so offline pauses never lose time.
      */
-    private fun flushActiveTimeAndCreditUsageEarnings(dateKey: String, deltaSeconds: Long) {
+    private fun flushActiveTimeAndCreditUsageEarnings(
+        dateKey: String,
+        deltaSeconds: Long,
+        alreadyPersisted: Boolean = false
+    ) {
         if (deltaSeconds <= 0L) return
         val uid = activeSignedInUid()
         val ctx = appContextRef ?: return
         if (uid.isBlank()) return
+        if (!alreadyPersisted) {
+            com.example.SamajApplication.addPendingUnsyncedSeconds(ctx, dateKey, deltaSeconds)
+        }
 
+        viewModelScope.launch(Dispatchers.IO) {
+            flushActiveTimeAndCreditUsageEarningsBlocking(uid, dateKey, deltaSeconds)
+        }
+    }
+
+    private suspend fun flushActiveTimeAndCreditUsageEarningsBlocking(
+        uid: String,
+        dateKey: String,
+        deltaSeconds: Long
+    ) {
+        if (deltaSeconds <= 0L || uid.isBlank()) return
+        val ctx = appContextRef ?: return
         val settings = _uiState.value.referralSettings
         val maxPaidSecondsPerDay = settings.maxPaidMinutesPerDay.coerceAtLeast(1) * 60L
         val hourlyRate = settings.timeEarningRatePerHour.coerceAtLeast(0.0)
         val localTodaySecs = com.example.SamajApplication.getDailyActiveSeconds(ctx, dateKey)
         val localTotalSecs = com.example.SamajApplication.getTotalActiveSecondsCached(ctx)
 
-        viewModelScope.launch {
-            try {
-                val db = FirebaseSamajRepository.getFirestoreInstance(ctx)
-                val userRef = db.collection("users").document(uid)
-                val referralRef = db.collection("referrals").document(uid)
+        try {
+            val db = FirebaseSamajRepository.getFirestoreInstance(ctx)
+            val userRef = db.collection("users").document(uid)
+            val referralRef = db.collection("referrals").document(uid)
 
-                val resultPair = db.runTransaction { tx ->
-                    val userSnap = tx.get(userRef)
-                    val prevDaySecs = ((userSnap.get("dailyActiveSeconds") as? Map<*, *>)?.get(dateKey) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                    val prevPaidSecs = ((userSnap.get("dailyPaidSeconds") as? Map<*, *>)?.get(dateKey) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                    val prevTotalSecs = (userSnap.get("totalActiveSeconds") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                    val prevTimeWallet = (userSnap.get("timeUsageWalletBalance") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-                    val prevTimeEarned = (userSnap.get("timeUsageTotalEarnedInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
-                    val isBlocked = userSnap.getBoolean("referralBlocked") == true
+            val resultPair = db.runTransaction { tx ->
+                val userSnap = tx.get(userRef)
+                val prevDaySecs = ((userSnap.get("dailyActiveSeconds") as? Map<*, *>)?.get(dateKey) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val prevPaidSecs = ((userSnap.get("dailyPaidSeconds") as? Map<*, *>)?.get(dateKey) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val prevTotalSecs = (userSnap.get("totalActiveSeconds") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val prevTimeWallet = (userSnap.get("timeUsageWalletBalance") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
+                val prevTimeEarned = (userSnap.get("timeUsageTotalEarnedInr") as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
+                val isBlocked = userSnap.getBoolean("referralBlocked") == true
 
-                    val nextDaySecs = maxOf(prevDaySecs + deltaSeconds, localTodaySecs)
-                    val nextTotalSecs = maxOf(prevTotalSecs + deltaSeconds, localTotalSecs, nextDaySecs)
-                    val nextTotalMins = (nextTotalSecs / 60L).toInt()
+                val nextDaySecs = maxOf(prevDaySecs + deltaSeconds, localTodaySecs)
+                val nextTotalSecs = maxOf(prevTotalSecs + deltaSeconds, localTotalSecs, nextDaySecs)
+                val nextTotalMins = (nextTotalSecs / 60L).toInt()
 
-                    val eligiblePaidDelta = if (!isBlocked && settings.isReferralEnabled && hourlyRate > 0.0 && prevPaidSecs < maxPaidSecondsPerDay) {
-                        minOf(deltaSeconds, maxPaidSecondsPerDay - prevPaidSecs).coerceAtLeast(0L)
-                    } else {
-                        0L
-                    }
-                    val nextPaidSecs = prevPaidSecs + eligiblePaidDelta
-                    val earnedDeltaInr = (eligiblePaidDelta.toDouble() / 3600.0) * hourlyRate
-                    val nextTimeWallet = prevTimeWallet + earnedDeltaInr
-                    val nextTimeEarned = prevTimeEarned + earnedDeltaInr
+                val eligiblePaidDelta = if (!isBlocked && settings.isReferralEnabled && hourlyRate > 0.0 && prevPaidSecs < maxPaidSecondsPerDay) {
+                    minOf(deltaSeconds, maxPaidSecondsPerDay - prevPaidSecs).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val nextPaidSecs = prevPaidSecs + eligiblePaidDelta
+                val earnedDeltaInr = (eligiblePaidDelta.toDouble() / 3600.0) * hourlyRate
+                val nextTimeWallet = prevTimeWallet + earnedDeltaInr
+                val nextTimeEarned = prevTimeEarned + earnedDeltaInr
 
-                    val updateMap = mutableMapOf<String, Any>(
-                        "dailyActiveSeconds" to mapOf(dateKey to nextDaySecs),
-                        "dailyPaidSeconds" to mapOf(dateKey to nextPaidSecs),
-                        "totalActiveSeconds" to nextTotalSecs,
-                        "totalActiveMinutes" to nextTotalMins,
-                        "activeDates" to FieldValue.arrayUnion(dateKey),
-                        "timeUsageWalletBalance" to nextTimeWallet,
-                        "timeUsageTotalEarnedInr" to nextTimeEarned,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    tx.set(userRef, updateMap, SetOptions.merge())
+                val updateMap = mutableMapOf<String, Any>(
+                    "dailyActiveSeconds" to mapOf(dateKey to nextDaySecs),
+                    "dailyPaidSeconds" to mapOf(dateKey to nextPaidSecs),
+                    "totalActiveSeconds" to nextTotalSecs,
+                    "totalActiveMinutes" to nextTotalMins,
+                    "activeDates" to FieldValue.arrayUnion(dateKey),
+                    "timeUsageWalletBalance" to nextTimeWallet,
+                    "timeUsageTotalEarnedInr" to nextTimeEarned,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                tx.set(userRef, updateMap, SetOptions.merge())
 
-                    Triple(nextDaySecs, nextPaidSecs, Pair(nextTimeWallet, nextTimeEarned))
-                }.await()
+                Triple(nextDaySecs, nextPaidSecs, Pair(nextTimeWallet, nextTimeEarned))
+            }.await()
 
-                val (syncedDaySecs, syncedPaidSecs, wallets) = resultPair
-                com.example.SamajApplication.setDailyActiveSeconds(ctx, dateKey, syncedDaySecs)
-                com.example.SamajApplication.setDailyPaidSeconds(ctx, dateKey, syncedPaidSecs)
+            val (syncedDaySecs, syncedPaidSecs, wallets) = resultPair
+            // Mark flushed delta consumed ONLY after Firestore transaction succeeds!
+            com.example.SamajApplication.consumePendingUnsyncedSeconds(ctx, dateKey, deltaSeconds)
+            com.example.SamajApplication.setDailyActiveSeconds(ctx, dateKey, syncedDaySecs)
+            com.example.SamajApplication.setDailyPaidSeconds(ctx, dateKey, syncedPaidSecs)
 
-                val isForCurrentToday = dateKey == ReferralConfig.todayCalendarDateKey()
-                _uiState.update { st ->
-                    val nextTotal = maxOf(st.myTotalActiveSeconds, localTotalSecs, syncedDaySecs)
-                    val nextMap = st.myDailyActiveSecondsMap.toMutableMap().apply {
-                        put(dateKey, maxOf(get(dateKey) ?: 0L, syncedDaySecs))
-                    }
-                    st.copy(
-                        referral = st.referral.copy(
-                            timeUsageWalletBalance = wallets.first,
-                            timer = st.referral.timer.copy(
-                                todayActiveSeconds = if (isForCurrentToday) maxOf(st.todayActiveSeconds, syncedDaySecs) else st.todayActiveSeconds,
-                                todayPaidSeconds = if (isForCurrentToday) maxOf(st.todayPaidSeconds, syncedPaidSecs) else st.todayPaidSeconds,
-                                myTotalActiveSeconds = nextTotal,
-                                myDailyActiveSecondsMap = nextMap,
-                                timeUsageTotalEarnedInr = maxOf(st.timeUsageTotalEarnedInr, wallets.second)
-                            )
+            val isForCurrentToday = dateKey == ReferralConfig.todayCalendarDateKey()
+            _uiState.update { st ->
+                val nextTotal = maxOf(st.myTotalActiveSeconds, localTotalSecs, syncedDaySecs)
+                val nextMap = st.myDailyActiveSecondsMap.toMutableMap().apply {
+                    put(dateKey, maxOf(get(dateKey) ?: 0L, syncedDaySecs))
+                }
+                st.copy(
+                    referral = st.referral.copy(
+                        timeUsageWalletBalance = wallets.first,
+                        timer = st.referral.timer.copy(
+                            todayActiveSeconds = if (isForCurrentToday) maxOf(st.todayActiveSeconds, syncedDaySecs) else st.todayActiveSeconds,
+                            todayPaidSeconds = if (isForCurrentToday) maxOf(st.todayPaidSeconds, syncedPaidSecs) else st.todayPaidSeconds,
+                            myTotalActiveSeconds = nextTotal,
+                            myDailyActiveSecondsMap = nextMap,
+                            timeUsageTotalEarnedInr = maxOf(st.timeUsageTotalEarnedInr, wallets.second)
                         )
                     )
-                }
-
-                // Also sync to `referrals/{uid}` if this user was referred, then evaluate Stage 2 bonus
-                val refSnap = referralRef.get().await()
-                if (refSnap.exists()) {
-                    val syncedTotalSecs = maxOf(_uiState.value.myTotalActiveSeconds, localTotalSecs, syncedDaySecs)
-                    referralRef.set(
-                        mapOf(
-                            "activeDates" to FieldValue.arrayUnion(dateKey),
-                            "dailyActiveSeconds" to mapOf(dateKey to syncedDaySecs),
-                            "totalActiveSeconds" to syncedTotalSecs,
-                            "totalActiveMinutes" to (syncedTotalSecs / 60L).toInt(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    ).await()
-                    checkAndCreditStage2ReferralBonusIfEligible(uid)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                Log.w("SamajViewModel", "Foreground active-time sync warning: ${t.message}")
+                )
             }
+
+            // Also sync to `referrals/{uid}` if this user was referred, then evaluate Stage 2 bonus
+            val refSnap = referralRef.get().await()
+            if (refSnap.exists()) {
+                val syncedTotalSecs = maxOf(_uiState.value.myTotalActiveSeconds, localTotalSecs, syncedDaySecs)
+                referralRef.set(
+                    mapOf(
+                        "activeDates" to FieldValue.arrayUnion(dateKey),
+                        "dailyActiveSeconds" to mapOf(dateKey to syncedDaySecs),
+                        "totalActiveSeconds" to syncedTotalSecs,
+                        "totalActiveMinutes" to (syncedTotalSecs / 60L).toInt(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+                checkAndCreditStage2ReferralBonusIfEligible(uid)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w("SamajViewModel", "Foreground active-time sync warning (pending kept for retry): ${t.message}")
         }
     }
 
