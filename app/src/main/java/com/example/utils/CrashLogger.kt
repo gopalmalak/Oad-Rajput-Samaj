@@ -841,6 +841,22 @@ object CrashLogger {
             }.take(MAX_MESSAGE_LEN)
             val stackText = throwable?.let { formatStackTrace(it) }?.take(MAX_STACK_LEN).orEmpty()
 
+            // Non-fatal No-Fill या अस्थायी नेटवर्क/DNS घटनाओं को क्रैश/बग काउंटर में न जोड़ें
+            if (errorType.equals("HANDLED", ignoreCase = true)) {
+                val lowerMsg = "$normalizedFeature $cleanScreen $rawMessage".lowercase(Locale.US)
+                val isNonFatalNoFill = (lowerMsg.contains("ad") || lowerMsg.contains("interstitial") ||
+                    lowerMsg.contains("banner") || lowerMsg.contains("native")) &&
+                    (lowerMsg.contains("no fill") || lowerMsg.contains("no-fill") ||
+                        lowerMsg.contains("loadaderror(3)") || lowerMsg.contains("code 3") || lowerMsg.contains("कोड 3"))
+                val isTransientNetwork = lowerMsg.contains("unable to resolve host") ||
+                    lowerMsg.contains("network is unreachable") ||
+                    lowerMsg.contains("no address associated with hostname")
+                if (isNonFatalNoFill || isTransientNetwork) {
+                    Log.d(TAG, "Silent non-fatal skipped [$normalizedFeature]: $rawMessage")
+                    return
+                }
+            }
+
             if (isTestHarnessNoise(
                     throwable = throwable,
                     message = "$cleanScreen $rawMessage",

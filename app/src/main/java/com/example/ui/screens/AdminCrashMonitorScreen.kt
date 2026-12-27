@@ -202,12 +202,8 @@ fun AdminCrashMonitorCard(
     val currentVersionCode = com.example.BuildConfig.VERSION_CODE
     var selectedVersionTab by remember { mutableStateOf("CURRENT") } // "CURRENT", "OLD", "ALL"
 
-    fun isCurrentVersionReport(appVersion: String): Boolean {
-        val parsed = CrashLogger.extractVersionCodeFromAppVersion(appVersion)
-        if (parsed != null) return parsed >= currentVersionCode
-        if (appVersion.isBlank()) return true
-        return appVersion.contains(currentVersionCode.toString())
-    }
+    fun isCurrentVersionReport(appVersion: String): Boolean =
+        CrashMonitorHelper.isCurrentVersionEntry(appVersion, currentVersionCode)
 
     val productionErrorLogs = remember(uiState.appErrorLogs) {
         CrashMonitorHelper.filterProductionErrors(uiState.appErrorLogs)

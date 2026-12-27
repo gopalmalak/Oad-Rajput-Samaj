@@ -504,6 +504,9 @@ class SamajApplication : Application(), ImageLoaderFactory {
                 }
                 .allowRgb565(true)
                 .bitmapConfig(Bitmap.Config.RGB_565)
+                .fetcherDispatcher(Dispatchers.IO)
+                .decoderDispatcher(Dispatchers.IO)
+                .transformationDispatcher(Dispatchers.Default)
                 .respectCacheHeaders(false)
                 .crossfade(150)
                 .build()

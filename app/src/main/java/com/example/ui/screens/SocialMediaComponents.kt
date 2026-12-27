@@ -5700,7 +5700,7 @@ fun ReferAndEarnScreenDialog(
                                     border = BorderStroke(1.dp, if (isForegroundTimerRunning) PrivacyGreen else HeritageGold)
                                 ) {
                                     Text(
-                                        text = if (isForegroundTimerRunning) "● लाइव चालू" else "रुका है",
+                                        text = if (isForegroundTimerRunning) "● Chal raha hai" else "Ruka hai",
                                         color = if (isForegroundTimerRunning) PrivacyGreen else TextMutedBrown,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 10.sp,

@@ -442,6 +442,10 @@ fun OadRajputSamajAppRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                Lifecycle.Event.ON_START -> {
+                    SamajApplication.refreshNetworkQuality(context)
+                    samajViewModel.onAppForegroundStarted()
+                }
                 Lifecycle.Event.ON_RESUME -> {
                     SamajApplication.refreshNetworkQuality(context)
                     samajViewModel.onAppForegroundResumed()

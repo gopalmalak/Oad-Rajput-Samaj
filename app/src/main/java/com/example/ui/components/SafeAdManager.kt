@@ -48,6 +48,7 @@ object SafeAdManager {
 
     private const val CIRCUIT_PREFS_NAME = "samaj_ad_circuit_breaker_prefs"
     private const val KEY_CRASH_COUNT_PREFIX = "ad_crash_count_"
+    private const val KEY_NO_FILL_COUNT_PREFIX = "ad_no_fill_count_"
     private const val KEY_DISABLED_UNTIL_PREFIX = "ad_disabled_until_ms_"
     private const val KEY_LAST_RESET_NONCE = "last_circuit_reset_nonce"
     private const val MAX_ERRORS_BEFORE_TRIP = 3
@@ -598,9 +599,11 @@ object SafeAdManager {
         runCatching {
             val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
             val currentCount = prefs.getInt(KEY_CRASH_COUNT_PREFIX + adType.key, 0)
-            if (currentCount > 0) {
+            val currentNoFill = prefs.getInt(KEY_NO_FILL_COUNT_PREFIX + adType.key, 0)
+            if (currentCount > 0 || currentNoFill > 0) {
                 prefs.edit()
                     .putInt(KEY_CRASH_COUNT_PREFIX + adType.key, 0)
+                    .putInt(KEY_NO_FILL_COUNT_PREFIX + adType.key, 0)
                     .putLong(KEY_DISABLED_UNTIL_PREFIX + adType.key, 0L)
                     .apply()
                 refreshCircuitStatuses(appContext)
@@ -680,7 +683,11 @@ object SafeAdManager {
         val config = _remoteConfigFlow.value
         runCatching {
             val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
-            val countKey = KEY_CRASH_COUNT_PREFIX + adType.key
+            val countKey = if (isSoftSkipNoFill) {
+                KEY_NO_FILL_COUNT_PREFIX + adType.key
+            } else {
+                KEY_CRASH_COUNT_PREFIX + adType.key
+            }
             val disabledKey = KEY_DISABLED_UNTIL_PREFIX + adType.key
             val nextCount = prefs.getInt(countKey, 0) + 1
             val threshold = if (isCrashOrException) MAX_EXCEPTIONS_BEFORE_TRIP else MAX_ERRORS_BEFORE_TRIP
@@ -732,6 +739,7 @@ object SafeAdManager {
             val targets = if (adType != null) listOf(adType) else AdType.entries
             targets.forEach { t ->
                 editor.putInt(KEY_CRASH_COUNT_PREFIX + t.key, 0)
+                editor.putInt(KEY_NO_FILL_COUNT_PREFIX + t.key, 0)
                 editor.putLong(KEY_DISABLED_UNTIL_PREFIX + t.key, 0L)
             }
             editor.apply()
@@ -844,6 +852,17 @@ object SafeAdManager {
                             val rawErr = "कोड ${loadAdError.code}: ${loadAdError.message}"
                             val isInventoryNotice = loadAdError.code == AdRequest.ERROR_CODE_NO_FILL ||
                                 isInventoryOrReviewNotice(rawErr)
+                            if (isNoFillError(loadAdError)) {
+                                // कोड 3 (No fill): बिना error badge के शांत soft-skip/cooldown में रखें
+                                recordNoFillSoftSkip(
+                                    context = appContext,
+                                    adType = AdType.INTERSTITIAL,
+                                    source = "SafeAdManager.testLoadInterstitial",
+                                    message = rawErr
+                                )
+                                onStatusToast?.invoke("ℹ️ AdMob No-Fill (कोड 3) — शांत कूलडाउन सक्रिय")
+                                return
+                            }
                             if (isInventoryNotice) {
                                 onStatusToast?.invoke("ℹ️ AdMob review/inventory pending — Banner fallback active (60 सेकंड बाद पुनः प्रयास होगा)")
                             } else {
@@ -854,7 +873,9 @@ object SafeAdManager {
                                 }
                                 onStatusToast?.invoke("⚠️ टेस्ट-लोड विफल — $reason (60 सेकंड बाद पुनः प्रयास होगा)")
                             }
-                            scheduleInterstitialRetry(appContext, interId)
+                            if (!isCircuitBreakerOpen(appContext, AdType.INTERSTITIAL)) {
+                                scheduleInterstitialRetry(appContext, interId)
+                            }
                         }
                     }
                 )
@@ -878,6 +899,7 @@ object SafeAdManager {
         val now = System.currentTimeMillis()
         return AdType.entries.map { type ->
             val count = prefs.getInt(KEY_CRASH_COUNT_PREFIX + type.key, 0)
+            val noFillCount = prefs.getInt(KEY_NO_FILL_COUNT_PREFIX + type.key, 0)
             val until = prefs.getLong(KEY_DISABLED_UNTIL_PREFIX + type.key, 0L)
             val disabledNow = until > now
             val remainingMin = if (disabledNow) ((until - now + 59_999L) / 60_000L).toInt() else 0
@@ -886,7 +908,8 @@ object SafeAdManager {
                 crashCount = count,
                 disabledUntilMs = until,
                 isDisabledNow = disabledNow,
-                remainingMinutes = remainingMin
+                remainingMinutes = remainingMin,
+                noFillSoftSkipCount = noFillCount
             )
         }
     }

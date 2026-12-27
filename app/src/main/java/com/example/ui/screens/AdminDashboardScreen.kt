@@ -295,9 +295,10 @@ fun AdminDashboardScreen(
                         add("FEMALE_PRIVACY" to "🛡️ महिला सुरक्षा व डिवाइस जांच ($privacyPendingCount)")
                         add("SUSPENDED_APPEALS" to "⛔ सस्पेंड व अपील संदेश (${uiState.suspendedUsersAndAppeals.size})")
                         add("DELETED_RECOVERY" to "🗑️ डिलीट खाते व रिकवरी (${uiState.deletedAccountsForRecovery.size})")
-                        val unresolvedProdErrors = uiState.appErrorLogs.count {
-                            !it.resolved && !com.example.model.CrashMonitorHelper.isTestHarnessNoise(it)
-                        }
+                        val unresolvedProdErrors = com.example.model.CrashMonitorHelper.countUnresolvedCurrentVersionErrors(
+                            logs = uiState.appErrorLogs,
+                            currentVersionCode = com.example.BuildConfig.VERSION_CODE
+                        )
                         add("CRASH_MONITOR" to "🐞 क्रैश व बग ($unresolvedProdErrors)")
                     }
                     add("AD_CONTROL" to "📺 AdMob कंट्रोल")

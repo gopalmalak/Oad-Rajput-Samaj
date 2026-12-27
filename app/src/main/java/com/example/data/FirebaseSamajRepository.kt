@@ -5734,7 +5734,33 @@ class FirebaseSamajRepository(context: Context) {
         val wauFallback = dailyEntries.take(7).sumOf { it.activeUsers }
         val totalActiveSessions = dailyEntries.sumOf { it.activeUsers }
         val totalNewSignups = dailyEntries.sumOf { it.newSignups }
-        val totalCrashes = dailyEntries.sumOf { it.crashCount }
+        val dailyTotalCrashes = dailyEntries.sumOf { it.crashCount }
+        // Dashboard काउंटर और Health Score को एक ही versionCode + No-Fill रहित स्रोत से जोड़ें
+        val filteredCurrentVersionCrashes = runCatching {
+            val mappedErrors = db.collection("app_error_logs")
+                .limit(200)
+                .get()
+                .await()
+                .documents
+                .map { doc ->
+                    com.example.model.AppErrorLogEntry(
+                        id = doc.id,
+                        screenName = doc.str("screenName"),
+                        featureName = doc.str("featureName"),
+                        errorType = doc.str("errorType"),
+                        message = doc.str("message"),
+                        stackTrace = doc.str("stackTrace"),
+                        appVersion = doc.str("appVersion"),
+                        deviceModel = doc.str("deviceModel"),
+                        resolved = doc.boolVal("resolved", false)
+                    )
+                }
+            com.example.model.CrashMonitorHelper.countUnresolvedCurrentVersionErrors(
+                logs = mappedErrors,
+                currentVersionCode = com.example.BuildConfig.VERSION_CODE
+            ).toLong()
+        }.getOrElse { dailyTotalCrashes }
+        val totalCrashes = filteredCurrentVersionCrashes
         val bannerImp = dailyEntries.sumOf { it.bannerImpressions }
         val interstitialImp = dailyEntries.sumOf { it.interstitialImpressions }
         val nativeImp = dailyEntries.sumOf { it.nativeImpressions }

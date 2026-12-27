@@ -393,7 +393,7 @@ object ReelUploadQueueManager {
                 errorMessage = null
             )
         )
-        return scheduleWork(appContext, item.id)
+        return scheduleWork(appContext, item.id, replaceExisting = false)
     }
 
     fun retryItem(context: Context, id: String): Boolean {
@@ -411,7 +411,7 @@ object ReelUploadQueueManager {
                 retryCount = item.retryCount + 1
             )
         )
-        return scheduleWork(appContext, id)
+        return scheduleWork(appContext, id, replaceExisting = true)
     }
 
     fun resumeIncompleteUploads(context: Context) {
@@ -420,14 +420,15 @@ object ReelUploadQueueManager {
         queue.filter { it.status == ReelUploadStatus.PENDING || it.status == ReelUploadStatus.UPLOADING }
             .forEach { item ->
                 if (item.hasValidLocalFile(appContext)) {
-                    scheduleWork(appContext, item.id)
+                    // पहले से चल रहे बैकग्राउंड अपलोड को दोबारा शुरू न करें (deduplicate)
+                    scheduleWork(appContext, item.id, replaceExisting = false)
                 } else {
                     markFailed(appContext, item.id, "स्थानीय वीडियो कॉपी उपलब्ध नहीं है।")
                 }
             }
     }
 
-    private fun scheduleWork(context: Context, id: String): Boolean {
+    private fun scheduleWork(context: Context, id: String, replaceExisting: Boolean = false): Boolean {
         return runCatching {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -438,8 +439,9 @@ object ReelUploadQueueManager {
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
                 .addTag(WORK_TAG)
                 .build()
+            val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(uniqueWorkName(id), ExistingWorkPolicy.REPLACE, request)
+                .enqueueUniqueWork(uniqueWorkName(id), policy, request)
             true
         }.onFailure { t ->
             Log.w(TAG, "WorkManager enqueue warning for $id: ${t.message}")

@@ -273,7 +273,8 @@ data class AdCircuitBreakerStatus(
     val crashCount: Int,
     val disabledUntilMs: Long,
     val isDisabledNow: Boolean,
-    val remainingMinutes: Int
+    val remainingMinutes: Int,
+    val noFillSoftSkipCount: Int = 0
 )
 
 data class AdConfigAuditEntry(

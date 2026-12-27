@@ -1292,6 +1292,8 @@ private fun _AdTypeControlCard(
 
     val isTripped = circuitStatus?.isDisabledNow == true
     val crashCount = circuitStatus?.crashCount ?: 0
+    val noFillCount = circuitStatus?.noFillSoftSkipCount ?: 0
+    val isSoftSkipCooldown = isTripped && crashCount == 0 && noFillCount > 0
     val remainingMin = circuitStatus?.remainingMinutes ?: 0
     val isDnsOrNetworkNotice = !lastLoadError.isNullOrBlank() && (
         SafeAdManager.isDnsOrOfflineNotice(lastLoadError) ||
@@ -1302,8 +1304,8 @@ private fun _AdTypeControlCard(
     val isInventoryNotice = !lastLoadError.isNullOrBlank() && !isDnsOrNetworkNotice &&
         SafeAdManager.isInventoryOrReviewNotice(lastLoadError)
     val borderColor = when {
-        isTripped || (!lastLoadError.isNullOrBlank() && !isInventoryNotice && !isDnsOrNetworkNotice) -> AlertCrimson
-        isInventoryNotice || isDnsOrNetworkNotice -> HeritageGold
+        (isTripped && !isSoftSkipCooldown) || (!lastLoadError.isNullOrBlank() && !isInventoryNotice && !isDnsOrNetworkNotice) -> AlertCrimson
+        isSoftSkipCooldown || isInventoryNotice || isDnsOrNetworkNotice -> HeritageGold
         !masterEnabled || !enabled -> HeritageGold.copy(alpha = 0.55f)
         else -> EmeraldVerified.copy(alpha = 0.7f)
     }
@@ -1334,6 +1336,7 @@ private fun _AdTypeControlCard(
                     )
                     Text(
                         text = when {
+                            isSoftSkipCooldown -> "ℹ️ No-Fill शांत कूलडाउन ($remainingMin मिनट शेष)"
                             isTripped -> "⚠️ सर्किट ब्रेकर सक्रिय ($remainingMin मिनट शेष • एरर: $crashCount)"
                             !masterEnabled -> "मास्टर/सभी नेटवर्क बंद हैं"
                             enabled -> "सक्रिय • InMobi Placement: $inMobiPlacementHint"
@@ -1341,6 +1344,7 @@ private fun _AdTypeControlCard(
                         },
                         fontSize = 11.sp,
                         color = when {
+                            isSoftSkipCooldown -> DeepSaffron
                             isTripped -> AlertCrimson
                             enabled && masterEnabled -> EmeraldVerified
                             else -> TextMutedBrown
@@ -1361,9 +1365,9 @@ private fun _AdTypeControlCard(
 
             if (isTripped || crashCount > 0) {
                 Surface(
-                    color = if (isTripped) AlertCrimson.copy(alpha = 0.08f) else SoftGoldCream,
+                    color = if (isTripped && !isSoftSkipCooldown) AlertCrimson.copy(alpha = 0.08f) else SoftGoldCream,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, if (isTripped) AlertCrimson.copy(alpha = 0.4f) else HeritageGold),
+                    border = BorderStroke(1.dp, if (isTripped && !isSoftSkipCooldown) AlertCrimson.copy(alpha = 0.4f) else HeritageGold),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1373,16 +1377,20 @@ private fun _AdTypeControlCard(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(
-                                imageVector = if (isTripped) Icons.Default.Warning else Icons.Default.CheckCircle,
+                                imageVector = if (isTripped && !isSoftSkipCooldown) Icons.Default.Warning else Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = if (isTripped) AlertCrimson else DeepSaffron,
+                                tint = if (isTripped && !isSoftSkipCooldown) AlertCrimson else DeepSaffron,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isTripped) "स्वतः सुरक्षित बंद • $remainingMin मिनट बाद री-एनेबल होगा" else "दर्ज एरर: $crashCount",
+                                text = when {
+                                    isSoftSkipCooldown -> "No-Fill कूलडाउन • $remainingMin मिनट बाद स्वतः प्रयास होगा"
+                                    isTripped -> "स्वतः सुरक्षित बंद • $remainingMin मिनट बाद री-एनेबल होगा"
+                                    else -> "दर्ज एरर: $crashCount"
+                                },
                                 fontSize = 11.sp,
-                                color = if (isTripped) AlertCrimson else TextDarkBrown,
+                                color = if (isTripped && !isSoftSkipCooldown) AlertCrimson else TextDarkBrown,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }

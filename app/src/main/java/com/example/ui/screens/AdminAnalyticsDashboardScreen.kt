@@ -388,10 +388,21 @@ fun AdminAppHealthRevenueCard(
                 ) {
                     resolvedCircuitStatuses.forEach { status ->
                         val ok = !status.isDisabledNow
+                        val isSoftSkipCooldown = status.isDisabledNow && status.crashCount == 0 && status.noFillSoftSkipCount > 0
+                        val badgeColor = when {
+                            ok -> EmeraldVerified
+                            isSoftSkipCooldown -> WarningAmber
+                            else -> AlertCrimson
+                        }
+                        val badgeBg = when {
+                            ok -> HealthyBg
+                            isSoftSkipCooldown -> WarningBg
+                            else -> CriticalBg
+                        }
                         Surface(
-                            color = if (ok) HealthyBg else CriticalBg,
+                            color = badgeBg,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, if (ok) EmeraldVerified else AlertCrimson),
+                            border = BorderStroke(1.dp, badgeColor),
                             modifier = Modifier.weight(1f)
                         ) {
                             Column(
@@ -399,9 +410,9 @@ fun AdminAppHealthRevenueCard(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Icon(
-                                    imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                                    imageVector = if (ok || isSoftSkipCooldown) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
                                     contentDescription = null,
-                                    tint = if (ok) EmeraldVerified else AlertCrimson,
+                                    tint = badgeColor,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
@@ -412,9 +423,13 @@ fun AdminAppHealthRevenueCard(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = if (ok) "OK (${status.crashCount} err)" else "रुका ${status.remainingMinutes}m",
+                                    text = when {
+                                        ok -> "OK (${status.crashCount} err)"
+                                        isSoftSkipCooldown -> "No-Fill ${status.remainingMinutes}m"
+                                        else -> "रुका ${status.remainingMinutes}m"
+                                    },
                                     fontSize = 9.5.sp,
-                                    color = if (ok) EmeraldVerified else AlertCrimson,
+                                    color = badgeColor,
                                     maxLines = 1
                                 )
                             }

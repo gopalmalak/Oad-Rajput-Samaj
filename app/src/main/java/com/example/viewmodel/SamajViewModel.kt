@@ -1081,9 +1081,10 @@ class SamajViewModel : ViewModel() {
         bindProPageDmBridge()
         globalForegroundHook = { foreground ->
             if (foreground) {
+                onAppForegroundStarted()
                 onAppForegroundResumed()
             } else {
-                onAppForegroundPaused()
+                onAppBackgroundStopped()
             }
         }
     }
@@ -14995,10 +14996,23 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    fun onAppForegroundStarted() {
+        isAppInForeground = true
+        val uid = activeSignedInUid()
+        if (uid.isNotBlank()) {
+            UserPresenceLiveBridge.setCurrentUserUid(uid)
+            if (lastWrittenPresenceOnline != true || presenceHeartbeatJob?.isActive != true) {
+                startPresenceHeartbeat(uid)
+            }
+        }
+    }
+
     fun onAppBackgroundStopped() {
         isAppInForeground = false
         presenceHeartbeatJob?.cancel()
         presenceHeartbeatJob = null
+        // ON_STOP / ऐप बंद होने पर Refer टाइमर तुरंत रोकें और बचे हुए pending seconds सेव/फ्लश करें
+        pauseReferTimerAndFlushPending()
         val uid = activeSignedInUid()
         if (uid.isNotBlank()) {
             writeUserPresenceToFirestore(uid = uid, isOnline = false, force = false)
@@ -15025,14 +15039,14 @@ class SamajViewModel : ViewModel() {
         if (uid.isBlank()) return
         val ctx = appContextRef ?: return
         val nowMs = System.currentTimeMillis()
-        // Deduplicate rapid identical offline writes (e.g., onPause immediately followed by onStop)
+        // एक ही तरह की लगातार offline राइट को रोकें ताकि डुप्लीकेट राइट न हों
         if (!force && !isOnline && lastWrittenPresenceOnline == false && (nowMs - lastWrittenPresenceAtMillis) < 3_000L) {
             return
         }
         lastWrittenPresenceOnline = isOnline
         lastWrittenPresenceAtMillis = nowMs
 
-        // Optimistically update bridge & currentUser so own Profile pill reacts instantaneously
+        // लोकल StateFlow व लाइव ब्रिज तुरंत अपडेट करें ताकि Profile/Chat UI बिना देरी के सिंक हो
         UserPresenceLiveBridge.updateSingleUser(uid = uid, isOnline = isOnline, lastSeen = nowMs)
         latestPresenceByUid = latestPresenceByUid.toMutableMap().apply {
             put(uid, UserPresenceEntry(uid = uid, isOnline = isOnline, lastSeen = nowMs))
@@ -15049,6 +15063,7 @@ class SamajViewModel : ViewModel() {
 
         val db = runCatching { FirebaseSamajRepository.getFirestoreInstance(ctx) }.getOrNull() ?: return
         val userRef = db.collection("users").document(uid)
+        // firestore.rules के अनुसार lastSeen numeric(int) और updatedAt serverTimestamp() सुरक्षित रूप से लिखें
         val payload = mapOf<String, Any>(
             "isOnline" to isOnline,
             "lastSeen" to nowMs,
@@ -15057,7 +15072,8 @@ class SamajViewModel : ViewModel() {
         runCatching {
             userRef.update(payload)
                 .addOnFailureListener { err ->
-                    Log.w("SamajViewModel", "Presence update skipped for $uid: ${err.message}")
+                    // राइट विफल होने पर केवल शांत लॉग करें और लोकल लाइव स्थिति को stale Offline न बनाएं
+                    Log.d("SamajViewModel", "Presence write skipped safely for $uid: ${err.message}")
                 }
         }
     }
@@ -15072,50 +15088,89 @@ class SamajViewModel : ViewModel() {
                     return@addSnapshotListener
                 }
                 if (snapshot == null) return@addSnapshotListener
-                val presenceMap = LinkedHashMap<String, UserPresenceEntry>(snapshot.documents.size)
-                for (doc in snapshot.documents) {
-                    if (doc.getBoolean("isDeleted") == true || doc.getBoolean("deleted") == true) continue
-                    val resolvedUid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
-                    val onlineFlag = doc.getBoolean("isOnline") ?: false
-                    val lastSeenMs = (doc.get("lastSeen") as? Number)?.toLong() ?: 0L
-                    presenceMap[resolvedUid] = UserPresenceEntry(
-                        uid = resolvedUid,
-                        isOnline = onlineFlag,
-                        lastSeen = lastSeenMs
-                    )
-                }
-                latestPresenceByUid = presenceMap
-                UserPresenceLiveBridge.publishPresenceMap(presenceMap)
+                val activeUid = activeSignedInUid()
+                val inForeground = isAppInForeground
+                val writtenAtMs = lastWrittenPresenceAtMillis
+                val rawDocs = snapshot.documents
+                // बड़ी users सूची की पार्सिंग को Main thread से हटाकर Default dispatcher पर चलाएँ
+                viewModelScope.launch(Dispatchers.Default) {
+                    val presenceMap = LinkedHashMap<String, UserPresenceEntry>(rawDocs.size)
+                    for (doc in rawDocs) {
+                        if (doc.getBoolean("isDeleted") == true || doc.getBoolean("deleted") == true) continue
+                        val resolvedUid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
+                        val rawOnlineFlag = doc.getBoolean("isOnline") ?: false
+                        val lastSeenMs = (doc.get("lastSeen") as? Number)?.toLong()
+                            ?: runCatching { doc.getTimestamp("lastSeen")?.toDate()?.time }.getOrNull()
+                            ?: 0L
+                        // जब वर्तमान यूज़र foreground में सक्रिय हो तो पुराने/stale false snapshot से Offline ओवरराइट न करें
+                        val onlineFlag = if (inForeground && activeUid.isNotBlank() && resolvedUid == activeUid) {
+                            true
+                        } else {
+                            rawOnlineFlag
+                        }
+                        val resolvedLastSeen = if (inForeground && activeUid.isNotBlank() && resolvedUid == activeUid) {
+                            maxOf(lastSeenMs, writtenAtMs)
+                        } else {
+                            lastSeenMs
+                        }
+                        presenceMap[resolvedUid] = UserPresenceEntry(
+                            uid = resolvedUid,
+                            isOnline = onlineFlag,
+                            lastSeen = resolvedLastSeen
+                        )
+                    }
+                    latestPresenceByUid = presenceMap
+                    UserPresenceLiveBridge.publishPresenceMap(presenceMap)
 
-                _uiState.update { state ->
-                    val myPresence = presenceMap[state.currentUser.uid]
-                    val nextCurrentUser = if (myPresence != null) {
-                        state.currentUser.copy(isOnline = myPresence.isOnline, lastSeen = myPresence.lastSeen)
-                    } else {
-                        state.currentUser
-                    }
-                    val nextMembers = state.directory.allMembers.map { member ->
-                        val p = presenceMap[member.uid]
-                        if (p != null && (member.isOnline != p.isOnline || member.lastSeen != p.lastSeen)) {
-                            member.copy(isOnline = p.isOnline, lastSeen = p.lastSeen)
+                    _uiState.update { state ->
+                        val myPresence = presenceMap[state.currentUser.uid]
+                        val nextCurrentUser = if (myPresence != null) {
+                            if (state.currentUser.isOnline != myPresence.isOnline || state.currentUser.lastSeen != myPresence.lastSeen) {
+                                state.currentUser.copy(isOnline = myPresence.isOnline, lastSeen = myPresence.lastSeen)
+                            } else {
+                                state.currentUser
+                            }
+                        } else if (inForeground && activeUid.isNotBlank() && state.currentUser.uid == activeUid) {
+                            val targetLastSeen = maxOf(state.currentUser.lastSeen, writtenAtMs)
+                            if (!state.currentUser.isOnline || state.currentUser.lastSeen != targetLastSeen) {
+                                state.currentUser.copy(isOnline = true, lastSeen = targetLastSeen)
+                            } else {
+                                state.currentUser
+                            }
                         } else {
-                            member
+                            state.currentUser
+                        }
+                        var membersChanged = false
+                        val nextMembers = state.directory.allMembers.map { member ->
+                            val p = presenceMap[member.uid]
+                            if (p != null && (member.isOnline != p.isOnline || member.lastSeen != p.lastSeen)) {
+                                membersChanged = true
+                                member.copy(isOnline = p.isOnline, lastSeen = p.lastSeen)
+                            } else {
+                                member
+                            }
+                        }
+                        var roomsChanged = false
+                        val nextRooms = state.chat.chatRooms.map { room ->
+                            val peer = room.peerMember
+                            val p = peer?.let { presenceMap[it.uid] }
+                            if (peer != null && p != null && (peer.isOnline != p.isOnline || peer.lastSeen != p.lastSeen)) {
+                                roomsChanged = true
+                                room.copy(peerMember = peer.copy(isOnline = p.isOnline, lastSeen = p.lastSeen))
+                            } else {
+                                room
+                            }
+                        }
+                        if (nextCurrentUser === state.currentUser && !membersChanged && !roomsChanged) {
+                            state
+                        } else {
+                            state.copy(
+                                currentUser = nextCurrentUser,
+                                directory = if (membersChanged) state.directory.copy(allMembers = nextMembers) else state.directory,
+                                chat = if (roomsChanged) state.chat.copy(chatRooms = nextRooms) else state.chat
+                            )
                         }
                     }
-                    val nextRooms = state.chat.chatRooms.map { room ->
-                        val peer = room.peerMember
-                        val p = peer?.let { presenceMap[it.uid] }
-                        if (peer != null && p != null && (peer.isOnline != p.isOnline || peer.lastSeen != p.lastSeen)) {
-                            room.copy(peerMember = peer.copy(isOnline = p.isOnline, lastSeen = p.lastSeen))
-                        } else {
-                            room
-                        }
-                    }
-                    state.copy(
-                        currentUser = nextCurrentUser,
-                        directory = state.directory.copy(allMembers = nextMembers),
-                        chat = state.chat.copy(chatRooms = nextRooms)
-                    )
                 }
             }
     }
@@ -15130,7 +15185,7 @@ class SamajViewModel : ViewModel() {
         val todayKey = ReferralConfig.todayCalendarDateKey()
         val liveUid = activeSignedInUid()
         if (isAppInForeground && foregroundTimerJob?.isActive == true && lastTimerDateKey == todayKey) {
-            if (liveUid.isNotBlank() && presenceHeartbeatJob?.isActive != true) {
+            if (liveUid.isNotBlank() && (lastWrittenPresenceOnline != true || presenceHeartbeatJob?.isActive != true)) {
                 startPresenceHeartbeat(liveUid)
             }
             return
@@ -15139,7 +15194,9 @@ class SamajViewModel : ViewModel() {
         lastTimerDateKey = todayKey
         if (liveUid.isNotBlank()) {
             UserPresenceLiveBridge.setCurrentUserUid(liveUid)
-            startPresenceHeartbeat(liveUid)
+            if (lastWrittenPresenceOnline != true || presenceHeartbeatJob?.isActive != true) {
+                startPresenceHeartbeat(liveUid)
+            }
         }
 
         val cachedTodaySecs = com.example.SamajApplication.getDailyActiveSeconds(ctx, todayKey)
@@ -15256,22 +15313,21 @@ class SamajViewModel : ViewModel() {
      * Stops foreground screen-time ticker strictly on Lifecycle ON_PAUSE/ON_STOP and persists + flushes remaining seconds.
      */
     fun onAppForegroundPaused() {
-        isAppInForeground = false
-        presenceHeartbeatJob?.cancel()
-        presenceHeartbeatJob = null
-        val uid = activeSignedInUid()
-        if (uid.isNotBlank()) {
-            writeUserPresenceToFirestore(uid = uid, isOnline = false, force = false)
-        }
+        pauseReferTimerAndFlushPending()
+    }
+
+    private fun pauseReferTimerAndFlushPending() {
         foregroundTimerJob?.cancel()
         foregroundTimerJob = null
-        _uiState.update { it.copy(
-            referral = it.referral.copy(
-                timer = it.referral.timer.copy(
-                    isForegroundTimerRunning = false
+        _uiState.update {
+            it.copy(
+                referral = it.referral.copy(
+                    timer = it.referral.timer.copy(
+                        isForegroundTimerRunning = false
+                    )
                 )
             )
-        ) }
+        }
 
         val ctx = appContextRef ?: return
         val dateKey = lastTimerDateKey.ifBlank { ReferralConfig.todayCalendarDateKey() }

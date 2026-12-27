@@ -105,8 +105,34 @@ object CrashMonitorHelper {
                 combined.contains("datatransport"))
     }
 
+    fun isAdNoFillNoise(entry: AppErrorLogEntry): Boolean {
+        val msg = "${entry.featureName} ${entry.screenName} ${entry.message}".lowercase(java.util.Locale.US)
+        val isAdEntry = msg.contains("ad") || msg.contains("interstitial") || msg.contains("banner") || msg.contains("native")
+        if (!isAdEntry) return false
+        return msg.contains("no fill") ||
+            msg.contains("no-fill") ||
+            msg.contains("loadaderror(3)") ||
+            msg.contains("error code 3") ||
+            msg.contains("code 3") ||
+            msg.contains("कोड 3")
+    }
+
+    fun isCurrentVersionEntry(appVersion: String, currentVersionCode: Int): Boolean {
+        val parsed = com.example.utils.CrashLogger.extractVersionCodeFromAppVersion(appVersion)
+        if (parsed != null) return parsed >= currentVersionCode
+        if (appVersion.isBlank()) return true
+        return appVersion.contains(currentVersionCode.toString())
+    }
+
     fun filterProductionErrors(logs: List<AppErrorLogEntry>): List<AppErrorLogEntry> =
-        logs.filterNot { isTestHarnessNoise(it) }
+        logs.filterNot { isTestHarnessNoise(it) || isAdNoFillNoise(it) }
+
+    fun countUnresolvedCurrentVersionErrors(
+        logs: List<AppErrorLogEntry>,
+        currentVersionCode: Int
+    ): Int = filterProductionErrors(logs).count { entry ->
+        !entry.resolved && isCurrentVersionEntry(entry.appVersion, currentVersionCode)
+    }
 
     fun groupErrors(logs: List<AppErrorLogEntry>): List<ErrorGroupSummary> {
         return logs
