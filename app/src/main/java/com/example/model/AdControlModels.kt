@@ -84,6 +84,7 @@ data class RemoteAdControlConfig(
     val mediationOrder: List<String> = AdMediationDefaults.MEDIATION_ORDER,
     val testModeEnabled: Boolean = false,
     // Frequency & cooldown controls
+    val startupAdGraceDelaySeconds: Int = 20,
     val autoRecoveryCooldownMinutes: Int = 5,
     val interstitialCooldownSeconds: Int = 60,
     val interstitialClickThreshold: Int = 3,
@@ -136,6 +137,7 @@ data class RemoteAdControlConfig(
         AdType.NATIVE -> inmobiNativePlacementId.trim().ifBlank { AdMediationDefaults.INMOBI_NATIVE_PLACEMENT_ID }
     }
 
+    fun safeStartupDelaySeconds(): Int = startupAdGraceDelaySeconds.coerceIn(0, 300)
     fun safeCooldownMinutes(): Int = autoRecoveryCooldownMinutes.coerceIn(5, 1440)
     fun safeInterstitialCooldownSeconds(): Int = interstitialCooldownSeconds.coerceIn(10, 7200)
     fun safeInterstitialClickThreshold(): Int = interstitialClickThreshold.coerceIn(1, 50)
@@ -162,6 +164,7 @@ data class RemoteAdControlConfig(
         inmobiNativePlacementId = AdMediationDefaults.INMOBI_NATIVE_PLACEMENT_ID,
         mediationOrder = AdMediationDefaults.MEDIATION_ORDER,
         testModeEnabled = false,
+        startupAdGraceDelaySeconds = 20,
         autoRecoveryCooldownMinutes = 5,
         interstitialCooldownSeconds = 60,
         interstitialClickThreshold = 3,
@@ -197,6 +200,7 @@ data class RemoteAdControlConfig(
             put("mediationOrder", JSONArray(mediationOrder.ifEmpty { AdMediationDefaults.MEDIATION_ORDER }))
             put("testModeEnabled", testModeEnabled)
             put("frequency", JSONObject().apply {
+                put("startupAdGraceDelaySeconds", safeStartupDelaySeconds())
                 put("interstitialCooldownSeconds", safeInterstitialCooldownSeconds())
                 put("interstitialClickThreshold", safeInterstitialClickThreshold())
                 put("nativeAdEveryNPosts", safeNativeAdEveryNPosts())
@@ -253,6 +257,7 @@ data class RemoteAdControlConfig(
                     inmobiNativePlacementId = ids?.optString("inmobiNativePlacementId").orEmpty().ifBlank { AdMediationDefaults.INMOBI_NATIVE_PLACEMENT_ID },
                     mediationOrder = parsedOrder,
                     testModeEnabled = root.optBoolean("testModeEnabled", false),
+                    startupAdGraceDelaySeconds = (frequency?.optInt("startupAdGraceDelaySeconds", 20) ?: 20).coerceIn(0, 300),
                     interstitialCooldownSeconds = (frequency?.optInt("interstitialCooldownSeconds", 60) ?: 60).coerceIn(10, 7200),
                     interstitialClickThreshold = (frequency?.optInt("interstitialClickThreshold", 3) ?: 3).coerceIn(1, 50),
                     nativeAdEveryNPosts = (frequency?.optInt("nativeAdEveryNPosts", 5) ?: 5).coerceIn(1, 50),

@@ -768,7 +768,7 @@ fun HomeHistoryScreen(
                         }
                     }
 
-                    if (uiState.isLoadingFeed) {
+                    if (uiState.isLoadingFeed && visiblePosts.isEmpty()) {
                         item {
                             SamajLoadingIndicator(
                                 messageHindi = "समाज फ़ीड लोड हो रहा है...",
@@ -784,6 +784,19 @@ fun HomeHistoryScreen(
                             )
                         }
                     } else {
+                        if (uiState.isLoadingFeed) {
+                            item(key = "feed_refreshing_linear_indicator") {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    color = SaffronPrimary,
+                                    trackColor = CardPureWhite,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(1.5.dp))
+                                )
+                            }
+                        }
 
                         items(
                             items = feedItems,

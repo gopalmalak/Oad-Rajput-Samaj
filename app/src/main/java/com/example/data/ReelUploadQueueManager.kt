@@ -647,43 +647,19 @@ object ReelUploadQueueManager {
                     (item.draftId == normDraftId || item.id == normDraftId)
                 val isSameLocalFile = !effectiveTargetPath.isNullOrBlank() &&
                     itemSafeFile?.canonicalPath == effectiveTargetPath
-                val isSameDraft = clearOwnerStaleFailures &&
-                    item.status != ReelUploadStatus.UPLOADING &&
-                    normOwner.isNotBlank() &&
-                    item.ownerUid == normOwner &&
-                    normTitle.isNotBlank() &&
-                    item.title.trim().equals(normTitle, ignoreCase = true) &&
-                    item.caption.trim().equals(normCaption, ignoreCase = true)
-                val itemTimeKey = titleTimestampFingerprint(
-                    item.ownerUid,
-                    item.title,
-                    item.createdAtMillis.takeIf { it > 0L } ?: item.updatedAtMillis
-                )
-                val isSameTitleTimestamp = clearOwnerStaleFailures &&
-                    item.status != ReelUploadStatus.UPLOADING &&
-                    itemTimeKey.isNotBlank() &&
-                    itemTimeKey in targetTimeKeys
-                val isStaleFailedMissingFile = clearOwnerStaleFailures &&
-                    item.status == ReelUploadStatus.FAILED &&
-                    !item.hasValidLocalFile(appContext)
-                val isStaleOwnerMissingObjectErr = clearOwnerStaleFailures &&
-                    item.status == ReelUploadStatus.FAILED &&
-                    (normOwner.isBlank() || item.ownerUid == normOwner) &&
-                    isStaleMissingFileError(item.errorMessage)
+                val isActiveNow = isUploadActive(item.id)
 
-                val shouldRemove = item.status == ReelUploadStatus.COMPLETED ||
+                val shouldRemove = !isActiveNow && (
+                    item.status == ReelUploadStatus.COMPLETED ||
                     isExactMatch ||
                     isDraftIdMatch ||
-                    isSameLocalFile ||
-                    isSameDraft ||
-                    isSameTitleTimestamp ||
-                    isStaleFailedMissingFile ||
-                    isStaleOwnerMissingObjectErr
+                    isSameLocalFile
+                )
 
                 if (shouldRemove) {
                     idsToCancel.add(item.id)
                     if (deleteLocalFile &&
-                        (isExactMatch || isDraftIdMatch || isSameLocalFile || isSameDraft || isSameTitleTimestamp) &&
+                        (isExactMatch || isDraftIdMatch || isSameLocalFile) &&
                         itemSafeFile != null
                     ) {
                         filesToDelete.add(itemSafeFile)
@@ -702,7 +678,7 @@ object ReelUploadQueueManager {
         }
         _queueFlow.value = updatedList
 
-        // केवल उसी पूर्ण हुए uploadId/मैचिंग स्थानीय कॉपी को सुरक्षित रील फ़ोल्डर से हटाएँ
+        // केवल उसी पूर्ण हुए uploadId/मैचिंग स्थानीय कॉपी को सुरक्षित रील फ़ोल्डर से हटाएँ (सक्रिय अपलोड कभी नहीं)
         filesToDelete.forEach { f ->
             runCatching {
                 if (isInsideManagedReelsDir(appContext, f) && f.exists()) f.delete()
@@ -781,15 +757,17 @@ object ReelUploadQueueManager {
                 val isMissingFileStale = item.status == ReelUploadStatus.FAILED &&
                     (!item.hasValidLocalFile(appContext) || isStaleMissingFileError(item.errorMessage))
 
-                if (item.status == ReelUploadStatus.COMPLETED ||
+                val isActivelyUploading = isUploadActive(item.id)
+                if (!isActivelyUploading && (
+                    item.status == ReelUploadStatus.COMPLETED ||
                     matchesPublishedId ||
                     matchesPublishedDraft ||
                     matchesPublishedTitleTs ||
                     isMissingFileStale
-                ) {
+                )) {
                     changed = true
                     idsToCancel.add(item.id)
-                    if (matchesPublishedId || matchesPublishedDraft || matchesPublishedTitleTs) {
+                    if (matchesPublishedId) {
                         item.resolveSafeLocalFile(appContext)?.let { filesToDelete.add(it) }
                     }
                 } else {

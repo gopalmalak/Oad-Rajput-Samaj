@@ -301,8 +301,11 @@ class ReelUploadWorker(
             Result.success()
         } catch (t: Throwable) {
             val storageEx = t as? StorageException ?: t.cause as? StorageException
+            val isNotFound13010 = storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ||
+                t.message?.contains("-13010") == true ||
+                t.cause?.message?.contains("-13010") == true
             // Idempotent -13010 रिकवरी: यदि यही रील Firestore में पहले से मौजूद है तो एरर के बजाय success करें
-            if (storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND &&
+            if (isNotFound13010 &&
                 ReelUploadQueueManager.checkExistingPublishedReel(applicationContext, item.id)
             ) {
                 ReelUploadQueueManager.markCompletedAndCleanupMatching(
@@ -318,7 +321,7 @@ class ReelUploadWorker(
                     clearOwnerStaleFailures = true,
                     emitCompletionEvent = true
                 )
-                Log.i(TAG, "Recovered -13010 idempotently (reel already published): uploadId=$uploadId")
+                Log.i(TAG, "Recovered -13010 idempotently (reel already published): uploadId=$uploadId bucket=$lastUploadBucket remotePath=$lastUploadLogPath")
                 return@withContext Result.success()
             }
             ReelUploadQueueManager.logStorageError(

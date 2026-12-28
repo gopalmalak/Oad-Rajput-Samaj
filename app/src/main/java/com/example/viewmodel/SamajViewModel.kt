@@ -961,8 +961,14 @@ class SamajViewModel : ViewModel() {
             val normalizedKey = mediaKey.trim()
             val expectedPrefix = if (isOfficial) "official_reel_" else "reel_"
             val existingId = pendingReelUploadId?.takeIf { it.startsWith(expectedPrefix) }
-            if (existingId != null && normalizedKey.isNotBlank() && pendingReelUploadFileKey == normalizedKey) {
-                return existingId
+            if (existingId != null) {
+                val f = pendingLocalVideoFile
+                if (f != null && f.exists() && f.length() > 0L) {
+                    return existingId
+                }
+                if (normalizedKey.isNotBlank() && pendingReelUploadFileKey == normalizedKey) {
+                    return existingId
+                }
             }
             if (context != null && normalizedKey.isNotBlank()) {
                 val queuedMatch = runCatching {
@@ -1993,7 +1999,7 @@ class SamajViewModel : ViewModel() {
                     firebaseAuthPhoneOrEmail = email ?: normalizedAuthPhone.ifBlank { uid }
                 ),
                 loading = state.loading.copy(
-                                                            isLoadingFeed = true,
+                    isLoadingFeed = state.feedContent.posts.isEmpty(),
                     isLoadingDirectory = true,
                     isLoadingEvents = true,
                     isLoadingProfile = true,
@@ -2109,6 +2115,30 @@ class SamajViewModel : ViewModel() {
         attachOfficialAppListeners(uid)
         attachProPageDmAndPrivacyListeners(uid)
         attachPostsListener(repo, uid)
+        // Feed Load Guard: यदि नेटवर्क धीमा हो या Firestore से जवाब में देरी हो तो 4s timeout चलाकर cached/fallback आइटम्स दिखाएँ
+        activeListenerJobs += launchSafeSync {
+            kotlinx.coroutines.delay(4000L)
+            if (_uiState.value.isLoadingFeed) {
+                Log.i("SamajViewModel", "Feed load guard timeout reached (4s): falling back to cached/sample posts")
+                _uiState.update { st ->
+                    val existingPosts = st.feedContent.posts
+                    val fallbackPosts = if (existingPosts.isEmpty()) {
+                        OfficialAppHelper.sortPostsWithPinnedFirst(
+                            posts = com.example.model.SocialSampleRepository.initialPosts,
+                            metaById = st.officialMetaByPostId
+                        )
+                    } else existingPosts
+                    st.copy(
+                        feedContent = st.feedContent.copy(
+                            posts = fallbackPosts
+                        ),
+                        loading = st.loading.copy(
+                            isLoadingFeed = false
+                        )
+                    )
+                }
+            }
+        }
         attachReelsListener(repo, uid)
         attachReelQueueObservers()
         com.example.SamajApplication.onLoadMoreReelsHook = { loadMoreReels() }
@@ -8305,6 +8335,12 @@ class SamajViewModel : ViewModel() {
                             )
                         }
                         currentUploadStage = "E3"
+                        if (!verifiedVideoFile.exists() || verifiedVideoFile.length() <= 0L) {
+                            throw ReelUploadStageException(
+                                "E2",
+                                "वीडियो की स्थानीय फ़ाइल उपलब्ध नहीं है या खाली है। (E2)"
+                            )
+                        }
                         val uploadTask = videoRef.putFile(uploadUri, metadata)
                         uploadTask.addOnProgressListener { snap ->
                             val total = snap.totalByteCount
@@ -8521,7 +8557,10 @@ class SamajViewModel : ViewModel() {
                     ?: t.cause as? com.google.firebase.storage.StorageException
                 val localPathForLog = verifiedVideoCanonicalPath
                     ?: localVideoFileToDeleteOnSuccess?.absolutePath.orEmpty()
-                if (storageEx != null) {
+                val isNotFound13010 = storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND ||
+                    t.message?.contains("-13010") == true ||
+                    t.cause?.message?.contains("-13010") == true
+                if (storageEx != null || isNotFound13010) {
                     com.example.data.ReelUploadQueueManager.logStorageError(
                         tag = "SamajViewModel",
                         uploadId = reelId,
@@ -8533,7 +8572,7 @@ class SamajViewModel : ViewModel() {
                 }
                 // Idempotency guard: यदि -13010 आया और वही reelId/fingerprint पहले से feed या Firestore में मौजूद है,
                 // तो त्रुटि दिखाने के बजाय इसे SUCCESS मानें और UI/queue हार्ड-रीसेट करें।
-                if (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND) {
+                if (isNotFound13010) {
                     val existsInLocalFeed = _uiState.value.reels.any { existing ->
                         val playable = com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(
                             existing.videoUrl.ifBlank { existing.mediaUrl }
@@ -17440,6 +17479,9 @@ class SamajViewModel : ViewModel() {
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
                             .build()
+                        if (!verifiedFile.exists() || verifiedFile.length() <= 0L) {
+                            throw IllegalStateException("वीडियो फ़ाइल उपलब्ध नहीं है या खाली है। (E2)")
+                        }
                         val uploadTask = videoRef.putFile(android.net.Uri.fromFile(verifiedFile), metadata)
                         uploadTask.addOnProgressListener { snap ->
                             val total = snap.totalByteCount
@@ -17663,7 +17705,10 @@ class SamajViewModel : ViewModel() {
             } catch (t: Throwable) {
                 val storageEx = t as? com.google.firebase.storage.StorageException
                     ?: t.cause as? com.google.firebase.storage.StorageException
-                if (storageEx != null) {
+                val isNotFound13010 = storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND ||
+                    t.message?.contains("-13010") == true ||
+                    t.cause?.message?.contains("-13010") == true
+                if (storageEx != null || isNotFound13010) {
                     com.example.data.ReelUploadQueueManager.logStorageError(
                         tag = "SamajViewModel",
                         uploadId = reelId,
@@ -17673,7 +17718,7 @@ class SamajViewModel : ViewModel() {
                         bucket = lastOfficialStorageBucket
                     )
                 }
-                if (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND &&
+                if (isNotFound13010 &&
                     appCtx != null &&
                     com.example.data.ReelUploadQueueManager.checkExistingPublishedReel(appCtx, reelId)
                 ) {

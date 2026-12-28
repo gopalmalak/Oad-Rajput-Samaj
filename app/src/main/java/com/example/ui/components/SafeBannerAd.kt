@@ -154,13 +154,14 @@ fun SafeBannerAd(
             }
         }
 
-        // सामान्य विफलता पर ही कूलडाउन के बाद प्रयास करें; No-Fill (कोड 3) या सर्किट ब्रेकर खुलने पर बार-बार retry loop न चलाएँ
+        // सामान्य विफलता या No-Fill कूलडाउन (35s) के बाद पुनः प्रयास करें (सर्किट ब्रेकर बंद न होने पर)
         LaunchedEffect(hasFailedToLoad, isNoFillPaused, isAllowed, isLifecycleResumed) {
-            if (hasFailedToLoad && !isNoFillPaused && isAllowed && isLifecycleResumed && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
-                val waitMs = maxOf(SafeAdManager.AD_FAILURE_COOLDOWN_MS, SafeAdManager.remainingCooldownMs(resolvedAdUnitId))
+            if ((hasFailedToLoad || isNoFillPaused) && isAllowed && isLifecycleResumed && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
+                val waitMs = if (isNoFillPaused) 35_000L else maxOf(SafeAdManager.AD_FAILURE_COOLDOWN_MS, SafeAdManager.remainingCooldownMs(resolvedAdUnitId))
                 delay(waitMs)
-                if (isAllowed && isLifecycleResumed && !isNoFillPaused && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
+                if (isAllowed && isLifecycleResumed && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
                     hasFailedToLoad = false
+                    isNoFillPaused = false
                     retryTick++
                 }
             }

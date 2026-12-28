@@ -924,11 +924,16 @@ private fun _CreateReelForm(
 
         val isJustCompleted = !isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()
         // जब तक वर्तमान सत्र में नया अपलोड वास्तव में विफल न हो, stale "Object does not exist / रील फ़ाइल उपलब्ध नहीं है" बैनर न दिखाएँ
-        val visibleUploadError = uploadError?.takeIf { err ->
-            val isStaleErr = com.example.data.ReelUploadQueueManager.isStaleMissingFileError(err)
+        // और यदि वही reelId / draft पहले से published मिल जाए तो एरर बैनर बिल्कुल न दिखाएँ
+        val isReelAlreadyPublished = currentSessionUploadId?.let { id ->
+            publishedReelIds.contains(id) || publishedDraftKeys.contains(id)
+        } ?: false
+        val visibleUploadError = if (isReelAlreadyPublished) null else uploadError?.takeIf { err ->
+            val isStaleErr = com.example.data.ReelUploadQueueManager.isStaleMissingFileError(err) ||
+                err.contains("-13010")
             !isStaleErr || (hasAttemptedUploadInSession && pendingRetryCount > 0)
         }
-        val combinedError = if (isJustCompleted) null else (localPrepareError?.takeIf { it.isNotBlank() } ?: visibleUploadError)
+        val combinedError = if (isJustCompleted || isReelAlreadyPublished) null else (localPrepareError?.takeIf { it.isNotBlank() } ?: visibleUploadError)
         if (!combinedError.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(12.dp),

@@ -139,8 +139,14 @@ object SafeAdManager {
     val isStartupDelayElapsedFlow: StateFlow<Boolean> = _isStartupDelayElapsedFlow.asStateFlow()
     private val isStartupTimerScheduled = AtomicBoolean(false)
 
+    fun effectiveStartupDelayMs(): Long {
+        val sec = _remoteConfigFlow.value.safeStartupDelaySeconds()
+        return sec * 1000L
+    }
+
     fun isStartupDelayElapsed(): Boolean {
-        val elapsed = (System.currentTimeMillis() - appSessionStartMs) >= STARTUP_AD_DELAY_MS
+        val delayMs = effectiveStartupDelayMs()
+        val elapsed = delayMs <= 0L || (System.currentTimeMillis() - appSessionStartMs) >= delayMs
         if (elapsed && !_isStartupDelayElapsedFlow.value) {
             _isStartupDelayElapsedFlow.value = true
         }
@@ -150,7 +156,8 @@ object SafeAdManager {
     private fun scheduleStartupDelayGate(appContext: Context) {
         if (isStartupDelayElapsed()) return
         if (!isStartupTimerScheduled.compareAndSet(false, true)) return
-        val remaining = (STARTUP_AD_DELAY_MS - (System.currentTimeMillis() - appSessionStartMs)).coerceAtLeast(1_000L)
+        val delayMs = effectiveStartupDelayMs()
+        val remaining = (delayMs - (System.currentTimeMillis() - appSessionStartMs)).coerceAtLeast(500L)
         mainHandler.postDelayed({
             _isStartupDelayElapsedFlow.value = true
             refreshCircuitStatuses(appContext)
@@ -651,7 +658,7 @@ object SafeAdManager {
 
     /**
      * LoadAdError(3) "No fill" के लिए शांत soft-skip:
-     * बिना क्रैश/गंभीर CrashLogger त्रुटि के केवल सर्किट ब्रेकर कूलडाउन अपडेट करता है।
+     * नेटवर्क में इन्वेंट्री न होने पर शांत कूलडाउन लगाता है बिना सर्किट ब्रेकर ट्रिप किए।
      */
     fun recordNoFillSoftSkip(
         context: Context,
@@ -659,15 +666,22 @@ object SafeAdManager {
         source: String,
         message: String
     ) {
-        recordAdFailureOrCrash(
-            context = context,
-            adType = adType,
-            source = source,
-            message = message,
-            throwable = null,
-            isCrashOrException = false,
-            isSoftSkipNoFill = true
-        )
+        val appContext = context.applicationContext ?: context
+        val resolvedUnitId = when (adType) {
+            AdType.BANNER -> resolveBannerAdUnitId()
+            AdType.INTERSTITIAL -> resolveInterstitialAdUnitId()
+            AdType.NATIVE -> resolveNativeAdUnitId()
+        }
+        if (AdConfig.isValidAdUnitId(resolvedUnitId)) {
+            recordAdFailureCooldownOnly(resolvedUnitId)
+        }
+        runCatching {
+            val prefs = appContext.getSharedPreferences(CIRCUIT_PREFS_NAME, Context.MODE_PRIVATE)
+            val current = prefs.getInt(KEY_NO_FILL_COUNT_PREFIX + adType.key, 0)
+            prefs.edit().putInt(KEY_NO_FILL_COUNT_PREFIX + adType.key, current + 1).apply()
+            refreshCircuitStatuses(appContext)
+        }
+        Log.i(TAG, "No-fill (LoadAdError 3) soft-skip for ${adType.key} at $source: $message")
     }
 
     fun recordAdFailureOrCrash(
@@ -1133,7 +1147,7 @@ object SafeAdManager {
             triggerCompleteOnce()
             return
         }
-        val minGapMs = maxOf(MIN_INTERSTITIAL_GAP_SECONDS, _remoteConfigFlow.value.safeInterstitialCooldownSeconds()) * 1000L
+        val minGapMs = _remoteConfigFlow.value.safeInterstitialCooldownSeconds() * 1000L
         if (lastInterstitialShownAtMs > 0L && (System.currentTimeMillis() - lastInterstitialShownAtMs) < minGapMs) {
             triggerCompleteOnce()
             return
@@ -1149,6 +1163,7 @@ object SafeAdManager {
         }
 
         try {
+            val previousShownAtMs = lastInterstitialShownAtMs
             lastInterstitialShownAtMs = System.currentTimeMillis()
             userClickCount.set(0)
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
@@ -1163,6 +1178,8 @@ object SafeAdManager {
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     Log.w(TAG, "Interstitial failed to show: ${adError.message}")
+                    // विफल शो पर स्टेल लॉकआउट न रखें
+                    lastInterstitialShownAtMs = previousShownAtMs
                     if (adError.code != AdRequest.ERROR_CODE_NO_FILL &&
                         adError.code != AdRequest.ERROR_CODE_NETWORK_ERROR
                     ) {
@@ -1181,6 +1198,8 @@ object SafeAdManager {
             ad.show(activity)
         } catch (t: Throwable) {
             Log.w(TAG, "Interstitial show exception: ${t.message}")
+            // विफल शो पर स्टेल लॉकआउट न रखें
+            lastInterstitialShownAtMs = 0L
             recordAdFailureOrCrash(
                 context = appContext,
                 adType = AdType.INTERSTITIAL,
@@ -1237,12 +1256,11 @@ object SafeAdManager {
 
         val clicks = userClickCount.incrementAndGet()
         val remoteConfig = _remoteConfigFlow.value
-        val cooldownMs = maxOf(MIN_INTERSTITIAL_GAP_SECONDS, remoteConfig.safeInterstitialCooldownSeconds()) * 1000L
+        val cooldownMs = remoteConfig.safeInterstitialCooldownSeconds() * 1000L
         val clickThreshold = remoteConfig.safeInterstitialClickThreshold()
 
         val now = System.currentTimeMillis()
-        // Never show an interstitial immediately on startup; enforce startup delay AND 60s minimum gap.
-        val startupPassed = (now - appSessionStartMs) >= STARTUP_AD_DELAY_MS
+        val startupPassed = isStartupDelayElapsed()
         val cooldownPassed = lastInterstitialShownAtMs == 0L || (now - lastInterstitialShownAtMs) >= cooldownMs
 
         if (!startupPassed || clicks < clickThreshold || !cooldownPassed) {
@@ -1260,6 +1278,7 @@ object SafeAdManager {
         }
 
         try {
+            val previousShownAtMs = lastInterstitialShownAtMs
             lastInterstitialShownAtMs = System.currentTimeMillis()
             userClickCount.set(0)
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
@@ -1274,6 +1293,8 @@ object SafeAdManager {
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     Log.w(TAG, "Interstitial failed to show on transition: ${adError.message}")
+                    // विफल शो पर स्टेल लॉकआउट न रखें
+                    lastInterstitialShownAtMs = previousShownAtMs
                     if (adError.code != AdRequest.ERROR_CODE_NO_FILL &&
                         adError.code != AdRequest.ERROR_CODE_NETWORK_ERROR
                     ) {
@@ -1292,6 +1313,8 @@ object SafeAdManager {
             ad.show(activity)
         } catch (t: Throwable) {
             Log.w(TAG, "Interstitial show exception on transition: ${t.message}")
+            // विफल शो पर स्टेल लॉकआउट न रखें
+            lastInterstitialShownAtMs = 0L
             recordAdFailureOrCrash(
                 context = appContext,
                 adType = AdType.INTERSTITIAL,
