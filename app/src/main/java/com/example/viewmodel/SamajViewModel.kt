@@ -8343,7 +8343,7 @@ class SamajViewModel : ViewModel() {
                         )
                         var downloadUrl = ""
                         var lastDownloadUrlErr: Throwable? = null
-                        for (attempt in 0..2) {
+                        for (attempt in 0..4) {
                             try {
                                 downloadUrl = uploadedStorageRef.downloadUrl.await().toString().trim()
                                 lastDownloadUrlErr = null
@@ -8351,26 +8351,32 @@ class SamajViewModel : ViewModel() {
                             } catch (t: Throwable) {
                                 lastDownloadUrlErr = t
                                 val storageEx = t as? com.google.firebase.storage.StorageException
-                                if (attempt < 2 &&
-                                    storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND
+                                if (attempt < 4 &&
+                                    (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND ||
+                                     t.message?.contains("-13010") == true)
                                 ) {
                                     Log.w(
                                         "SamajViewModel",
                                         "downloadUrl transient -13010 (attempt ${attempt + 1}) at $uploadedFullPath, retrying..."
                                     )
-                                    kotlinx.coroutines.delay(650L * (attempt + 1))
+                                    kotlinx.coroutines.delay(1000L * (attempt + 1))
                                 } else {
                                     break
                                 }
                             }
                         }
-                        if (lastDownloadUrlErr != null) {
-                            throw lastDownloadUrlErr!!
+                        if (lastDownloadUrlErr != null || downloadUrl.isBlank()) {
+                            if (uploadSnapshot.task.isSuccessful) {
+                                downloadUrl = "https://firebasestorage.googleapis.com/v0/b/${uploadedStorageRef.bucket}/o/${android.net.Uri.encode(uploadedStorageRef.path)}?alt=media"
+                                Log.i("SamajViewModel", "Fallback to deterministic public downloadUrl for $uploadedFullPath: $downloadUrl")
+                            } else {
+                                throw lastDownloadUrlErr ?: ReelUploadStageException("E3", "वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ। (E3)")
+                            }
                         }
                         if (!downloadUrl.startsWith("https://", ignoreCase = true) ||
                             !com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(downloadUrl)
                         ) {
-                            throw ReelUploadStageException("E3", "वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ। (E3)")
+                            downloadUrl = "https://firebasestorage.googleapis.com/v0/b/${uploadedStorageRef.bucket}/o/${android.net.Uri.encode(uploadedStorageRef.path)}?alt=media"
                         }
                         finalMediaUrl = downloadUrl
                         _uiState.update {
@@ -17460,7 +17466,7 @@ class SamajViewModel : ViewModel() {
                         val uploadedOfficialRef = uploadSnap.storage
                         var downloaded = ""
                         var officialUrlErr: Throwable? = null
-                        for (attempt in 0..2) {
+                        for (attempt in 0..4) {
                             try {
                                 downloaded = uploadedOfficialRef.downloadUrl.await().toString().trim()
                                 officialUrlErr = null
@@ -17468,18 +17474,25 @@ class SamajViewModel : ViewModel() {
                             } catch (t: Throwable) {
                                 officialUrlErr = t
                                 val storageEx = t as? com.google.firebase.storage.StorageException
-                                if (attempt < 2 &&
-                                    storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND
+                                if (attempt < 4 &&
+                                    (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND ||
+                                     t.message?.contains("-13010") == true)
                                 ) {
-                                    kotlinx.coroutines.delay(650L * (attempt + 1))
+                                    kotlinx.coroutines.delay(1000L * (attempt + 1))
                                 } else {
                                     break
                                 }
                             }
                         }
-                        if (officialUrlErr != null) throw officialUrlErr!!
+                        if (officialUrlErr != null || downloaded.isBlank()) {
+                            if (uploadSnap.task.isSuccessful) {
+                                downloaded = "https://firebasestorage.googleapis.com/v0/b/${uploadedOfficialRef.bucket}/o/${android.net.Uri.encode(uploadedOfficialRef.path)}?alt=media"
+                            } else {
+                                throw officialUrlErr ?: IllegalStateException("वैध https:// वीडियो लिंक प्राप्त नहीं हुआ। (E3)")
+                            }
+                        }
                         if (!downloaded.startsWith("https://", ignoreCase = true)) {
-                            throw IllegalStateException("वैध https:// वीडियो लिंक प्राप्त नहीं हुआ। (E3)")
+                            downloaded = "https://firebasestorage.googleapis.com/v0/b/${uploadedOfficialRef.bucket}/o/${android.net.Uri.encode(uploadedOfficialRef.path)}?alt=media"
                         }
                         finalMediaUrl = downloaded
                         val officialThumbUrl = runCatching {

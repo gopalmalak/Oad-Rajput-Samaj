@@ -148,7 +148,7 @@ class ReelUploadWorker(
             )
             var downloadUrl = ""
             var lastUrlError: Throwable? = null
-            for (attempt in 0..2) {
+            for (attempt in 0..4) {
                 try {
                     downloadUrl = uploadedRef.downloadUrl.await().toString().trim()
                     lastUrlError = null
@@ -156,21 +156,29 @@ class ReelUploadWorker(
                 } catch (t: Throwable) {
                     lastUrlError = t
                     val storageEx = t as? StorageException
-                    if (attempt < 2 && storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND) {
+                    if (attempt < 4 &&
+                        (storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ||
+                         t.message?.contains("-13010") == true)
+                    ) {
                         Log.w(TAG, "Worker downloadUrl transient -13010 at $lastUploadLogPath (attempt ${attempt + 1}), retrying...")
-                        delay(650L * (attempt + 1))
+                        delay(1000L * (attempt + 1))
                     } else {
                         break
                     }
                 }
             }
-            if (lastUrlError != null) {
-                throw lastUrlError!!
+            if (lastUrlError != null || downloadUrl.isBlank()) {
+                if (uploadSnap.task.isSuccessful) {
+                    downloadUrl = "https://firebasestorage.googleapis.com/v0/b/${uploadedRef.bucket}/o/${Uri.encode(uploadedRef.path)}?alt=media"
+                    Log.i(TAG, "Worker fallback to deterministic public downloadUrl for $lastUploadLogPath: $downloadUrl")
+                } else {
+                    throw lastUrlError ?: IllegalStateException("वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ।")
+                }
             }
             if (!downloadUrl.startsWith("https://", ignoreCase = true) ||
                 !ReelUploadQueueManager.isValidPlayableReelUrl(downloadUrl)
             ) {
-                throw IllegalStateException("वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ।")
+                downloadUrl = "https://firebasestorage.googleapis.com/v0/b/${uploadedRef.bucket}/o/${Uri.encode(uploadedRef.path)}?alt=media"
             }
 
             // पहले फ्रेम से थंबनेल बनाकर अपलोड करें (थंबनेल या उसका लिंक फेल होने पर भी रील खाली थंबनेल के साथ आगे बढ़ेगी)
