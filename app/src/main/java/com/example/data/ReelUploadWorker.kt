@@ -47,6 +47,7 @@ class ReelUploadWorker(
 
         var currentStage = "E3"
         var lastUploadLogPath = ""
+        var lastUploadBucket = ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET
         var localFilePathForLog = item.localFilePath
         return@withContext try {
             // Idempotent जाँच: यदि यही रील पहले ही Firestore में मौजूद है तो दोबारा अपलोड न करें
@@ -108,10 +109,20 @@ class ReelUploadWorker(
             val storage = ReelUploadQueueManager.getConfiguredStorage()
             val storagePath = "reels/$uid/${item.id}.mp4"
             val videoRef = storage.reference.child(storagePath)
+            lastUploadBucket = videoRef.bucket
             lastUploadLogPath = "gs://${videoRef.bucket}/${videoRef.path}"
+            if (!localFile.exists() || localFile.length() <= 0L) {
+                Log.w(TAG, "Staging file vanished right before putFile: uploadId=$uploadId localPath=${localFile.absolutePath}")
+                ReelUploadQueueManager.markFailed(
+                    applicationContext,
+                    uploadId,
+                    "स्थानीय वीडियो फ़ाइल अपलोड शुरू होने से पहले उपलब्ध नहीं मिली।"
+                )
+                return@withContext Result.failure()
+            }
             Log.i(
                 TAG,
-                "Worker reel upload START: uploadId=$uploadId remotePath=$lastUploadLogPath localFilePath=${localFile.absolutePath} size=${localFile.length()} attempt=${runAttemptCount + 1}"
+                "Worker reel upload START: uploadId=$uploadId bucket=$lastUploadBucket remotePath=$lastUploadLogPath localPath=${localFile.absolutePath} size=${localFile.length()} attempt=${runAttemptCount + 1}"
             )
             val metadata = StorageMetadata.Builder()
                 .setContentType(item.mimeType.ifBlank { "video/mp4" })
@@ -129,6 +140,7 @@ class ReelUploadWorker(
                 throw IllegalStateException("वीडियो अपलोड अधूरा रह गया।")
             }
             val uploadedRef = uploadSnap.storage
+            lastUploadBucket = uploadedRef.bucket
             lastUploadLogPath = "gs://${uploadedRef.bucket}/${uploadedRef.path}"
             Log.i(
                 TAG,
@@ -306,7 +318,8 @@ class ReelUploadWorker(
                 uploadId = uploadId,
                 remotePath = lastUploadLogPath,
                 localFilePath = localFilePathForLog,
-                error = t
+                error = t,
+                bucket = lastUploadBucket
             )
             val errMsg = if (currentStage == "E4") {
                 val fsEx = t as? FirebaseFirestoreException ?: t.cause as? FirebaseFirestoreException

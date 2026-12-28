@@ -969,6 +969,7 @@ class SamajViewModel : ViewModel() {
                     com.example.data.ReelUploadQueueManager.loadQueue(context).firstOrNull { q ->
                         q.ownerUid == uid &&
                             q.isOfficialAnnouncement == isOfficial &&
+                            q.status != com.example.data.ReelUploadStatus.FAILED &&
                             (q.localFilePath == normalizedKey || runCatching {
                                 java.io.File(q.localFilePath).canonicalPath == normalizedKey
                             }.getOrDefault(false))
@@ -8076,6 +8077,7 @@ class SamajViewModel : ViewModel() {
             var queuedItemId: String? = null
             var currentUploadStage = "E1"
             var lastStorageUploadPath = ""
+            var lastStorageBucket = com.example.data.ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET
             try {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = initialReelMediaType
@@ -8255,9 +8257,31 @@ class SamajViewModel : ViewModel() {
                                 )
                             }
                         }
+                        if (appCtx != null && com.example.data.ReelUploadQueueManager.checkExistingPublishedReel(appCtx, reelId)) {
+                            Log.i("SamajViewModel", "Reel already published on Firestore before putFile: uploadId=$reelId")
+                            uploadSucceeded = true
+                            com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                                context = appCtx,
+                                uploadId = queuedItemId ?: reelId,
+                                draftId = reelId,
+                                localFilePath = verifiedVideoCanonicalPath,
+                                ownerUid = uid,
+                                title = newReel.reelTitleHindi,
+                                caption = newReel.captionHindi,
+                                eventTimestampMillis = System.currentTimeMillis(),
+                                deleteLocalFile = true,
+                                clearOwnerStaleFailures = true,
+                                emitCompletionEvent = true
+                            )
+                            refreshReelFromFirestore(reelId)
+                            resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                            onUploadSuccess(reelId)
+                            return@launch
+                        }
                         val storageInstance = com.example.data.ReelUploadQueueManager.getConfiguredStorage()
                         val storageRelativePath = "reels/$uid/$reelId.mp4"
                         val videoRef = storageInstance.reference.child(storageRelativePath)
+                        lastStorageBucket = videoRef.bucket
                         lastStorageUploadPath = "gs://${videoRef.bucket}/${videoRef.path}"
                         if (!verifiedVideoFile.exists() || verifiedVideoFile.length() <= 0L) {
                             throw ReelUploadStageException(
@@ -8267,7 +8291,7 @@ class SamajViewModel : ViewModel() {
                         }
                         Log.i(
                             "SamajViewModel",
-                            "Reel video upload START: uploadId=$reelId path=$lastStorageUploadPath localFile=${verifiedVideoFile.absolutePath} size=${verifiedVideoFile.length()}"
+                            "Reel video upload START: uploadId=$reelId bucket=$lastStorageBucket remotePath=$lastStorageUploadPath localPath=${verifiedVideoFile.absolutePath} size=${verifiedVideoFile.length()}"
                         )
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
@@ -8311,6 +8335,7 @@ class SamajViewModel : ViewModel() {
                         }
                         val uploadedStorageRef = uploadSnapshot.storage
                         val uploadedFullPath = "gs://${uploadedStorageRef.bucket}/${uploadedStorageRef.path}"
+                        lastStorageBucket = uploadedStorageRef.bucket
                         lastStorageUploadPath = uploadedFullPath
                         Log.i(
                             "SamajViewModel",
@@ -8496,7 +8521,8 @@ class SamajViewModel : ViewModel() {
                         uploadId = reelId,
                         remotePath = lastStorageUploadPath,
                         localFilePath = localPathForLog,
-                        error = t
+                        error = t,
+                        bucket = lastStorageBucket
                     )
                 }
                 // Idempotency guard: यदि -13010 आया और वही reelId/fingerprint पहले से feed या Firestore में मौजूद है,
@@ -8523,7 +8549,7 @@ class SamajViewModel : ViewModel() {
                     if (existsInFirestore) {
                         Log.i(
                             "SamajViewModel",
-                            "Idempotent recovery for -13010: uploadId=$reelId already published, treating as SUCCESS."
+                            "Idempotent recovery for -13010: uploadId=$reelId bucket=$lastStorageBucket remotePath=$lastStorageUploadPath already published, treating as SUCCESS."
                         )
                         uploadSucceeded = true
                         appContextRef?.let { ctx ->
@@ -8541,6 +8567,7 @@ class SamajViewModel : ViewModel() {
                                 emitCompletionEvent = true
                             )
                         }
+                        refreshReelFromFirestore(reelId)
                         resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
                         onUploadSuccess(reelId)
                         return@launch
@@ -17310,6 +17337,7 @@ class SamajViewModel : ViewModel() {
         viewModelScope.launch {
             var localVideoFileToDeleteOnSuccess: java.io.File? = null
             var lastOfficialStoragePath = ""
+            var lastOfficialStorageBucket = com.example.data.ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET
             try {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = when {
@@ -17360,14 +17388,48 @@ class SamajViewModel : ViewModel() {
                         if (!verifiedFile.exists() || verifiedFile.length() <= 0L) {
                             throw IllegalStateException("वीडियो फ़ाइल उपलब्ध नहीं है। कृपया दोबारा चुनें।")
                         }
+                        if (appCtx != null && com.example.data.ReelUploadQueueManager.checkExistingPublishedReel(appCtx, reelId)) {
+                            Log.i("SamajViewModel", "Official reel already published before putFile: uploadId=$reelId")
+                            localVideoFileToDeleteOnSuccess?.let { f ->
+                                if (com.example.data.ReelUploadQueueManager.isInsideManagedReelsDir(appCtx, f)) {
+                                    runCatching { if (f.exists()) f.delete() }
+                                }
+                            }
+                            clearPendingReelSelection(deleteFile = false, forceClear = true)
+                            com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                                context = appCtx,
+                                uploadId = reelId,
+                                draftId = reelId,
+                                ownerUid = uid,
+                                title = cleanTitle,
+                                caption = cleanCaption,
+                                eventTimestampMillis = System.currentTimeMillis(),
+                                deleteLocalFile = true,
+                                clearOwnerStaleFailures = true,
+                                emitCompletionEvent = true
+                            )
+                            refreshReelFromFirestore(reelId)
+                            resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                            _uiState.update { state ->
+                                state.copy(
+                                    adminControl = state.adminControl.copy(
+                                        isPublishingOfficialAnnouncement = false,
+                                        officialAnnouncementStatusMessage = "Reel safaltapoorvak upload ho gayi",
+                                        officialAnnouncementErrorMessage = null
+                                    )
+                                )
+                            }
+                            return@launch
+                        }
                         val storageInstance = com.example.data.ReelUploadQueueManager.getConfiguredStorage()
                         val videoRef = storageInstance.reference
                             .child("reels/$uid/$reelId.mp4")
                         val fullOfficialPath = "gs://${videoRef.bucket}/${videoRef.path}"
+                        lastOfficialStorageBucket = videoRef.bucket
                         lastOfficialStoragePath = fullOfficialPath
                         Log.i(
                             "SamajViewModel",
-                            "Official reel upload START: uploadId=$reelId path=$fullOfficialPath localFile=${verifiedFile.absolutePath} size=${verifiedFile.length()}"
+                            "Official reel upload START: uploadId=$reelId bucket=$lastOfficialStorageBucket remotePath=$fullOfficialPath localPath=${verifiedFile.absolutePath} size=${verifiedFile.length()}"
                         )
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
@@ -17594,14 +17656,15 @@ class SamajViewModel : ViewModel() {
                         uploadId = reelId,
                         remotePath = lastOfficialStoragePath,
                         localFilePath = localVideoFileToDeleteOnSuccess?.absolutePath.orEmpty(),
-                        error = t
+                        error = t,
+                        bucket = lastOfficialStorageBucket
                     )
                 }
                 if (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND &&
                     appCtx != null &&
                     com.example.data.ReelUploadQueueManager.checkExistingPublishedReel(appCtx, reelId)
                 ) {
-                    Log.i("SamajViewModel", "Official reel -13010 idempotent recovery: uploadId=$reelId already published.")
+                    Log.i("SamajViewModel", "Official reel -13010 idempotent recovery: uploadId=$reelId bucket=$lastOfficialStorageBucket remotePath=$lastOfficialStoragePath already published.")
                     localVideoFileToDeleteOnSuccess?.let { f ->
                         if (com.example.data.ReelUploadQueueManager.isInsideManagedReelsDir(appCtx, f)) {
                             runCatching { if (f.exists()) f.delete() }
@@ -17620,6 +17683,7 @@ class SamajViewModel : ViewModel() {
                         clearOwnerStaleFailures = true,
                         emitCompletionEvent = true
                     )
+                    refreshReelFromFirestore(reelId)
                     resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
                     _uiState.update { state ->
                         state.copy(

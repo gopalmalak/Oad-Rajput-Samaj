@@ -310,16 +310,24 @@ class FirebaseSamajRepository(context: Context) {
         val uploadObjId = UUID.randomUUID().toString()
         val remoteRelPath = "$folder/$safeUid/$uploadObjId.jpg"
         var remoteFullPath = remoteRelPath
+        var remoteBucket = ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET
         try {
+            if (localUri.scheme.equals("file", ignoreCase = true)) {
+                val localFile = localUri.path?.let { java.io.File(it) }
+                if (localFile == null || !localFile.exists() || localFile.length() <= 0L) {
+                    throw java.io.FileNotFoundException("स्थानीय मीडिया फ़ाइल उपलब्ध नहीं है: $localUri")
+                }
+            }
             val storage = if (folder.startsWith("reels", ignoreCase = true)) {
                 ReelUploadQueueManager.getConfiguredStorage()
             } else {
                 FirebaseStorage.getInstance()
             }
             val storageRef = storage.reference.child(remoteRelPath)
+            remoteBucket = storageRef.bucket
             remoteFullPath = "gs://${storageRef.bucket}/${storageRef.path}"
-            storageRef.putFile(localUri).await()
-            val downloadUrl = storageRef.downloadUrl.await().toString()
+            val uploadSnap = storageRef.putFile(localUri).await()
+            val downloadUrl = uploadSnap.storage.downloadUrl.await().toString()
             if (downloadUrl.isNotBlank()) {
                 return Result.success(downloadUrl)
             }
@@ -332,7 +340,8 @@ class FirebaseSamajRepository(context: Context) {
                 uploadId = uploadObjId,
                 remotePath = remoteFullPath,
                 localFilePath = localUri.toString(),
-                error = e
+                error = e,
+                bucket = remoteBucket
             )
         }
 
@@ -667,6 +676,9 @@ class FirebaseSamajRepository(context: Context) {
         if (isVideo) {
             val uploadObjId = UUID.randomUUID().toString()
             var remoteFullPath = "$folder/$safeUid/$uploadObjId"
+            var remoteBucket = ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET
+            var stagedTempFile: java.io.File? = null
+            var localLogPath = localUri.toString()
             return try {
                 val resolvedMime = mimeType.takeIf { it.startsWith("video/", ignoreCase = true) } ?: "video/mp4"
                 val ext = when {
@@ -674,18 +686,51 @@ class FirebaseSamajRepository(context: Context) {
                     resolvedMime.contains("3gpp", ignoreCase = true) -> "3gp"
                     else -> "mp4"
                 }
-                val storage = if (folder.startsWith("reels", ignoreCase = true)) {
+                val isReelsFolder = folder.startsWith("reels", ignoreCase = true)
+                val uploadSourceUri: Uri = if (isReelsFolder) {
+                    val existingFile = localUri.takeIf { it.scheme.equals("file", ignoreCase = true) }
+                        ?.path?.let { java.io.File(it) }
+                    val fileToUpload = if (existingFile != null && existingFile.exists() && existingFile.length() > 0L &&
+                        ReelUploadQueueManager.isInsideManagedReelsDir(appContext, existingFile)
+                    ) {
+                        existingFile
+                    } else {
+                        val copied = ReelUploadQueueManager.copyAndValidatePickedVideo(
+                            context = appContext,
+                            sourceUri = localUri,
+                            uploadId = uploadObjId
+                        ).getOrThrow().first
+                        stagedTempFile = copied
+                        copied
+                    }
+                    if (!fileToUpload.exists() || fileToUpload.length() <= 0L) {
+                        throw java.io.FileNotFoundException("वीडियो की स्थानीय फ़ाइल उपलब्ध नहीं है: ${fileToUpload.absolutePath}")
+                    }
+                    localLogPath = fileToUpload.absolutePath
+                    Uri.fromFile(fileToUpload)
+                } else {
+                    if (localUri.scheme.equals("file", ignoreCase = true)) {
+                        val existingFile = localUri.path?.let { java.io.File(it) }
+                        if (existingFile == null || !existingFile.exists() || existingFile.length() <= 0L) {
+                            throw java.io.FileNotFoundException("वीडियो फ़ाइल उपलब्ध नहीं है: $localUri")
+                        }
+                        localLogPath = existingFile.absolutePath
+                    }
+                    localUri
+                }
+                val storage = if (isReelsFolder) {
                     ReelUploadQueueManager.getConfiguredStorage()
                 } else {
                     FirebaseStorage.getInstance()
                 }
                 val storageRef = storage.reference
                     .child("$folder/$safeUid/$uploadObjId.$ext")
+                remoteBucket = storageRef.bucket
                 remoteFullPath = "gs://${storageRef.bucket}/${storageRef.path}"
                 val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                     .setContentType(resolvedMime)
                     .build()
-                val uploadSnap = storageRef.putFile(localUri, metadata).await()
+                val uploadSnap = storageRef.putFile(uploadSourceUri, metadata).await()
                 val downloadUrl = uploadSnap.storage.downloadUrl.await().toString()
                 if (downloadUrl.isNotBlank()) {
                     Result.success(downloadUrl to "VIDEO")
@@ -699,10 +744,17 @@ class FirebaseSamajRepository(context: Context) {
                     tag = "FirebaseSamajRepo",
                     uploadId = uploadObjId,
                     remotePath = remoteFullPath,
-                    localFilePath = localUri.toString(),
-                    error = e
+                    localFilePath = localLogPath,
+                    error = e,
+                    bucket = remoteBucket
                 )
                 Result.failure(IllegalStateException("वीडियो अपलोड नहीं हो सका: ${e.localizedMessage ?: "नेटवर्क जाँचें"}"))
+            } finally {
+                stagedTempFile?.let { temp ->
+                    if (ReelUploadQueueManager.isInsideManagedReelsDir(appContext, temp)) {
+                        runCatching { if (temp.exists()) temp.delete() }
+                    }
+                }
             }
         }
 
@@ -789,6 +841,7 @@ class FirebaseSamajRepository(context: Context) {
 
         val thumbId = "thumb_${UUID.randomUUID()}"
         var remoteThumbPath = "$folder/$safeUid/$thumbId.jpg"
+        var remoteThumbBucket = ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET
         try {
             val storage = if (folder.startsWith("reels", ignoreCase = true)) {
                 ReelUploadQueueManager.getConfiguredStorage()
@@ -797,6 +850,7 @@ class FirebaseSamajRepository(context: Context) {
             }
             val thumbRef = storage.reference
                 .child("$folder/$safeUid/$thumbId.jpg")
+            remoteThumbBucket = thumbRef.bucket
             remoteThumbPath = "gs://${thumbRef.bucket}/${thumbRef.path}"
             val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                 .setContentType("image/jpeg")
@@ -812,7 +866,8 @@ class FirebaseSamajRepository(context: Context) {
                 uploadId = thumbId,
                 remotePath = remoteThumbPath,
                 localFilePath = localUri.toString(),
-                error = e
+                error = e,
+                bucket = remoteThumbBucket
             )
         }
 

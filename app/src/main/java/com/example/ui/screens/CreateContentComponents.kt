@@ -357,6 +357,7 @@ fun CreateContentBottomSheet(
                 1 -> {
                     _CreateReelForm(
                         currentUser = currentUser,
+                        isOfficialMode = isOfficialMode,
                         isUploading = isUploadingReel,
                         uploadProgress = reelUploadProgress,
                         uploadError = reelUploadError,
@@ -580,6 +581,7 @@ private fun _CreateFeedPostForm(
 @Composable
 private fun _CreateReelForm(
     currentUser: SamajMember,
+    isOfficialMode: Boolean = false,
     isUploading: Boolean = false,
     uploadProgress: Float = 0f,
     uploadError: String? = null,
@@ -611,6 +613,7 @@ private fun _CreateReelForm(
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
     var localVideoFile by remember { mutableStateOf<java.io.File?>(null) }
     var selectedVideoContentUri by remember { mutableStateOf<String?>(null) }
+    var currentSessionUploadId by remember { mutableStateOf<String?>(null) }
     var isPreparingVideo by remember { mutableStateOf(false) }
     var localPrepareError by remember { mutableStateOf<String?>(null) }
     var hasAttemptedUploadInSession by remember { mutableStateOf(false) }
@@ -670,6 +673,7 @@ private fun _CreateReelForm(
             selectedReelMediaUri = null
             selectedVideoContentUri = null
             localVideoFile = null
+            currentSessionUploadId = null
             creativeOverlay = MediaCreativeOverlayConfig()
             com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = false, forceClear = true)
             onClearError()
@@ -705,7 +709,9 @@ private fun _CreateReelForm(
                 selectedVideoContentUri = null
                 useMaaJasmaPhoto = false
                 isPreparingVideo = true
-                val pickedUploadId = "reel_${System.currentTimeMillis()}"
+                val uploadPrefix = if (isOfficialMode) "official_reel_" else "reel_"
+                val pickedUploadId = "${uploadPrefix}${System.currentTimeMillis()}"
+                currentSessionUploadId = pickedUploadId
                 coroutineScope.launch {
                     val copyResult = withContext(Dispatchers.IO) {
                         com.example.data.ReelUploadQueueManager.copyAndValidatePickedVideo(
@@ -721,6 +727,7 @@ private fun _CreateReelForm(
                             val canonicalKey = runCatching { copiedFile.canonicalPath }.getOrDefault(copiedFile.absolutePath)
                             localVideoFile = copiedFile
                             selectedVideoContentUri = copiedUri
+                            currentSessionUploadId = pickedUploadId
                             com.example.viewmodel.SamajViewModel.pendingReelUploadId = pickedUploadId
                             com.example.viewmodel.SamajViewModel.pendingReelUploadFileKey = canonicalKey
                             com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = copiedFile
@@ -731,6 +738,7 @@ private fun _CreateReelForm(
                         .onFailure { err ->
                             localVideoFile = null
                             selectedVideoContentUri = null
+                            currentSessionUploadId = null
                             com.example.viewmodel.SamajViewModel.pendingReelUploadId = null
                             com.example.viewmodel.SamajViewModel.pendingReelUploadFileKey = null
                             com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
@@ -743,7 +751,8 @@ private fun _CreateReelForm(
             } else {
                 localVideoFile = null
                 selectedVideoContentUri = null
-                com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = true)
+                currentSessionUploadId = null
+                com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = true, forceClear = true)
                 selectedReelMediaUri = uri.toString()
                 useMaaJasmaPhoto = false
             }
@@ -778,6 +787,7 @@ private fun _CreateReelForm(
                     }
                     localVideoFile = null
                     selectedVideoContentUri = null
+                    currentSessionUploadId = null
                     com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = true, forceClear = true)
                     selectedReelMediaUri = null
                     localPrepareError = null
@@ -962,8 +972,11 @@ private fun _CreateReelForm(
             publishedReelIds,
             publishedDraftKeys,
             publishedTitleTimestampKeys,
+            currentUser.uid,
+            currentSessionUploadId,
             pickerContext
         ) {
+            val activeSessionId = currentSessionUploadId?.trim().orEmpty()
             queuedReelUploads.filter { item ->
                 val fp = com.example.data.ReelUploadQueueManager.draftFingerprint(
                     item.ownerUid,
@@ -979,7 +992,13 @@ private fun _CreateReelForm(
                     (item.draftId.isNotBlank() && item.draftId in publishedReelIds) ||
                     (fp.isNotBlank() && fp in publishedDraftKeys) ||
                     (tsKey.isNotBlank() && tsKey in publishedTitleTimestampKeys)
+                val matchesActiveSession = activeSessionId.isBlank() ||
+                    item.id == activeSessionId ||
+                    item.draftId == activeSessionId
+                val matchesOwner = currentUser.uid.isBlank() || item.ownerUid == currentUser.uid
                 item.status == com.example.data.ReelUploadStatus.FAILED &&
+                    matchesOwner &&
+                    matchesActiveSession &&
                     !alreadyPublished &&
                     !com.example.data.ReelUploadQueueManager.isStaleMissingFileError(item.errorMessage) &&
                     item.hasValidLocalFile(pickerContext)

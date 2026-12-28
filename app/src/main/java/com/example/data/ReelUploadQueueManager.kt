@@ -219,13 +219,17 @@ object ReelUploadQueueManager {
         uploadId: String,
         remotePath: String,
         localFilePath: String,
-        error: Throwable
+        error: Throwable,
+        bucket: String = EXPECTED_STORAGE_BUCKET
     ) {
         val storageEx = error as? StorageException ?: error.cause as? StorageException
         val codeLabel = storageEx?.errorCode?.toString() ?: "N/A"
+        val resolvedBucket = bucket.trim().ifBlank {
+            remotePath.removePrefix("gs://").substringBefore('/').ifBlank { EXPECTED_STORAGE_BUCKET }
+        }
         Log.e(
             tag,
-            "StorageError code=$codeLabel uploadId=$uploadId remotePath=$remotePath localFilePath=$localFilePath msg=${error.localizedMessage ?: error.message}",
+            "StorageError code=$codeLabel uploadId=$uploadId bucket=$resolvedBucket remotePath=$remotePath localPath=$localFilePath msg=${error.localizedMessage ?: error.message}",
             error
         )
     }
@@ -242,7 +246,12 @@ object ReelUploadQueueManager {
         if (cleanId.isBlank()) return false
         return runCatching {
             val db = FirebaseSamajRepository.getFirestoreInstance(context.applicationContext ?: context)
-            val doc = db.collection("reels").document(cleanId).get().await()
+            val docRef = db.collection("reels").document(cleanId)
+            val doc = runCatching {
+                docRef.get(com.google.firebase.firestore.Source.SERVER).await()
+            }.getOrElse {
+                docRef.get().await()
+            }
             if (!doc.exists()) return@runCatching false
             val status = doc.getString("status").orEmpty().trim()
             val videoUrl = doc.getString("videoUrl").orEmpty().trim()
@@ -476,7 +485,8 @@ object ReelUploadQueueManager {
                 uploadId = reelId,
                 remotePath = "gs://$EXPECTED_STORAGE_BUCKET/reels/$uid/${reelId}_thumb.jpg",
                 localFilePath = videoFile.absolutePath,
-                error = t
+                error = t,
+                bucket = EXPECTED_STORAGE_BUCKET
             )
             Log.w(TAG, "थंबनेल बनाना/अपलोड छोड़ दिया गया (रील अपलोड जारी रहेगा): ${t.message}")
         }.getOrDefault("")
@@ -868,14 +878,17 @@ object ReelUploadQueueManager {
     fun resumeIncompleteUploads(context: Context) {
         val appContext = context.applicationContext ?: context
         val queue = loadQueue(appContext)
+        val staleCutoffMs = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
         queue.filter { it.status == ReelUploadStatus.PENDING || it.status == ReelUploadStatus.UPLOADING }
             .forEach { item ->
                 if (isUploadActive(item.id)) return@forEach
-                if (item.hasValidLocalFile(appContext)) {
+                val isExpired = item.updatedAtMillis > 0L && item.updatedAtMillis < staleCutoffMs
+                if (!isExpired && item.hasValidLocalFile(appContext)) {
                     // पहले से चल रहे बैकग्राउंड अपलोड को दोबारा शुरू न करें (deduplicate)
                     scheduleWork(appContext, item.id, replaceExisting = false)
                 } else {
-                    markFailed(appContext, item.id, "स्थानीय वीडियो कॉपी उपलब्ध नहीं है।")
+                    // गायब फ़ाइल या 24 घंटे से पुरानी अधूरी एंट्री को हटाएँ ताकि नए अपलोड में न मिले
+                    markCompletedAndCleanup(appContext, item.id, deleteLocalFile = false)
                 }
             }
     }
