@@ -615,6 +615,8 @@ private fun _CreateReelForm(
     var localPrepareError by remember { mutableStateOf<String?>(null) }
     var hasAttemptedUploadInSession by remember { mutableStateOf(false) }
     val queuedReelUploads by com.example.data.ReelUploadQueueManager.queueFlow.collectAsStateWithLifecycle()
+    val completionEvent by com.example.data.ReelUploadQueueManager.lastCompletionEventFlow.collectAsStateWithLifecycle()
+    var wasUploading by remember { mutableStateOf(isUploading) }
 
     // CreateReelForm खुलते ही stale errorBanner, retryQueueCard व pendingRetryCount हार्ड-रीसेट करें
     LaunchedEffect(pickerContext) {
@@ -653,8 +655,12 @@ private fun _CreateReelForm(
     }
 
     // अपलोड सफल होने पर errorBanner, retryQueueCard, pendingRetryCount व draft state तुरंत साफ़ करें
-    LaunchedEffect(isUploading, uploadProgress, uploadError) {
-        if (!isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()) {
+    LaunchedEffect(completionEvent, isUploading, uploadProgress, uploadError) {
+        val finishedCleanly = wasUploading && !isUploading && uploadError.isNullOrBlank()
+        wasUploading = isUploading
+        val completedByEvent = completionEvent != null
+        val completedByProgress = !isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()
+        if (completedByEvent || completedByProgress || (finishedCleanly && hasAttemptedUploadInSession)) {
             localPrepareError = null
             hasAttemptedUploadInSession = false
             reelTitle = ""
@@ -665,8 +671,11 @@ private fun _CreateReelForm(
             selectedVideoContentUri = null
             localVideoFile = null
             creativeOverlay = MediaCreativeOverlayConfig()
-            com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = false)
+            com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = false, forceClear = true)
             onClearError()
+            if (completedByEvent) {
+                com.example.data.ReelUploadQueueManager.consumeCompletionEvent()
+            }
         }
     }
 
@@ -696,19 +705,24 @@ private fun _CreateReelForm(
                 selectedVideoContentUri = null
                 useMaaJasmaPhoto = false
                 isPreparingVideo = true
+                val pickedUploadId = "reel_${System.currentTimeMillis()}"
                 coroutineScope.launch {
                     val copyResult = withContext(Dispatchers.IO) {
                         com.example.data.ReelUploadQueueManager.copyAndValidatePickedVideo(
                             context = pickerContext,
-                            sourceUri = uri
+                            sourceUri = uri,
+                            uploadId = pickedUploadId
                         )
                     }
                     isPreparingVideo = false
                     copyResult
                         .onSuccess { (copiedFile, _) ->
                             val copiedUri = android.net.Uri.fromFile(copiedFile).toString()
+                            val canonicalKey = runCatching { copiedFile.canonicalPath }.getOrDefault(copiedFile.absolutePath)
                             localVideoFile = copiedFile
                             selectedVideoContentUri = copiedUri
+                            com.example.viewmodel.SamajViewModel.pendingReelUploadId = pickedUploadId
+                            com.example.viewmodel.SamajViewModel.pendingReelUploadFileKey = canonicalKey
                             com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = copiedFile
                             com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = copiedUri
                             selectedReelMediaUri = copiedUri
@@ -717,6 +731,8 @@ private fun _CreateReelForm(
                         .onFailure { err ->
                             localVideoFile = null
                             selectedVideoContentUri = null
+                            com.example.viewmodel.SamajViewModel.pendingReelUploadId = null
+                            com.example.viewmodel.SamajViewModel.pendingReelUploadFileKey = null
                             com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
                             com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = null
                             selectedReelMediaUri = null
@@ -753,17 +769,16 @@ private fun _CreateReelForm(
             },
             onRemoveMediaClick = {
                 if (!isUploading) {
-                    val pendingRoot = com.example.viewmodel.SamajViewModel.getPendingReelsDir(pickerContext).absolutePath
                     localVideoFile?.let { file ->
-                        if (file.absolutePath.startsWith(pendingRoot) ||
+                        val isManaged = com.example.data.ReelUploadQueueManager.isInsideManagedReelsDir(pickerContext, file) ||
                             file.absolutePath.startsWith(pickerContext.cacheDir.absolutePath)
-                        ) {
+                        if (isManaged) {
                             runCatching { if (file.exists()) file.delete() }
                         }
                     }
                     localVideoFile = null
                     selectedVideoContentUri = null
-                    com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = true)
+                    com.example.viewmodel.SamajViewModel.clearPendingReelSelection(deleteFile = true, forceClear = true)
                     selectedReelMediaUri = null
                     localPrepareError = null
                 }
@@ -1083,14 +1098,15 @@ private fun _CreateReelForm(
                     val cleanCaption = reelCaption.trim().ifBlank { "॥ जय माता जसमा ओडन ॥" }
                     val resolvedTrackLabel = creativeOverlay.audioTrackName.ifBlank { "ओरिजिनल ऑडियो" }
                     val currentLocal = localVideoFile
+                        ?: com.example.viewmodel.SamajViewModel.pendingLocalVideoFile
                     val submitUri = when {
                         currentLocal != null && currentLocal.exists() && currentLocal.length() > 0L -> {
                             com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = currentLocal
-                            com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = selectedVideoContentUri
+                            com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri =
+                                selectedVideoContentUri ?: android.net.Uri.fromFile(currentLocal).toString()
                             android.net.Uri.fromFile(currentLocal).toString()
                         }
                         !selectedVideoContentUri.isNullOrBlank() -> {
-                            com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
                             com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = selectedVideoContentUri
                             selectedVideoContentUri
                         }

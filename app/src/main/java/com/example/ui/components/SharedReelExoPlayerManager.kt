@@ -175,8 +175,10 @@ object SharedReelExoPlayerManager {
         isMuted: Boolean = false
     ) {
         val cleanUrl = httpsUrl.trim()
-        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
-            Log.w(TAG, "अमान्य रील URL छोड़ा गया: $cleanUrl")
+        if (!cleanUrl.startsWith("https://", ignoreCase = true) ||
+            !com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(cleanUrl)
+        ) {
+            Log.w(TAG, "अमान्य या खाली रील URL छोड़ा गया: $cleanUrl")
             stopPlayback()
             _state.value = SharedReelPlayerState(
                 activeUrl = cleanUrl,
@@ -241,10 +243,18 @@ object SharedReelExoPlayerManager {
         loop: Boolean = true,
         isMuted: Boolean = false
     ) {
-        val target = fallbackUrl.trim().ifBlank { currentUrl }
-        if (!target.startsWith("https://", ignoreCase = true)) {
-            _state.value = _state.value.copy(
-                activeUrl = target,
+        val candidate = fallbackUrl.trim()
+        val target = when {
+            candidate.startsWith("https://", ignoreCase = true) &&
+                com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(candidate) -> candidate
+            currentUrl.startsWith("https://", ignoreCase = true) &&
+                com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(currentUrl) -> currentUrl
+            else -> ""
+        }
+        if (target.isBlank()) {
+            stopPlayback()
+            _state.value = SharedReelPlayerState(
+                activeUrl = candidate,
                 isBuffering = false,
                 hasError = true,
                 errorMessageHindi = "वीडियो लोड नहीं हो सका। लिंक उपलब्ध नहीं है।"

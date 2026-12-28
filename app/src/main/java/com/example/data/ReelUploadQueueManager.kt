@@ -15,7 +15,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
+import kotlinx.coroutines.tasks.await
 
 enum class ReelUploadStatus {
     PENDING,
@@ -158,11 +162,95 @@ data class PendingReelUploadItem(
 object ReelUploadQueueManager {
     private const val TAG = "ReelUploadQueueManager"
     const val PENDING_REELS_DIR_NAME = "reel_uploads"
+    const val EXPECTED_STORAGE_BUCKET = "oad-rajput-samaj-84053.firebasestorage.app"
     private const val PREFS_NAME = "samaj_reel_upload_queue_prefs"
     private const val KEY_QUEUE_JSON = "pending_reel_uploads_json"
     private const val WORK_TAG = "samaj_reel_upload_work"
     const val KEY_INPUT_UPLOAD_ID = "upload_id"
     private const val TIMESTAMP_BUCKET_MILLIS = 15L * 60L * 1000L
+
+    private val activeUploadIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun tryAcquireUploadLock(uploadId: String): Boolean {
+        val clean = uploadId.trim()
+        if (clean.isBlank()) return false
+        return activeUploadIds.add(clean)
+    }
+
+    fun releaseUploadLock(uploadId: String) {
+        val clean = uploadId.trim()
+        if (clean.isNotBlank()) activeUploadIds.remove(clean)
+    }
+
+    fun isUploadActive(uploadId: String): Boolean {
+        val clean = uploadId.trim()
+        return clean.isNotBlank() && activeUploadIds.contains(clean)
+    }
+
+    fun cancelBackgroundWork(context: Context, uploadId: String) {
+        val clean = uploadId.trim()
+        if (clean.isBlank()) return
+        runCatching {
+            WorkManager.getInstance(context.applicationContext ?: context)
+                .cancelUniqueWork(uniqueWorkName(clean))
+        }
+    }
+
+    /**
+     * app/google-services.json के storage_bucket (oad-rajput-samaj-84053.firebasestorage.app) के साथ
+     * सत्यापित FirebaseStorage इंस्टेंस लौटाता है।
+     */
+    fun getConfiguredStorage(): FirebaseStorage {
+        val defaultStorage = FirebaseStorage.getInstance()
+        val defaultBucket = runCatching { defaultStorage.reference.bucket }.getOrNull().orEmpty().trim()
+        if (defaultBucket.equals(EXPECTED_STORAGE_BUCKET, ignoreCase = true)) {
+            return defaultStorage.apply { maxUploadRetryTimeMillis = 180_000L }
+        }
+        return runCatching {
+            FirebaseStorage.getInstance("gs://$EXPECTED_STORAGE_BUCKET")
+                .apply { maxUploadRetryTimeMillis = 180_000L }
+        }.onFailure { err ->
+            Log.w(TAG, "Storage bucket override fallback (expected=$EXPECTED_STORAGE_BUCKET, default=$defaultBucket): ${err.message}")
+        }.getOrDefault(defaultStorage.apply { maxUploadRetryTimeMillis = 180_000L })
+    }
+
+    fun logStorageError(
+        tag: String,
+        uploadId: String,
+        remotePath: String,
+        localFilePath: String,
+        error: Throwable
+    ) {
+        val storageEx = error as? StorageException ?: error.cause as? StorageException
+        val codeLabel = storageEx?.errorCode?.toString() ?: "N/A"
+        Log.e(
+            tag,
+            "StorageError code=$codeLabel uploadId=$uploadId remotePath=$remotePath localFilePath=$localFilePath msg=${error.localizedMessage ?: error.message}",
+            error
+        )
+    }
+
+    /**
+     * यदि -13010 आए और वही reelId Firestore में पहले ही status="ready" + https:// videoUrl के साथ मौजूद है,
+     * तो डुप्लीकेट एरर दिखाने के बजाय इसे सफल मानने के लिए सत्यापन करें।
+     */
+    suspend fun checkExistingPublishedReel(
+        context: Context,
+        reelId: String
+    ): Boolean {
+        val cleanId = reelId.trim()
+        if (cleanId.isBlank()) return false
+        return runCatching {
+            val db = FirebaseSamajRepository.getFirestoreInstance(context.applicationContext ?: context)
+            val doc = db.collection("reels").document(cleanId).get().await()
+            if (!doc.exists()) return@runCatching false
+            val status = doc.getString("status").orEmpty().trim()
+            val videoUrl = doc.getString("videoUrl").orEmpty().trim()
+                .ifBlank { doc.getString("mediaUrl").orEmpty().trim() }
+            val ready = status.isBlank() || status.equals("ready", ignoreCase = true)
+            ready && videoUrl.startsWith("https://", ignoreCase = true) && isValidPlayableReelUrl(videoUrl)
+        }.getOrDefault(false)
+    }
 
     data class ReelUploadCompletionEvent(
         val uploadId: String,
@@ -205,31 +293,40 @@ object ReelUploadQueueManager {
     const val CACHE_REELS_DIR_NAME = "reels"
 
     fun getQueueDir(context: Context): File {
-        return File(context.applicationContext.cacheDir, CACHE_REELS_DIR_NAME).apply {
+        return File(context.applicationContext.filesDir, PENDING_REELS_DIR_NAME).apply {
             if (!exists()) mkdirs()
         }
     }
 
+    fun getStagingFileForUpload(context: Context, uploadId: String, ext: String = "mp4"): File {
+        val safeId = uploadId.trim().replace(Regex("[^a-zA-Z0-9_.-]"), "_").ifBlank {
+            "reel_${System.currentTimeMillis()}"
+        }
+        val safeExt = ext.trim().lowercase().takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
+        return File(getQueueDir(context), "$safeId.$safeExt")
+    }
+
     /**
-     * क्या यह फ़ाइल ऐप के सुरक्षित रील फ़ोल्डर (cacheDir/reels/ या पुराना filesDir/reel_uploads/) में है?
+     * क्या यह फ़ाइल ऐप के सुरक्षित रील फ़ोल्डर (filesDir/reel_uploads/ या पुराना cacheDir/reels/) में है?
      */
     fun isInsideManagedReelsDir(context: Context, file: File): Boolean {
         return runCatching {
             val canonical = file.canonicalFile
-            val cacheReelsRoot = File(context.applicationContext.cacheDir, CACHE_REELS_DIR_NAME).canonicalFile
-            val legacyPendingRoot = File(context.applicationContext.filesDir, PENDING_REELS_DIR_NAME).canonicalFile
-            canonical.path.startsWith(cacheReelsRoot.path + File.separator) ||
-                canonical.path.startsWith(legacyPendingRoot.path + File.separator)
+            val durableRoot = File(context.applicationContext.filesDir, PENDING_REELS_DIR_NAME).canonicalFile
+            val legacyCacheRoot = File(context.applicationContext.cacheDir, CACHE_REELS_DIR_NAME).canonicalFile
+            canonical.path.startsWith(durableRoot.path + File.separator) ||
+                canonical.path.startsWith(legacyCacheRoot.path + File.separator)
         }.getOrDefault(false)
     }
 
     /**
-     * गैलरी से वीडियो चुनते ही तुरंत ContentResolver से cacheDir/reels/ में असली फ़ाइल कॉपी करें
-     * और जांचें कि फाइल मौजूद है, साइज > 0 है और mimeType "video/" से शुरू होता है।
+     * गैलरी से वीडियो चुनते ही तुरंत ContentResolver से filesDir/reel_uploads/<uploadId>.mp4 में
+     * असली अपरिवर्तनीय (immutable) फ़ाइल कॉपी करें और जांचें कि फाइल मौजूद है, साइज > 0 है और mimeType "video/" से शुरू होता है।
      */
     fun copyAndValidatePickedVideo(
         context: Context,
         sourceUri: android.net.Uri,
+        uploadId: String? = null,
         maxBytes: Long = 150L * 1024L * 1024L
     ): Result<Pair<File, String>> = runCatching {
         val appContext = context.applicationContext ?: context
@@ -262,13 +359,27 @@ object ReelUploadQueueManager {
             else -> "mp4"
         }
 
-        val reelsCacheDir = getQueueDir(appContext)
-        val destFile = File(reelsCacheDir, "reel_${System.currentTimeMillis()}.$ext")
-        val inputStream = appContext.contentResolver.openInputStream(sourceUri)
-            ?: throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया गैलरी से दूसरा वीडियो चुनें।")
+        val resolvedUploadId = uploadId?.trim().takeIf { !it.isNullOrBlank() }
+            ?: "reel_${System.currentTimeMillis()}"
+        val destFile = getStagingFileForUpload(appContext, resolvedUploadId, ext)
+        // यदि वही फाइल पहले ही सही से स्टैज्ड है तो उसे दोबारा न लिखें
+        if (sourceUri.scheme.equals("file", ignoreCase = true) &&
+            sourceUri.path?.let { runCatching { File(it).canonicalPath == destFile.canonicalPath }.getOrDefault(false) } == true &&
+            destFile.exists() && destFile.length() > 0L
+        ) {
+            return@runCatching destFile to resolvedMime
+        }
+
+        val tempFile = File(getQueueDir(appContext), "${resolvedUploadId}.part")
+        val inputStream = if (sourceUri.scheme.equals("file", ignoreCase = true)) {
+            val path = sourceUri.path.orEmpty()
+            if (path.isNotBlank()) java.io.FileInputStream(File(path)) else null
+        } else {
+            appContext.contentResolver.openInputStream(sourceUri)
+        } ?: throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया गैलरी से दूसरा वीडियो चुनें।")
 
         inputStream.use { input ->
-            java.io.FileOutputStream(destFile).use { output ->
+            java.io.FileOutputStream(tempFile).use { output ->
                 val buffer = ByteArray(64 * 1024)
                 var totalBytes = 0L
                 while (true) {
@@ -276,13 +387,23 @@ object ReelUploadQueueManager {
                     if (read <= 0) break
                     totalBytes += read
                     if (totalBytes > maxBytes) {
-                        runCatching { destFile.delete() }
+                        runCatching { tempFile.delete() }
                         throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
                     }
                     output.write(buffer, 0, read)
                 }
                 output.flush()
             }
+        }
+
+        if (!tempFile.exists() || tempFile.length() <= 0L) {
+            runCatching { tempFile.delete() }
+            throw IllegalStateException("वीडियो कॉपी अधूरी रही या फ़ाइल खाली है। कृपया दूसरा वीडियो चुनें।")
+        }
+        if (destFile.exists()) runCatching { destFile.delete() }
+        if (!tempFile.renameTo(destFile)) {
+            tempFile.copyTo(destFile, overwrite = true)
+            runCatching { tempFile.delete() }
         }
 
         if (!destFile.exists() || destFile.length() <= 0L) {
@@ -293,6 +414,7 @@ object ReelUploadQueueManager {
             runCatching { destFile.delete() }
             throw IllegalArgumentException("चयनित फ़ाइल वैध वीडियो (video/*) नहीं है।")
         }
+        Log.i(TAG, "Staged reel video: uploadId=$resolvedUploadId localFilePath=${destFile.absolutePath} bytes=${destFile.length()}")
         destFile to resolvedMime
     }
 
@@ -336,16 +458,27 @@ object ReelUploadQueueManager {
             runCatching { frame.recycle() }
             if (jpegBytes.isEmpty()) return@runCatching ""
 
-            val thumbRef = com.google.firebase.storage.FirebaseStorage.getInstance().reference
+            val thumbRef = getConfiguredStorage().reference
                 .child("reels/$uid/${reelId}_thumb.jpg")
+            val remoteThumbPath = "gs://${thumbRef.bucket}/${thumbRef.path}"
             val meta = com.google.firebase.storage.StorageMetadata.Builder()
                 .setContentType("image/jpeg")
                 .build()
             val snap = com.google.android.gms.tasks.Tasks.await(thumbRef.putBytes(jpegBytes, meta))
             val url = com.google.android.gms.tasks.Tasks.await(snap.storage.downloadUrl).toString().trim()
-            if (url.startsWith("https://", ignoreCase = true)) url else ""
+            if (url.startsWith("https://", ignoreCase = true)) url else {
+                Log.w(TAG, "Thumbnail downloadUrl invalid for uploadId=$reelId remotePath=$remoteThumbPath")
+                ""
+            }
         }.onFailure { t ->
-            Log.w(TAG, "थमबनेल बनाना/अपलोड छोड़ दिया गया (रील अपलोड जारी रहेगा): ${t.message}")
+            logStorageError(
+                tag = TAG,
+                uploadId = reelId,
+                remotePath = "gs://$EXPECTED_STORAGE_BUCKET/reels/$uid/${reelId}_thumb.jpg",
+                localFilePath = videoFile.absolutePath,
+                error = t
+            )
+            Log.w(TAG, "थंबनेल बनाना/अपलोड छोड़ दिया गया (रील अपलोड जारी रहेगा): ${t.message}")
         }.getOrDefault("")
     }
 
@@ -692,6 +825,10 @@ object ReelUploadQueueManager {
 
     fun enqueueBackgroundUpload(context: Context, item: PendingReelUploadItem): Boolean {
         val appContext = context.applicationContext ?: context
+        if (isUploadActive(item.id)) {
+            Log.i(TAG, "Single-flight guard: skipping duplicate enqueue for active uploadId=${item.id}")
+            return true
+        }
         if (!item.hasValidLocalFile(appContext)) {
             markFailed(appContext, item.id, "स्थानीय वीडियो कॉपी उपलब्ध नहीं है। कृपया गैलरी से दोबारा चुनें।")
             return false
@@ -708,6 +845,10 @@ object ReelUploadQueueManager {
 
     fun retryItem(context: Context, id: String): Boolean {
         val appContext = context.applicationContext ?: context
+        if (isUploadActive(id)) {
+            Log.i(TAG, "Single-flight guard: uploadId=$id already active, skipping duplicate Retry work")
+            return true
+        }
         val item = getItem(appContext, id) ?: return false
         if (!item.hasValidLocalFile(appContext)) {
             markFailed(appContext, id, "स्थानीय वीडियो कॉपी समाप्त हो गई है। कृपया गैलरी से दोबारा चुनें।")
@@ -729,6 +870,7 @@ object ReelUploadQueueManager {
         val queue = loadQueue(appContext)
         queue.filter { it.status == ReelUploadStatus.PENDING || it.status == ReelUploadStatus.UPLOADING }
             .forEach { item ->
+                if (isUploadActive(item.id)) return@forEach
                 if (item.hasValidLocalFile(appContext)) {
                     // पहले से चल रहे बैकग्राउंड अपलोड को दोबारा शुरू न करें (deduplicate)
                     scheduleWork(appContext, item.id, replaceExisting = false)

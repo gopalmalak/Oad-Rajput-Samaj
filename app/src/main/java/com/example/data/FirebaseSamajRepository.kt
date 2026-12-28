@@ -307,9 +307,17 @@ class FirebaseSamajRepository(context: Context) {
     ): Result<String> {
         val safeUid = uid.ifBlank { "member" }
         var storageError: Exception? = null
+        val uploadObjId = UUID.randomUUID().toString()
+        val remoteRelPath = "$folder/$safeUid/$uploadObjId.jpg"
+        var remoteFullPath = remoteRelPath
         try {
-            val storageRef = FirebaseStorage.getInstance().reference
-                .child("$folder/$safeUid/${UUID.randomUUID()}.jpg")
+            val storage = if (folder.startsWith("reels", ignoreCase = true)) {
+                ReelUploadQueueManager.getConfiguredStorage()
+            } else {
+                FirebaseStorage.getInstance()
+            }
+            val storageRef = storage.reference.child(remoteRelPath)
+            remoteFullPath = "gs://${storageRef.bucket}/${storageRef.path}"
             storageRef.putFile(localUri).await()
             val downloadUrl = storageRef.downloadUrl.await().toString()
             if (downloadUrl.isNotBlank()) {
@@ -319,7 +327,13 @@ class FirebaseSamajRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             storageError = e
-            Log.w("FirebaseSamajRepo", "Storage upload failed for $folder: ${e.message}")
+            ReelUploadQueueManager.logStorageError(
+                tag = "FirebaseSamajRepo",
+                uploadId = uploadObjId,
+                remotePath = remoteFullPath,
+                localFilePath = localUri.toString(),
+                error = e
+            )
         }
 
         if (!allowDataUriFallback) {
@@ -651,6 +665,8 @@ class FirebaseSamajRepository(context: Context) {
             (!mimeType.startsWith("image/", ignoreCase = true) && hasVideoTrackFallback(localUri))
 
         if (isVideo) {
+            val uploadObjId = UUID.randomUUID().toString()
+            var remoteFullPath = "$folder/$safeUid/$uploadObjId"
             return try {
                 val resolvedMime = mimeType.takeIf { it.startsWith("video/", ignoreCase = true) } ?: "video/mp4"
                 val ext = when {
@@ -658,13 +674,19 @@ class FirebaseSamajRepository(context: Context) {
                     resolvedMime.contains("3gpp", ignoreCase = true) -> "3gp"
                     else -> "mp4"
                 }
-                val storageRef = FirebaseStorage.getInstance().reference
-                    .child("$folder/$safeUid/${UUID.randomUUID()}.$ext")
+                val storage = if (folder.startsWith("reels", ignoreCase = true)) {
+                    ReelUploadQueueManager.getConfiguredStorage()
+                } else {
+                    FirebaseStorage.getInstance()
+                }
+                val storageRef = storage.reference
+                    .child("$folder/$safeUid/$uploadObjId.$ext")
+                remoteFullPath = "gs://${storageRef.bucket}/${storageRef.path}"
                 val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                     .setContentType(resolvedMime)
                     .build()
-                storageRef.putFile(localUri, metadata).await()
-                val downloadUrl = storageRef.downloadUrl.await().toString()
+                val uploadSnap = storageRef.putFile(localUri, metadata).await()
+                val downloadUrl = uploadSnap.storage.downloadUrl.await().toString()
                 if (downloadUrl.isNotBlank()) {
                     Result.success(downloadUrl to "VIDEO")
                 } else {
@@ -673,7 +695,13 @@ class FirebaseSamajRepository(context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("FirebaseSamajRepo", "Social video upload failed: ${e.message}")
+                ReelUploadQueueManager.logStorageError(
+                    tag = "FirebaseSamajRepo",
+                    uploadId = uploadObjId,
+                    remotePath = remoteFullPath,
+                    localFilePath = localUri.toString(),
+                    error = e
+                )
                 Result.failure(IllegalStateException("वीडियो अपलोड नहीं हो सका: ${e.localizedMessage ?: "नेटवर्क जाँचें"}"))
             }
         }
@@ -759,19 +787,33 @@ class FirebaseSamajRepository(context: Context) {
             }
         } ?: return ""
 
+        val thumbId = "thumb_${UUID.randomUUID()}"
+        var remoteThumbPath = "$folder/$safeUid/$thumbId.jpg"
         try {
-            val thumbRef = FirebaseStorage.getInstance().reference
-                .child("$folder/$safeUid/thumb_${UUID.randomUUID()}.jpg")
+            val storage = if (folder.startsWith("reels", ignoreCase = true)) {
+                ReelUploadQueueManager.getConfiguredStorage()
+            } else {
+                FirebaseStorage.getInstance()
+            }
+            val thumbRef = storage.reference
+                .child("$folder/$safeUid/$thumbId.jpg")
+            remoteThumbPath = "gs://${thumbRef.bucket}/${thumbRef.path}"
             val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                 .setContentType("image/jpeg")
                 .build()
-            thumbRef.putBytes(jpegBytes, metadata).await()
-            val url = thumbRef.downloadUrl.await().toString()
+            val snap = thumbRef.putBytes(jpegBytes, metadata).await()
+            val url = snap.storage.downloadUrl.await().toString()
             if (url.isNotBlank()) return url
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            Log.w("FirebaseSamajRepo", "Video thumbnail Storage upload fallback: ${e.message}")
+            ReelUploadQueueManager.logStorageError(
+                tag = "FirebaseSamajRepo",
+                uploadId = thumbId,
+                remotePath = remoteThumbPath,
+                localFilePath = localUri.toString(),
+                error = e
+            )
         }
 
         // Storage अपलोड फेल होने पर Base64 data URI नहीं लौटाते; खाली स्ट्रिंग लौटाकर रील बिना थंबनेल के बनने देते हैं।

@@ -11,9 +11,12 @@ import com.example.notifications.SamajNotificationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -36,73 +39,140 @@ class ReelUploadWorker(
         val item = ReelUploadQueueManager.getItem(applicationContext, uploadId)
             ?: return@withContext Result.success()
 
-        val localFile = item.resolveSafeLocalFile(applicationContext)
-        if (localFile == null || !localFile.exists() || localFile.length() <= 0L) {
-            // अनाथ/गायब लोकल फाइल वाली stale एंट्री को कतार से साफ़ करें ताकि झूठा Retry कार्ड न दिखे
-            ReelUploadQueueManager.markCompletedAndCleanupMatching(
-                context = applicationContext,
-                uploadId = uploadId,
-                draftId = item.draftId.ifBlank { item.id },
-                deleteLocalFile = false,
-                clearOwnerStaleFailures = false,
-                emitCompletionEvent = false
-            )
-            Log.w(TAG, "Removed stale queued reel with missing local file: $uploadId")
-            return@withContext Result.failure()
+        // Single-flight guard: यदि डायरेक्ट अपलोड पहले से इसी uploadId पर चल रहा है तो डुप्लीकेट वर्क रोकें
+        if (!ReelUploadQueueManager.tryAcquireUploadLock(uploadId)) {
+            Log.i(TAG, "Single-flight guard: skipping duplicate worker run for uploadId=$uploadId")
+            return@withContext Result.success()
         }
 
-        if (!SamajApplication.ensureFirebaseInitialized(applicationContext)) {
-            ReelUploadQueueManager.markFailed(
-                applicationContext,
-                uploadId,
-                "Firebase प्रारंभ नहीं हो सका। इंटरनेट जाँचकर पुनः प्रयास करें।"
-            )
-            return@withContext if (runAttemptCount < MAX_AUTO_RETRIES) Result.retry() else Result.failure()
-        }
-
-        val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
-        val uid = activeUid.ifBlank { item.ownerUid }
-        if (uid.isBlank() || (activeUid.isNotBlank() && item.ownerUid.isNotBlank() && activeUid != item.ownerUid)) {
-            ReelUploadQueueManager.markFailed(
-                applicationContext,
-                uploadId,
-                "अपलोड पूरा करने के लिए कृपया उसी खाते से साइन-इन करें।"
-            )
-            return@withContext Result.failure()
-        }
-
-        ReelUploadQueueManager.markUploading(applicationContext, uploadId)
-
+        var currentStage = "E3"
+        var lastUploadLogPath = ""
+        var localFilePathForLog = item.localFilePath
         return@withContext try {
-            val storage = FirebaseStorage.getInstance().apply {
-                maxUploadRetryTimeMillis = 180_000L
+            // Idempotent जाँच: यदि यही रील पहले ही Firestore में मौजूद है तो दोबारा अपलोड न करें
+            if (ReelUploadQueueManager.checkExistingPublishedReel(applicationContext, item.id)) {
+                ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                    context = applicationContext,
+                    uploadId = uploadId,
+                    draftId = item.draftId.ifBlank { item.id },
+                    localFilePath = item.localFilePath,
+                    ownerUid = item.ownerUid,
+                    title = item.title,
+                    caption = item.caption,
+                    eventTimestampMillis = item.createdAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    deleteLocalFile = true,
+                    clearOwnerStaleFailures = true,
+                    emitCompletionEvent = true
+                )
+                return@withContext Result.success()
             }
-            val safeExt = item.ext.lowercase().takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
+
+            val localFile = item.resolveSafeLocalFile(applicationContext)
+            localFilePathForLog = localFile?.absolutePath ?: item.localFilePath
+            if (localFile == null || !localFile.exists() || localFile.length() <= 0L) {
+                // Storage SDK कॉल न करें जब स्थानीय फ़ाइल गायब हो
+                Log.w(TAG, "Missing staging file before Storage upload: uploadId=$uploadId localFilePath=$localFilePathForLog")
+                ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                    context = applicationContext,
+                    uploadId = uploadId,
+                    draftId = item.draftId.ifBlank { item.id },
+                    deleteLocalFile = false,
+                    clearOwnerStaleFailures = false,
+                    emitCompletionEvent = false
+                )
+                return@withContext Result.failure()
+            }
+
+            if (!SamajApplication.ensureFirebaseInitialized(applicationContext)) {
+                ReelUploadQueueManager.markFailed(
+                    applicationContext,
+                    uploadId,
+                    "Firebase प्रारंभ नहीं हो सका। इंटरनेट जाँचकर पुनः प्रयास करें।"
+                )
+                return@withContext if (runAttemptCount < MAX_AUTO_RETRIES) Result.retry() else Result.failure()
+            }
+
+            val activeUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
+            val uid = activeUid.ifBlank { item.ownerUid }
+            if (uid.isBlank() || (activeUid.isNotBlank() && item.ownerUid.isNotBlank() && activeUid != item.ownerUid)) {
+                ReelUploadQueueManager.markFailed(
+                    applicationContext,
+                    uploadId,
+                    "अपलोड पूरा करने के लिए कृपया उसी खाते से साइन-इन करें।"
+                )
+                return@withContext Result.failure()
+            }
+
+            ReelUploadQueueManager.markUploading(applicationContext, uploadId)
+
+            val storage = ReelUploadQueueManager.getConfiguredStorage()
             val storagePath = "reels/$uid/${item.id}.mp4"
             val videoRef = storage.reference.child(storagePath)
+            lastUploadLogPath = "gs://${videoRef.bucket}/${videoRef.path}"
+            Log.i(
+                TAG,
+                "Worker reel upload START: uploadId=$uploadId remotePath=$lastUploadLogPath localFilePath=${localFile.absolutePath} size=${localFile.length()} attempt=${runAttemptCount + 1}"
+            )
             val metadata = StorageMetadata.Builder()
                 .setContentType(item.mimeType.ifBlank { "video/mp4" })
                 .build()
 
+            currentStage = "E3"
             val uploadSnap = videoRef.putFile(Uri.fromFile(localFile), metadata).await()
+            if (!uploadSnap.task.isComplete || !uploadSnap.task.isSuccessful) {
+                throw (uploadSnap.error
+                    ?: uploadSnap.task.exception
+                    ?: IllegalStateException("वीडियो अपलोड पूरा नहीं हो सका।"))
+            }
             uploadSnap.error?.let { throw it }
             if (uploadSnap.totalByteCount > 0L && uploadSnap.bytesTransferred < uploadSnap.totalByteCount) {
                 throw IllegalStateException("वीडियो अपलोड अधूरा रह गया।")
             }
-            val downloadUrl = uploadSnap.storage.downloadUrl.await().toString().trim()
+            val uploadedRef = uploadSnap.storage
+            lastUploadLogPath = "gs://${uploadedRef.bucket}/${uploadedRef.path}"
+            Log.i(
+                TAG,
+                "Worker putFile COMPLETE: path=$lastUploadLogPath, bytes=${uploadSnap.bytesTransferred}/${uploadSnap.totalByteCount}"
+            )
+            var downloadUrl = ""
+            var lastUrlError: Throwable? = null
+            for (attempt in 0..2) {
+                try {
+                    downloadUrl = uploadedRef.downloadUrl.await().toString().trim()
+                    lastUrlError = null
+                    break
+                } catch (t: Throwable) {
+                    lastUrlError = t
+                    val storageEx = t as? StorageException
+                    if (attempt < 2 && storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND) {
+                        Log.w(TAG, "Worker downloadUrl transient -13010 at $lastUploadLogPath (attempt ${attempt + 1}), retrying...")
+                        delay(650L * (attempt + 1))
+                    } else {
+                        break
+                    }
+                }
+            }
+            if (lastUrlError != null) {
+                throw lastUrlError!!
+            }
             if (!downloadUrl.startsWith("https://", ignoreCase = true) ||
                 !ReelUploadQueueManager.isValidPlayableReelUrl(downloadUrl)
             ) {
                 throw IllegalStateException("वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ।")
             }
 
-            // पहले फ्रेम से थंबनेल बनाकर अपलोड करें (थंबनेल फेल होने पर भी रील अपलोड नहीं रुकेगा)
-            val thumbnailUrl = ReelUploadQueueManager.extractAndUploadReelThumbnail(
-                videoFile = localFile,
-                uid = uid,
-                reelId = item.id
-            )
+            // पहले फ्रेम से थंबनेल बनाकर अपलोड करें (थंबनेल या उसका लिंक फेल होने पर भी रील खाली थंबनेल के साथ आगे बढ़ेगी)
+            val thumbnailUrl = runCatching {
+                ReelUploadQueueManager.extractAndUploadReelThumbnail(
+                    videoFile = localFile,
+                    uid = uid,
+                    reelId = item.id
+                ).trim().takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty()
+            }.onFailure { thumbErr ->
+                Log.w(TAG, "Worker thumbnail skipped safely for ${item.id}: ${thumbErr.message}")
+            }.getOrDefault("")
 
+            currentStage = "E4"
             if (item.isOfficialAnnouncement) {
                 val db = FirebaseSamajRepository.getFirestoreInstance(applicationContext)
                 val locationMarker = if (item.isPinnedTop) "${item.authorLocation} • PINNED" else item.authorLocation
@@ -210,9 +280,50 @@ class ReelUploadWorker(
             Log.i(TAG, "Background reel upload succeeded: $uploadId")
             Result.success()
         } catch (t: Throwable) {
-            val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() }
-                ?: "नेटवर्क बाधित हुआ — स्थानीय कॉपी सुरक्षित है, कृपया पुनः प्रयास करें।"
-            Log.w(TAG, "Background reel upload failed (attempt=${runAttemptCount + 1}): $errMsg")
+            val storageEx = t as? StorageException ?: t.cause as? StorageException
+            // Idempotent -13010 रिकवरी: यदि यही रील Firestore में पहले से मौजूद है तो एरर के बजाय success करें
+            if (storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND &&
+                ReelUploadQueueManager.checkExistingPublishedReel(applicationContext, item.id)
+            ) {
+                ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                    context = applicationContext,
+                    uploadId = uploadId,
+                    draftId = item.draftId.ifBlank { item.id },
+                    localFilePath = localFilePathForLog,
+                    ownerUid = item.ownerUid,
+                    title = item.title,
+                    caption = item.caption,
+                    eventTimestampMillis = item.createdAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    deleteLocalFile = true,
+                    clearOwnerStaleFailures = true,
+                    emitCompletionEvent = true
+                )
+                Log.i(TAG, "Recovered -13010 idempotently (reel already published): uploadId=$uploadId")
+                return@withContext Result.success()
+            }
+            ReelUploadQueueManager.logStorageError(
+                tag = TAG,
+                uploadId = uploadId,
+                remotePath = lastUploadLogPath,
+                localFilePath = localFilePathForLog,
+                error = t
+            )
+            val errMsg = if (currentStage == "E4") {
+                val fsEx = t as? FirebaseFirestoreException ?: t.cause as? FirebaseFirestoreException
+                val realDetail = if (fsEx != null) {
+                    "${fsEx.code.name}: ${fsEx.localizedMessage ?: "Firestore त्रुटि"}"
+                } else {
+                    t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                }
+                "Firestore में रील सेव नहीं हो सकी ($realDetail)। कृपया पुनः प्रयास करें। (E4)"
+            } else {
+                val realDetail = if (storageEx != null) {
+                    "Code ${storageEx.errorCode}: ${storageEx.localizedMessage ?: "Firebase Storage त्रुटि"}"
+                } else {
+                    t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                }
+                "Storage अपलोड फेल हुआ ($realDetail)। इंटरनेट या अनुमति जाँच कर पुनः प्रयास करें। (E3)"
+            }
             ReelUploadQueueManager.markFailed(
                 context = applicationContext,
                 id = uploadId,
@@ -221,6 +332,8 @@ class ReelUploadWorker(
             )
             // Keep local file in filesDir/reel_uploads/ for manual/automatic retry
             if (runAttemptCount < MAX_AUTO_RETRIES) Result.retry() else Result.failure()
+        } finally {
+            ReelUploadQueueManager.releaseUploadLock(uploadId)
         }
     }
 

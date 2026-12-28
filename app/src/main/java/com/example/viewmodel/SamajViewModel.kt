@@ -938,18 +938,65 @@ class SamajViewModel : ViewModel() {
         var pendingOriginalVideoUri: String? = null
 
         @Volatile
+        var pendingReelUploadId: String? = null
+
+        @Volatile
+        var pendingReelUploadFileKey: String? = null
+
+        @Volatile
         var globalForegroundHook: ((Boolean) -> Unit)? = null
 
         fun getPendingReelsDir(context: android.content.Context): java.io.File {
-            return java.io.File(context.cacheDir, com.example.data.ReelUploadQueueManager.CACHE_REELS_DIR_NAME).apply {
+            return java.io.File(context.applicationContext.filesDir, PENDING_REELS_DIR_NAME).apply {
                 if (!exists()) mkdirs()
             }
         }
 
-        fun clearPendingReelSelection(deleteFile: Boolean = false) {
+        fun resolveOrCreatePendingReelId(
+            context: android.content.Context?,
+            uid: String,
+            mediaKey: String,
+            isOfficial: Boolean = false
+        ): String {
+            val normalizedKey = mediaKey.trim()
+            val expectedPrefix = if (isOfficial) "official_reel_" else "reel_"
+            val existingId = pendingReelUploadId?.takeIf { it.startsWith(expectedPrefix) }
+            if (existingId != null && normalizedKey.isNotBlank() && pendingReelUploadFileKey == normalizedKey) {
+                return existingId
+            }
+            if (context != null && normalizedKey.isNotBlank()) {
+                val queuedMatch = runCatching {
+                    com.example.data.ReelUploadQueueManager.loadQueue(context).firstOrNull { q ->
+                        q.ownerUid == uid &&
+                            q.isOfficialAnnouncement == isOfficial &&
+                            (q.localFilePath == normalizedKey || runCatching {
+                                java.io.File(q.localFilePath).canonicalPath == normalizedKey
+                            }.getOrDefault(false))
+                    }
+                }.getOrNull()
+                if (queuedMatch != null && queuedMatch.id.startsWith(expectedPrefix)) {
+                    pendingReelUploadId = queuedMatch.id
+                    pendingReelUploadFileKey = normalizedKey
+                    return queuedMatch.id
+                }
+            }
+            val createdId = "${expectedPrefix}${System.currentTimeMillis()}"
+            pendingReelUploadId = createdId
+            pendingReelUploadFileKey = normalizedKey.ifBlank { createdId }
+            return createdId
+        }
+
+        fun clearPendingReelSelection(deleteFile: Boolean = false, forceClear: Boolean = false) {
             val f = pendingLocalVideoFile
+            // फ़िल्टर स्क्रीन खुलने, बंद होने या स्क्रीन घूमने पर कॉपी फ़ाइल का रास्ता न हटाएँ;
+            // केवल यूज़र द्वारा मीडिया हटाने (deleteFile = true) या अपलोड सफल होने (forceClear = true) पर ही साफ़ करें।
+            if (!deleteFile && !forceClear && f != null && f.exists() && f.length() > 0L) {
+                return
+            }
             pendingLocalVideoFile = null
             pendingOriginalVideoUri = null
+            pendingReelUploadId = null
+            pendingReelUploadFileKey = null
             if (deleteFile && f != null) {
                 runCatching { if (f.exists()) f.delete() }
             }
@@ -7781,18 +7828,47 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    private class ReelUploadStageException(
+        val errorCode: String,
+        message: String,
+        cause: Throwable? = null
+    ) : IllegalStateException(message, cause)
+
     private fun copyUriToTempVideoFile(
         context: android.content.Context,
         sourceUri: android.net.Uri,
-        ext: String
+        ext: String,
+        uploadId: String? = null
     ): java.io.File? {
         return try {
-            val pendingDir = getPendingReelsDir(context)
             val safeExt = ext.ifBlank { "mp4" }
-            val outFile = java.io.File(pendingDir, "reel_${System.currentTimeMillis()}.$safeExt")
-            val input = context.contentResolver.openInputStream(sourceUri) ?: return null
+            val resolvedId = uploadId?.trim().takeIf { !it.isNullOrBlank() }
+                ?: pendingReelUploadId?.takeIf { it.isNotBlank() }
+                ?: "reel_${System.currentTimeMillis()}"
+            val outFile = com.example.data.ReelUploadQueueManager.getStagingFileForUpload(context, resolvedId, safeExt)
+            if (sourceUri.scheme.equals("file", ignoreCase = true) &&
+                sourceUri.path?.let { runCatching { java.io.File(it).canonicalPath == outFile.canonicalPath }.getOrDefault(false) } == true &&
+                outFile.exists() && outFile.length() > 0L
+            ) {
+                val fullFile = java.io.File(outFile.absolutePath)
+                pendingLocalVideoFile = fullFile
+                pendingOriginalVideoUri = android.net.Uri.fromFile(fullFile).toString()
+                pendingReelUploadId = resolvedId
+                pendingReelUploadFileKey = runCatching { fullFile.canonicalPath }.getOrDefault(fullFile.absolutePath)
+                return fullFile
+            }
+            val partFile = java.io.File(
+                com.example.data.ReelUploadQueueManager.getQueueDir(context),
+                "${resolvedId}.part"
+            )
+            val input = if (sourceUri.scheme.equals("file", ignoreCase = true)) {
+                val path = sourceUri.path.orEmpty()
+                if (path.isNotBlank()) java.io.FileInputStream(java.io.File(path)) else null
+            } else {
+                context.contentResolver.openInputStream(sourceUri)
+            } ?: return null
             input.use { inStream ->
-                java.io.FileOutputStream(outFile).use { outStream ->
+                java.io.FileOutputStream(partFile).use { outStream ->
                     val buffer = ByteArray(64 * 1024)
                     var totalCopied = 0L
                     while (true) {
@@ -7800,7 +7876,7 @@ class SamajViewModel : ViewModel() {
                         if (read <= 0) break
                         totalCopied += read
                         if (totalCopied > 150L * 1024L * 1024L) {
-                            runCatching { outFile.delete() }
+                            runCatching { partFile.delete() }
                             throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
                         }
                         outStream.write(buffer, 0, read)
@@ -7808,8 +7884,22 @@ class SamajViewModel : ViewModel() {
                     outStream.flush()
                 }
             }
+            if (!partFile.exists() || partFile.length() <= 0L) {
+                runCatching { partFile.delete() }
+                return null
+            }
+            if (outFile.exists()) runCatching { outFile.delete() }
+            if (!partFile.renameTo(outFile)) {
+                partFile.copyTo(outFile, overwrite = true)
+                runCatching { partFile.delete() }
+            }
             if (outFile.exists() && outFile.length() > 0L) {
-                outFile
+                val fullFile = java.io.File(outFile.absolutePath)
+                pendingLocalVideoFile = fullFile
+                pendingOriginalVideoUri = android.net.Uri.fromFile(fullFile).toString()
+                pendingReelUploadId = resolvedId
+                pendingReelUploadFileKey = runCatching { fullFile.canonicalPath }.getOrDefault(fullFile.absolutePath)
+                fullFile
             } else {
                 runCatching { outFile.delete() }
                 null
@@ -7857,8 +7947,17 @@ class SamajViewModel : ViewModel() {
         } else {
             "${user.district}, ${user.state}".trim(',', ' ')
         }
-        val cleanLocalMedia = mediaUri?.trim().orEmpty()
+        val rawCleanLocalMedia = mediaUri?.trim().orEmpty()
+        val existingPendingForType = pendingLocalVideoFile?.takeIf { it.exists() && it.length() > 0L }
+        val cleanLocalMedia = rawCleanLocalMedia.ifBlank {
+            if (!useMaaJasmaPhoto && existingPendingForType != null) {
+                android.net.Uri.fromFile(existingPendingForType).toString()
+            } else {
+                ""
+            }
+        }
         val initialReelMediaType = when {
+            existingPendingForType != null && !useMaaJasmaPhoto -> "VIDEO"
             cleanLocalMedia.isBlank() -> "TEXT"
             com.example.ui.components.isVideoMediaUrl(cleanLocalMedia, null, appContextRef) -> "VIDEO"
             else -> "IMAGE"
@@ -7866,21 +7965,33 @@ class SamajViewModel : ViewModel() {
         val cleanOverlayText = sanitizeProfanity(
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(creativeOverlay.overlayText)
         )
-        val reelId = "reel_${System.currentTimeMillis()}"
+        val reelMediaKey = existingPendingForType?.let {
+            runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+        } ?: cleanLocalMedia.takeIf { it.startsWith("file://", ignoreCase = true) }?.let { raw ->
+            runCatching {
+                android.net.Uri.parse(raw).path?.let { java.io.File(it).canonicalPath }
+            }.getOrNull()
+        } ?: cleanLocalMedia
+        val reelId = resolveOrCreatePendingReelId(
+            context = appContextRef,
+            uid = uid,
+            mediaKey = reelMediaKey,
+            isOfficial = false
+        )
+        val resolvedTitleHindi = sanitizeProfanity(
+            com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reelTitle)
+        ).trim().ifBlank { "ओड़ राजपूत समाज रील" }
+        val resolvedCaptionHindi = sanitizeProfanity(
+            com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(caption)
+        ).trim().ifBlank { "सती शिरोमणि माता जसमा ओडन एवं सूर्यवंशी क्षत्रिय गौरव। #OadRajput" }
         val newReel = SocialReel(
             id = reelId,
             authorId = uid,
             authorName = resolvedReelAuthorName,
             authorLocation = resolvedReelAuthorLocation,
             avatarStyleId = user.avatarStyleId,
-            reelTitleHindi = sanitizeProfanity(
-                com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(reelTitle)
-                    .ifBlank { "ओड राजपूत समाज गौरव रील" }
-            ),
-            captionHindi = sanitizeProfanity(
-                com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(caption)
-                    .ifBlank { "सती शिरोमणि माता जसमा ओडन एवं सूर्यवंशी क्षत्रिय गौरव। #OadRajput" }
-            ),
+            reelTitleHindi = resolvedTitleHindi,
+            captionHindi = resolvedCaptionHindi,
             audioTrackName = creativeOverlay.audioTrackName.trim()
                 .ifBlank { audioTrack.trim() }
                 .ifBlank { "ओरिजिनल ऑडियो" },
@@ -7927,6 +8038,15 @@ class SamajViewModel : ViewModel() {
             return
         }
 
+        // Single-flight lock: एक uploadId के लिए केवल एक ही अपलोड (direct या WorkManager) चलेगा
+        if (!com.example.data.ReelUploadQueueManager.tryAcquireUploadLock(reelId)) {
+            Log.i("SamajViewModel", "Skipping duplicate direct upload; already active for uploadId=$reelId")
+            return
+        }
+        appContextRef?.let { ctx ->
+            com.example.data.ReelUploadQueueManager.cancelBackgroundWork(ctx, reelId)
+        }
+
         // अपलोड पूरा होने और status="ready" + https:// videoUrl मिलने से पहले रील फीड में बिल्कुल न डालें
         _uiState.update { state ->
             state.copy(
@@ -7954,6 +8074,8 @@ class SamajViewModel : ViewModel() {
             var verifiedVideoCanonicalPath: String? = null
             var uploadSucceeded = false
             var queuedItemId: String? = null
+            var currentUploadStage = "E1"
+            var lastStorageUploadPath = ""
             try {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = initialReelMediaType
@@ -7968,7 +8090,10 @@ class SamajViewModel : ViewModel() {
                     it.startsWith("content://", ignoreCase = true)
                 } ?: cleanLocalMedia.takeIf { it.startsWith("content://", ignoreCase = true) }
 
-                if (localUri != null || trackedPendingFile != null) {
+                if (initialReelMediaType.equals("VIDEO", ignoreCase = true) ||
+                    localUri != null ||
+                    trackedPendingFile != null
+                ) {
                     val appCtx = appContextRef
                     val resolvedMime = appCtx?.let { ctx ->
                         val probeUri = localUri ?: fallbackContentUriStr?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
@@ -7995,46 +8120,102 @@ class SamajViewModel : ViewModel() {
                             videoMime.contains("quicktime", ignoreCase = true) -> "mov"
                             else -> "mp4"
                         }
+                        currentUploadStage = "E1"
                         val verifiedVideoFile: java.io.File = run {
-                            // 1. Prefer verified persistent file in pending_reels
-                            if (trackedPendingFile != null && trackedPendingFile.exists() && trackedPendingFile.length() > 0L) {
-                                localVideoFileToDeleteOnSuccess = trackedPendingFile
-                                return@run trackedPendingFile
+                            val durableDirPath = appCtx?.let {
+                                runCatching { com.example.data.ReelUploadQueueManager.getQueueDir(it).canonicalPath }.getOrNull()
                             }
-                            // 2. If passed URI is explicitly file://, verify that real local file
+                            fun isInDurableStaging(f: java.io.File): Boolean {
+                                val cPath = runCatching { f.canonicalPath }.getOrNull() ?: return false
+                                return durableDirPath != null && cPath.startsWith(durableDirPath + java.io.File.separator)
+                            }
+                            // 1. यदि pendingLocalVideoFile filesDir/reel_uploads/ में मौजूद है और साइज > 0 है, तो उसी से अपलोड करें
+                            if (trackedPendingFile != null && trackedPendingFile.exists() && trackedPendingFile.length() > 0L) {
+                                val fullTracked = java.io.File(trackedPendingFile.absolutePath)
+                                if (appCtx != null && !isInDurableStaging(fullTracked)) {
+                                    val staged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        copyUriToTempVideoFile(appCtx, android.net.Uri.fromFile(fullTracked), ext, uploadId = reelId)
+                                    }
+                                    if (staged != null && staged.exists() && staged.length() > 0L) {
+                                        localVideoFileToDeleteOnSuccess = staged
+                                        return@run staged
+                                    }
+                                }
+                                pendingLocalVideoFile = fullTracked
+                                localVideoFileToDeleteOnSuccess = fullTracked
+                                return@run fullTracked
+                            }
+                            // 2. यदि pendingLocalVideoFile खाली है लेकिन file:// Uri मिला है, तो उसे filesDir/reel_uploads/<uploadId>.mp4 में सुनिश्चित करें
                             if (localUri != null && localUri.scheme.equals("file", ignoreCase = true)) {
                                 val filePath = localUri.path.orEmpty()
                                 val candidate = if (filePath.isNotBlank()) java.io.File(filePath) else null
                                 if (candidate != null && candidate.exists() && candidate.length() > 0L) {
-                                    localVideoFileToDeleteOnSuccess = candidate
-                                    pendingLocalVideoFile = candidate
-                                    return@run candidate
+                                    val fullCandidate = java.io.File(candidate.absolutePath)
+                                    if (isInDurableStaging(fullCandidate)) {
+                                        pendingLocalVideoFile = fullCandidate
+                                        pendingOriginalVideoUri = android.net.Uri.fromFile(fullCandidate).toString()
+                                        localVideoFileToDeleteOnSuccess = fullCandidate
+                                        return@run fullCandidate
+                                    } else if (appCtx != null) {
+                                        val copiedToDurable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            copyUriToTempVideoFile(appCtx, android.net.Uri.fromFile(fullCandidate), ext, uploadId = reelId)
+                                        }
+                                        if (copiedToDurable != null && copiedToDurable.exists() && copiedToDurable.length() > 0L) {
+                                            localVideoFileToDeleteOnSuccess = copiedToDurable
+                                            return@run copiedToDurable
+                                        }
+                                    }
+                                    pendingLocalVideoFile = fullCandidate
+                                    localVideoFileToDeleteOnSuccess = fullCandidate
+                                    return@run fullCandidate
                                 }
                             }
-                            // 3. Fallback copy from original content:// URI via ContentResolver
-                            val contentUri = fallbackContentUriStr?.let {
+                            // 3. यदि pendingLocalVideoFile खाली है लेकिन वीडियो का Uri मिला है, तो अभी filesDir/reel_uploads/<uploadId>.mp4 में कॉपी बनाएँ
+                            val uriCandidate = fallbackContentUriStr?.let {
                                 runCatching { android.net.Uri.parse(it) }.getOrNull()
                             } ?: localUri
-                            if (appCtx != null && contentUri != null) {
-                                val fileSize = runCatching {
-                                    appCtx.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { it.length } ?: -1L
-                                }.getOrDefault(-1L)
-                                if (fileSize > 150L * 1024L * 1024L) {
-                                    throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                            if (appCtx != null && uriCandidate != null) {
+                                val managerCopy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.example.data.ReelUploadQueueManager.copyAndValidatePickedVideo(
+                                        context = appCtx,
+                                        sourceUri = uriCandidate,
+                                        uploadId = reelId
+                                    ).getOrNull()?.first
                                 }
-                                val copied = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    copyUriToTempVideoFile(appCtx, contentUri, ext)
+                                val copied = managerCopy ?: run {
+                                    val fileSize = runCatching {
+                                        appCtx.contentResolver.openAssetFileDescriptor(uriCandidate, "r")?.use { it.length } ?: -1L
+                                    }.getOrDefault(-1L)
+                                    if (fileSize > 150L * 1024L * 1024L) {
+                                        throw ReelUploadStageException("E1", "वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए। (E1)")
+                                    }
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        copyUriToTempVideoFile(appCtx, uriCandidate, ext, uploadId = reelId)
+                                    }
                                 }
                                 if (copied != null && copied.exists() && copied.length() > 0L) {
-                                    pendingLocalVideoFile = copied
-                                    localVideoFileToDeleteOnSuccess = copied
-                                    return@run copied
+                                    val fullCopied = java.io.File(copied.absolutePath)
+                                    pendingLocalVideoFile = fullCopied
+                                    pendingOriginalVideoUri = android.net.Uri.fromFile(fullCopied).toString()
+                                    pendingReelUploadId = reelId
+                                    pendingReelUploadFileKey = runCatching { fullCopied.canonicalPath }.getOrDefault(fullCopied.absolutePath)
+                                    localVideoFileToDeleteOnSuccess = fullCopied
+                                    return@run fullCopied
                                 }
                             }
-                            throw IllegalStateException("रील फ़ाइल उपलब्ध नहीं है या समाप्त हो गई है। कृपया गैलरी से दोबारा चुनें या पुनः प्रयास करें।")
+                            throw ReelUploadStageException(
+                                "E1",
+                                "रील की वीडियो फ़ाइल उपलब्ध नहीं है। कृपया गैलरी से वीडियो दोबारा चुनें। (E1)"
+                            )
+                        }
+                        if (!verifiedVideoFile.exists() || verifiedVideoFile.length() <= 0L) {
+                            throw ReelUploadStageException(
+                                "E2",
+                                "वीडियो की स्थानीय फ़ाइल नहीं मिली या खाली है। कृपया गैलरी से दोबारा चुनें। (E2)"
+                            )
                         }
                         val uploadUri = android.net.Uri.fromFile(verifiedVideoFile)
-                        // cacheDir/reels/ या legacy filesDir/reel_uploads/ कॉपी के साथ कतार में सुरक्षित रखें ताकि Retry उसी फाइल से चले
+                        // filesDir/reel_uploads/<uploadId>.mp4 कॉपी के साथ कतार में सुरक्षित रखें ताकि Retry उसी फाइल से चले
                         val queueCtx = appContextRef
                         if (queueCtx != null) {
                             val canonicalPath = runCatching { verifiedVideoFile.canonicalPath }.getOrNull()
@@ -8074,10 +8255,20 @@ class SamajViewModel : ViewModel() {
                                 )
                             }
                         }
-                        val storageInstance = com.google.firebase.storage.FirebaseStorage.getInstance()
-                        storageInstance.maxUploadRetryTimeMillis = 180_000L
-                        val videoRef = storageInstance.reference
-                            .child("reels/$uid/$reelId.mp4")
+                        val storageInstance = com.example.data.ReelUploadQueueManager.getConfiguredStorage()
+                        val storageRelativePath = "reels/$uid/$reelId.mp4"
+                        val videoRef = storageInstance.reference.child(storageRelativePath)
+                        lastStorageUploadPath = "gs://${videoRef.bucket}/${videoRef.path}"
+                        if (!verifiedVideoFile.exists() || verifiedVideoFile.length() <= 0L) {
+                            throw ReelUploadStageException(
+                                "E2",
+                                "वीडियो की स्थानीय फ़ाइल अपलोड शुरू होने से पहले गायब हो गई। कृपया दोबारा चुनें। (E2)"
+                            )
+                        }
+                        Log.i(
+                            "SamajViewModel",
+                            "Reel video upload START: uploadId=$reelId path=$lastStorageUploadPath localFile=${verifiedVideoFile.absolutePath} size=${verifiedVideoFile.length()}"
+                        )
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
                             .build()
@@ -8089,6 +8280,7 @@ class SamajViewModel : ViewModel() {
                                 )
                             )
                         }
+                        currentUploadStage = "E3"
                         val uploadTask = videoRef.putFile(uploadUri, metadata)
                         uploadTask.addOnProgressListener { snap ->
                             val total = snap.totalByteCount
@@ -8106,17 +8298,54 @@ class SamajViewModel : ViewModel() {
                             }
                         }
                         val uploadSnapshot = uploadTask.await()
+                        if (!uploadSnapshot.task.isComplete || !uploadSnapshot.task.isSuccessful) {
+                            throw (uploadSnapshot.error
+                                ?: uploadSnapshot.task.exception
+                                ?: ReelUploadStageException("E3", "वीडियो अपलोड पूरा नहीं हो सका। (E3)"))
+                        }
                         if (uploadSnapshot.error != null) {
                             throw uploadSnapshot.error!!
                         }
                         if (uploadSnapshot.totalByteCount > 0L && uploadSnapshot.bytesTransferred < uploadSnapshot.totalByteCount) {
-                            throw IllegalStateException("वीडियो अपलोड अधूरा रह गया। कृपया पुनः प्रयास करें।")
+                            throw ReelUploadStageException("E3", "वीडियो अपलोड अधूरा रह गया। कृपया पुनः प्रयास करें। (E3)")
                         }
-                        val downloadUrl = uploadSnapshot.storage.downloadUrl.await().toString().trim()
+                        val uploadedStorageRef = uploadSnapshot.storage
+                        val uploadedFullPath = "gs://${uploadedStorageRef.bucket}/${uploadedStorageRef.path}"
+                        lastStorageUploadPath = uploadedFullPath
+                        Log.i(
+                            "SamajViewModel",
+                            "Reel putFile COMPLETE: path=$uploadedFullPath, bytes=${uploadSnapshot.bytesTransferred}/${uploadSnapshot.totalByteCount}"
+                        )
+                        var downloadUrl = ""
+                        var lastDownloadUrlErr: Throwable? = null
+                        for (attempt in 0..2) {
+                            try {
+                                downloadUrl = uploadedStorageRef.downloadUrl.await().toString().trim()
+                                lastDownloadUrlErr = null
+                                break
+                            } catch (t: Throwable) {
+                                lastDownloadUrlErr = t
+                                val storageEx = t as? com.google.firebase.storage.StorageException
+                                if (attempt < 2 &&
+                                    storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND
+                                ) {
+                                    Log.w(
+                                        "SamajViewModel",
+                                        "downloadUrl transient -13010 (attempt ${attempt + 1}) at $uploadedFullPath, retrying..."
+                                    )
+                                    kotlinx.coroutines.delay(650L * (attempt + 1))
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                        if (lastDownloadUrlErr != null) {
+                            throw lastDownloadUrlErr!!
+                        }
                         if (!downloadUrl.startsWith("https://", ignoreCase = true) ||
                             !com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(downloadUrl)
                         ) {
-                            throw IllegalStateException("वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ।")
+                            throw ReelUploadStageException("E3", "वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ। (E3)")
                         }
                         finalMediaUrl = downloadUrl
                         _uiState.update {
@@ -8127,15 +8356,20 @@ class SamajViewModel : ViewModel() {
                                 )
                             )
                         }
-                        // वीडियो के पहले फ्रेम से थंबनेल बनाएँ (फेल होने पर भी रील अपलोड बिल्कुल नहीं रुकेगा)
-                        finalThumbnailUrl = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            com.example.data.ReelUploadQueueManager.extractAndUploadReelThumbnail(
-                                videoFile = verifiedVideoFile,
-                                uid = uid,
-                                reelId = reelId
-                            )
-                        }
+                        // वीडियो के पहले फ्रेम से थंबनेल बनाएँ (थंबनेल अपलोड/लिंक फेल होने पर भी रील खाली थंबनेल के साथ आगे बढ़ेगी)
+                        finalThumbnailUrl = runCatching {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.example.data.ReelUploadQueueManager.extractAndUploadReelThumbnail(
+                                    videoFile = verifiedVideoFile,
+                                    uid = uid,
+                                    reelId = reelId
+                                )
+                            }.trim().takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty()
+                        }.onFailure { thumbErr ->
+                            Log.w("SamajViewModel", "Thumbnail skipped safely for $reelId: ${thumbErr.message}")
+                        }.getOrDefault("")
                     } else if (localUri != null) {
+                        currentUploadStage = "E3"
                         _uiState.update {
                             it.copy(
                                 adMobMedia = it.adMobMedia.copy(
@@ -8181,10 +8415,11 @@ class SamajViewModel : ViewModel() {
                     status = "ready",
                     createdAtMillis = System.currentTimeMillis()
                 )
+                currentUploadStage = "E4"
                 val createResult = repo.createReel(uid, finalReel, finalMediaUrl, finalMediaType, finalThumbnailUrl)
                 if (createResult.isFailure) {
                     throw (createResult.exceptionOrNull()
-                        ?: IllegalStateException("Firestore में रील सेव नहीं हो सकी।"))
+                        ?: ReelUploadStageException("E4", "Firestore में रील सेव नहीं हो सकी। (E4)"))
                 }
                 logAnalyticsEvent(
                     name = "reel_posted",
@@ -8251,17 +8486,101 @@ class SamajViewModel : ViewModel() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                val rawMsg = t.localizedMessage.orEmpty()
-                val errMsg = if (rawMsg.contains("does not exist", ignoreCase = true) ||
-                    rawMsg.contains("not found", ignoreCase = true) ||
-                    rawMsg.contains("object does not exist", ignoreCase = true) ||
-                    rawMsg.contains("null")
-                ) {
-                    "रील फ़ाइल उपलब्ध नहीं है या समाप्त हो गई है। कृपया गैलरी से दोबारा चुनें या पुनः प्रयास करें।"
-                } else {
-                    rawMsg.takeIf { it.isNotBlank() } ?: "नेटवर्क या स्टोरेज अनुमति जाँच कर पुनः प्रयास करें।"
+                val storageEx = t as? com.google.firebase.storage.StorageException
+                    ?: t.cause as? com.google.firebase.storage.StorageException
+                val localPathForLog = verifiedVideoCanonicalPath
+                    ?: localVideoFileToDeleteOnSuccess?.absolutePath.orEmpty()
+                if (storageEx != null) {
+                    com.example.data.ReelUploadQueueManager.logStorageError(
+                        tag = "SamajViewModel",
+                        uploadId = reelId,
+                        remotePath = lastStorageUploadPath,
+                        localFilePath = localPathForLog,
+                        error = t
+                    )
                 }
-                Log.w("SamajViewModel", "Reel upload failed safely (local copy retained for Retry): $errMsg", t)
+                // Idempotency guard: यदि -13010 आया और वही reelId/fingerprint पहले से feed या Firestore में मौजूद है,
+                // तो त्रुटि दिखाने के बजाय इसे SUCCESS मानें और UI/queue हार्ड-रीसेट करें।
+                if (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND) {
+                    val existsInLocalFeed = _uiState.value.reels.any { existing ->
+                        val playable = com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(
+                            existing.videoUrl.ifBlank { existing.mediaUrl }
+                        )
+                        playable && (
+                            existing.id == reelId ||
+                                (existing.authorId == uid &&
+                                    existing.reelTitleHindi == newReel.reelTitleHindi &&
+                                    existing.captionHindi == newReel.captionHindi)
+                            )
+                    }
+                    val existsInFirestore = if (existsInLocalFeed) {
+                        true
+                    } else {
+                        appContextRef?.let { ctx ->
+                            com.example.data.ReelUploadQueueManager.checkExistingPublishedReel(ctx, reelId)
+                        } ?: false
+                    }
+                    if (existsInFirestore) {
+                        Log.i(
+                            "SamajViewModel",
+                            "Idempotent recovery for -13010: uploadId=$reelId already published, treating as SUCCESS."
+                        )
+                        uploadSucceeded = true
+                        appContextRef?.let { ctx ->
+                            com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                                context = ctx,
+                                uploadId = queuedItemId ?: reelId,
+                                draftId = reelId,
+                                localFilePath = verifiedVideoCanonicalPath,
+                                ownerUid = uid,
+                                title = newReel.reelTitleHindi,
+                                caption = newReel.captionHindi,
+                                eventTimestampMillis = System.currentTimeMillis(),
+                                deleteLocalFile = true,
+                                clearOwnerStaleFailures = true,
+                                emitCompletionEvent = true
+                            )
+                        }
+                        resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                        onUploadSuccess(reelId)
+                        return@launch
+                    }
+                }
+
+                val errMsg = when {
+                    t is ReelUploadStageException -> t.message ?: "रील फ़ाइल त्रुटि (${t.errorCode})"
+                    t is java.io.FileNotFoundException || currentUploadStage == "E2" -> {
+                        val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "स्थानीय फ़ाइल नहीं मिली"
+                        "वीडियो फ़ाइल उपलब्ध नहीं है ($detail)। कृपया गैलरी से दोबारा चुनें। (E2)"
+                    }
+                    currentUploadStage == "E3" -> {
+                        val realDetail = if (storageEx != null) {
+                            "Code ${storageEx.errorCode}: ${storageEx.localizedMessage ?: "Firebase Storage त्रुटि"}"
+                        } else {
+                            t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                        }
+                        "Storage अपलोड फेल हुआ ($realDetail)। इंटरनेट या अनुमति जाँच कर पुनः प्रयास करें। (E3)"
+                    }
+                    currentUploadStage == "E4" -> {
+                        val fsEx = t as? com.google.firebase.firestore.FirebaseFirestoreException
+                            ?: t.cause as? com.google.firebase.firestore.FirebaseFirestoreException
+                        val realDetail = if (fsEx != null) {
+                            "${fsEx.code.name}: ${fsEx.localizedMessage ?: "Firestore त्रुटि"}"
+                        } else {
+                            t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                        }
+                        "Firestore में रील सेव नहीं हो सकी ($realDetail)। कृपया पुनः प्रयास करें। (E4)"
+                    }
+                    else -> {
+                        val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                        "वीडियो फ़ाइल तैयार नहीं हो सकी ($detail)। कृपया गैलरी से दोबारा चुनें। (E1)"
+                    }
+                }
+                Log.w(
+                    "SamajViewModel",
+                    "Reel upload failed [$currentUploadStage] uploadId=$reelId path=$lastStorageUploadPath localFile=$localPathForLog (retained for Retry): $errMsg",
+                    t
+                )
                 queuedItemId?.let { qId ->
                     appContextRef?.let { ctx ->
                         // Keep local video in filesDir/reel_uploads/ and schedule/allow Retry via WorkManager
@@ -8279,25 +8598,24 @@ class SamajViewModel : ViewModel() {
                         adminControl = state.adminControl.copy(
                             isShowingAdminDashboard = false
                         ),
-                        statusBannerMessage = "⚠️ रील अपलोड नहीं हो सकी (स्थानीय कॉपी सुरक्षित है — Retry करें): $errMsg"
+                        statusBannerMessage = "⚠️ $errMsg"
                     )
                 }
                 onUploadFailure(errMsg)
             } finally {
+                com.example.data.ReelUploadQueueManager.releaseUploadLock(reelId)
                 // Delete managed local video file ONLY when upload actually succeeded.
                 // On failure, retain it inside filesDir/reel_uploads/ so Retry never asks for gallery again!
                 if (uploadSucceeded) {
                     localVideoFileToDeleteOnSuccess?.let { file ->
                         val appCtx = appContextRef
-                        val pendingRoot = appCtx?.let { getPendingReelsDir(it).absolutePath }
-                        val cacheRoot = appCtx?.cacheDir?.absolutePath
-                        val isManagedTempFile = (pendingRoot != null && file.absolutePath.startsWith(pendingRoot)) ||
-                            (cacheRoot != null && file.absolutePath.startsWith(cacheRoot))
+                        val isManagedTempFile = appCtx != null &&
+                            com.example.data.ReelUploadQueueManager.isInsideManagedReelsDir(appCtx, file)
                         if (isManagedTempFile) {
                             runCatching { if (file.exists()) file.delete() }
                         }
                     }
-                    clearPendingReelSelection(deleteFile = false)
+                    clearPendingReelSelection(deleteFile = false, forceClear = true)
                 }
             }
         }
@@ -8305,6 +8623,10 @@ class SamajViewModel : ViewModel() {
 
     fun retryQueuedReelUpload(itemId: String) {
         val ctx = appContextRef ?: return
+        if (com.example.data.ReelUploadQueueManager.isUploadActive(itemId)) {
+            Log.i("SamajViewModel", "retryQueuedReelUpload skipped: upload already active for $itemId")
+            return
+        }
         val ok = com.example.data.ReelUploadQueueManager.retryItem(ctx, itemId)
         _uiState.update { st ->
             st.copy(
@@ -16949,9 +17271,25 @@ class SamajViewModel : ViewModel() {
         val cleanTitle = title.trim().ifBlank { "ओड राजपूत समाज ऐप — ऑफ़िशियल वीडियो रील" }
         val cleanCaption = caption.trim().ifBlank { cleanTitle }
         val cleanAudio = audioTrack.trim().ifBlank { "ओड राजपूत समाज ऐप • ऑफ़िशियल" }
-        val reelId = "official_reel_${System.currentTimeMillis()}"
         val cleanLocalMedia = mediaUri?.trim().orEmpty()
         val appCtx = appContextRef
+        val officialMediaKey = pendingLocalVideoFile?.takeIf { it.exists() && it.length() > 0L }?.let {
+            runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+        } ?: cleanLocalMedia
+        val reelId = resolveOrCreatePendingReelId(
+            context = appCtx,
+            uid = uid,
+            mediaKey = officialMediaKey,
+            isOfficial = true
+        )
+
+        if (!com.example.data.ReelUploadQueueManager.tryAcquireUploadLock(reelId)) {
+            Log.i("SamajViewModel", "Skipping duplicate official reel upload for uploadId=$reelId")
+            return
+        }
+        appCtx?.let { ctx ->
+            com.example.data.ReelUploadQueueManager.cancelBackgroundWork(ctx, reelId)
+        }
 
         _uiState.update { state ->
             state.copy(
@@ -16971,6 +17309,7 @@ class SamajViewModel : ViewModel() {
 
         viewModelScope.launch {
             var localVideoFileToDeleteOnSuccess: java.io.File? = null
+            var lastOfficialStoragePath = ""
             try {
                 var finalMediaUrl = cleanLocalMedia
                 var finalMediaType = when {
@@ -17009,7 +17348,7 @@ class SamajViewModel : ViewModel() {
                             }
                             if (appCtx != null && localUri != null) {
                                 val copied = withContext(Dispatchers.IO) {
-                                    copyUriToTempVideoFile(appCtx, localUri, ext)
+                                    copyUriToTempVideoFile(appCtx, localUri, ext, uploadId = reelId)
                                 }
                                 if (copied != null && copied.exists() && copied.length() > 0L) {
                                     localVideoFileToDeleteOnSuccess = copied
@@ -17018,10 +17357,18 @@ class SamajViewModel : ViewModel() {
                             }
                             throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया दोबारा चुनें।")
                         }
-                        val storageInstance = com.google.firebase.storage.FirebaseStorage.getInstance()
-                        storageInstance.maxUploadRetryTimeMillis = 180_000L
+                        if (!verifiedFile.exists() || verifiedFile.length() <= 0L) {
+                            throw IllegalStateException("वीडियो फ़ाइल उपलब्ध नहीं है। कृपया दोबारा चुनें।")
+                        }
+                        val storageInstance = com.example.data.ReelUploadQueueManager.getConfiguredStorage()
                         val videoRef = storageInstance.reference
                             .child("reels/$uid/$reelId.mp4")
+                        val fullOfficialPath = "gs://${videoRef.bucket}/${videoRef.path}"
+                        lastOfficialStoragePath = fullOfficialPath
+                        Log.i(
+                            "SamajViewModel",
+                            "Official reel upload START: uploadId=$reelId path=$fullOfficialPath localFile=${verifiedFile.absolutePath} size=${verifiedFile.length()}"
+                        )
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
                             .build()
@@ -17042,19 +17389,46 @@ class SamajViewModel : ViewModel() {
                             }
                         }
                         val uploadSnap = uploadTask.await()
+                        if (!uploadSnap.task.isComplete || !uploadSnap.task.isSuccessful) {
+                            throw (uploadSnap.error
+                                ?: uploadSnap.task.exception
+                                ?: IllegalStateException("ऑफ़िशियल वीडियो अपलोड पूरा नहीं हो सका। (E3)"))
+                        }
                         uploadSnap.error?.let { throw it }
-                        val downloaded = uploadSnap.storage.downloadUrl.await().toString().trim()
+                        val uploadedOfficialRef = uploadSnap.storage
+                        var downloaded = ""
+                        var officialUrlErr: Throwable? = null
+                        for (attempt in 0..2) {
+                            try {
+                                downloaded = uploadedOfficialRef.downloadUrl.await().toString().trim()
+                                officialUrlErr = null
+                                break
+                            } catch (t: Throwable) {
+                                officialUrlErr = t
+                                val storageEx = t as? com.google.firebase.storage.StorageException
+                                if (attempt < 2 &&
+                                    storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND
+                                ) {
+                                    kotlinx.coroutines.delay(650L * (attempt + 1))
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                        if (officialUrlErr != null) throw officialUrlErr!!
                         if (!downloaded.startsWith("https://", ignoreCase = true)) {
-                            throw IllegalStateException("वैध https:// वीडियो लिंक प्राप्त नहीं हुआ।")
+                            throw IllegalStateException("वैध https:// वीडियो लिंक प्राप्त नहीं हुआ। (E3)")
                         }
                         finalMediaUrl = downloaded
-                        val officialThumbUrl = withContext(Dispatchers.IO) {
-                            com.example.data.ReelUploadQueueManager.extractAndUploadReelThumbnail(
-                                videoFile = verifiedFile,
-                                uid = uid,
-                                reelId = reelId
-                            )
-                        }
+                        val officialThumbUrl = runCatching {
+                            withContext(Dispatchers.IO) {
+                                com.example.data.ReelUploadQueueManager.extractAndUploadReelThumbnail(
+                                    videoFile = verifiedFile,
+                                    uid = uid,
+                                    reelId = reelId
+                                )
+                            }.trim().takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty()
+                        }.getOrDefault("")
                         finalMediaUrl = downloaded
                         val db = officialAppDb()
                         val locationMarker = if (isPinnedTop) "$OFFICIAL_APP_USERNAME • PINNED" else OFFICIAL_APP_USERNAME
@@ -17154,7 +17528,7 @@ class SamajViewModel : ViewModel() {
                 localVideoFileToDeleteOnSuccess?.let { f ->
                     runCatching { if (f.exists()) f.delete() }
                 }
-                clearPendingReelSelection(deleteFile = false)
+                clearPendingReelSelection(deleteFile = false, forceClear = true)
 
                 val newMeta = OfficialAnnouncementMeta(
                     targetId = reelId,
@@ -17212,7 +17586,53 @@ class SamajViewModel : ViewModel() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e("SamajViewModel", "publishOfficialReelAnnouncement error: ${t.message}", t)
+                val storageEx = t as? com.google.firebase.storage.StorageException
+                    ?: t.cause as? com.google.firebase.storage.StorageException
+                if (storageEx != null) {
+                    com.example.data.ReelUploadQueueManager.logStorageError(
+                        tag = "SamajViewModel",
+                        uploadId = reelId,
+                        remotePath = lastOfficialStoragePath,
+                        localFilePath = localVideoFileToDeleteOnSuccess?.absolutePath.orEmpty(),
+                        error = t
+                    )
+                }
+                if (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND &&
+                    appCtx != null &&
+                    com.example.data.ReelUploadQueueManager.checkExistingPublishedReel(appCtx, reelId)
+                ) {
+                    Log.i("SamajViewModel", "Official reel -13010 idempotent recovery: uploadId=$reelId already published.")
+                    localVideoFileToDeleteOnSuccess?.let { f ->
+                        if (com.example.data.ReelUploadQueueManager.isInsideManagedReelsDir(appCtx, f)) {
+                            runCatching { if (f.exists()) f.delete() }
+                        }
+                    }
+                    clearPendingReelSelection(deleteFile = false, forceClear = true)
+                    com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                        context = appCtx,
+                        uploadId = reelId,
+                        draftId = reelId,
+                        ownerUid = uid,
+                        title = cleanTitle,
+                        caption = cleanCaption,
+                        eventTimestampMillis = System.currentTimeMillis(),
+                        deleteLocalFile = true,
+                        clearOwnerStaleFailures = true,
+                        emitCompletionEvent = true
+                    )
+                    resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                    _uiState.update { state ->
+                        state.copy(
+                            adminControl = state.adminControl.copy(
+                                isPublishingOfficialAnnouncement = false,
+                                officialAnnouncementStatusMessage = "Reel safaltapoorvak upload ho gayi",
+                                officialAnnouncementErrorMessage = null
+                            )
+                        )
+                    }
+                    return@launch
+                }
+                Log.e("SamajViewModel", "publishOfficialReelAnnouncement error (uploadId=$reelId path=$lastOfficialStoragePath): ${t.message}", t)
                 _uiState.update { state ->
                     state.copy(
                         adminControl = state.adminControl.copy(
@@ -17226,6 +17646,8 @@ class SamajViewModel : ViewModel() {
                         )
                     )
                 }
+            } finally {
+                com.example.data.ReelUploadQueueManager.releaseUploadLock(reelId)
             }
         }
     }
