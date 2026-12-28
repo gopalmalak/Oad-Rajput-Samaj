@@ -397,6 +397,7 @@ data class SamajUiState(
     val reelUploadProgress: Float get() = adMobMedia.reelUploadProgress
     val reelUploadError: String? get() = adMobMedia.reelUploadError
     val reelUploadStatusLabel: String get() = adMobMedia.reelUploadStatusLabel
+    val pendingRetryCount: Int get() = adMobMedia.pendingRetryCount
     val isUploadingChatMedia: Boolean get() = adMobMedia.isUploadingChatMedia
 
     // --- Delegating read-only getters: feedContent ---
@@ -404,6 +405,7 @@ data class SamajUiState(
     val stories: List<SocialStory> get() = feedContent.stories
     val posts: List<SocialPost> get() = feedContent.posts
     val reels: List<SocialReel> get() = feedContent.reels
+    val brokenReels: List<SocialReel> get() = feedContent.brokenReels
     val followedAuthorIds: Set<String> get() = feedContent.followedAuthorIds
     val isFollowingProfileSelfDemo: Boolean get() = feedContent.isFollowingProfileSelfDemo
     val savedPostIds: Set<String> get() = feedContent.savedPostIds
@@ -939,7 +941,7 @@ class SamajViewModel : ViewModel() {
         var globalForegroundHook: ((Boolean) -> Unit)? = null
 
         fun getPendingReelsDir(context: android.content.Context): java.io.File {
-            return java.io.File(context.filesDir, PENDING_REELS_DIR_NAME).apply {
+            return java.io.File(context.cacheDir, com.example.data.ReelUploadQueueManager.CACHE_REELS_DIR_NAME).apply {
                 if (!exists()) mkdirs()
             }
         }
@@ -1271,6 +1273,7 @@ class SamajViewModel : ViewModel() {
 
     @Transient
     private var reelsListenerJob: Job? = null
+    private var reelQueueObserverJob: Job? = null
 
     @Transient
     private var directoryListenerJob: Job? = null
@@ -2059,7 +2062,11 @@ class SamajViewModel : ViewModel() {
         attachProPageDmAndPrivacyListeners(uid)
         attachPostsListener(repo, uid)
         attachReelsListener(repo, uid)
+        attachReelQueueObservers()
         com.example.SamajApplication.onLoadMoreReelsHook = { loadMoreReels() }
+        com.example.SamajApplication.onRefreshReelDocHook = { reelId, onResult ->
+            refreshReelFromFirestore(reelId, onResult)
+        }
         activeListenerJobs += launchSafeSync {
             repo.observeStories(uid).collect { stories ->
                 _uiState.update { it.copy(
@@ -3008,41 +3015,163 @@ class SamajViewModel : ViewModel() {
                 }
                 hasMoreReelsInternal = reels.size >= currentLimit
                 isLoadingMoreReelsInternal = false
-                val sortedReels = OfficialAppHelper.sortReelsWithPinnedFirst(
+                val sortedAllReels = OfficialAppHelper.sortReelsWithPinnedFirst(
                     reels = reels,
                     metaById = _uiState.value.officialMetaByReelId
                 )
+                val readyReels = sortedAllReels.filter { isConfirmedPlayableReel(it) }
+                val brokenList = sortedAllReels.filterNot { isConfirmedPlayableReel(it) }
                 _uiState.update {
                     it.copy(
                         feedContent = it.feedContent.copy(
-                            reels = sortedReels
+                            reels = readyReels,
+                            brokenReels = brokenList
                         )
                     )
                 }
-                // Firestore फ़ीड में पहले से मौजूद रील्स/ड्राफ्ट के stale retry आइटम्स और लोकल कॉपी स्वतः हटाएँ
+                // केवल status="ready" और वैध https:// videoUrl वाली रील्स से ही queue cleanup ट्रिगर करें
                 if (ctx != null) {
-                    val confirmedReels = sortedReels.filter {
-                        it.mediaUrl.startsWith("http", ignoreCase = true) ||
-                            it.videoUrl.startsWith("http", ignoreCase = true) ||
-                            it.useMaaJasmaPhoto
-                    }
-                    val publishedIds = confirmedReels.map { it.id }.toSet()
-                    val publishedDraftKeys = confirmedReels.mapNotNull { r ->
-                        com.example.data.ReelUploadQueueManager.draftFingerprint(
-                            r.authorId,
-                            r.reelTitleHindi,
-                            r.captionHindi
-                        ).takeIf { it.isNotBlank() }
-                    }.toSet()
+                    val (publishedIds, publishedDraftKeys, publishedTitleTsKeys) = buildConfirmedPublishedReelSets(readyReels)
                     viewModelScope.launch(Dispatchers.IO) {
                         com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
                             context = ctx,
                             publishedReelIds = publishedIds,
-                            publishedDraftKeys = publishedDraftKeys
+                            publishedDraftKeys = publishedDraftKeys,
+                            publishedTitleTimestampKeys = publishedTitleTsKeys
                         )
                     }
                 }
-                webSocketManager.markFirestoreLivePulse("रील्स लाइव सिंक (${sortedReels.size})")
+                webSocketManager.markFirestoreLivePulse("रील्स लाइव सिंक (${readyReels.size})")
+            }
+        }
+    }
+
+    private fun isConfirmedPlayableReel(reel: SocialReel): Boolean {
+        val url = reel.videoUrl.trim()
+        return reel.status.equals("ready", ignoreCase = true) &&
+            url.startsWith("https://", ignoreCase = true) &&
+            url.length > 12 &&
+            url.none { it.isWhitespace() }
+    }
+
+    private fun buildConfirmedPublishedReelSets(
+        reels: List<SocialReel>
+    ): Triple<Set<String>, Set<String>, Set<String>> {
+        val confirmedReels = reels.filter { isConfirmedPlayableReel(it) }
+        val publishedIds = confirmedReels.map { it.id }.toSet()
+        val publishedDraftKeys = confirmedReels.mapNotNull { r ->
+            com.example.data.ReelUploadQueueManager.draftFingerprint(
+                r.authorId,
+                r.reelTitleHindi,
+                r.captionHindi
+            ).takeIf { it.isNotBlank() }
+        }.toSet()
+        val publishedTitleTsKeys = confirmedReels.flatMap { r ->
+            com.example.data.ReelUploadQueueManager.titleTimestampFingerprintCandidates(
+                r.authorId,
+                r.reelTitleHindi,
+                r.createdAtMillis
+            )
+        }.toSet()
+        return Triple(publishedIds, publishedDraftKeys, publishedTitleTsKeys)
+    }
+
+    private fun attachReelQueueObservers() {
+        reelQueueObserverJob?.cancel()
+        reelQueueObserverJob = viewModelScope.launch {
+            launch {
+                com.example.data.ReelUploadQueueManager.queueFlow.collect { queue ->
+                    val ctx = appContextRef
+                    val (publishedIds, publishedDraftKeys, publishedTitleTsKeys) =
+                        buildConfirmedPublishedReelSets(_uiState.value.reels)
+                    val retryableCount = queue.count { item ->
+                        val fp = com.example.data.ReelUploadQueueManager.draftFingerprint(
+                            item.ownerUid,
+                            item.title,
+                            item.caption
+                        )
+                        val tsKey = com.example.data.ReelUploadQueueManager.titleTimestampFingerprint(
+                            item.ownerUid,
+                            item.title,
+                            item.createdAtMillis.takeIf { it > 0L } ?: item.updatedAtMillis
+                        )
+                        val alreadyPublished = item.id in publishedIds ||
+                            (item.draftId.isNotBlank() && item.draftId in publishedIds) ||
+                            (fp.isNotBlank() && fp in publishedDraftKeys) ||
+                            (tsKey.isNotBlank() && tsKey in publishedTitleTsKeys)
+                        item.status == com.example.data.ReelUploadStatus.FAILED &&
+                            !alreadyPublished &&
+                            !com.example.data.ReelUploadQueueManager.isStaleMissingFileError(item.errorMessage) &&
+                            (ctx == null || item.hasValidLocalFile(ctx))
+                    }
+                    if (_uiState.value.adMobMedia.pendingRetryCount != retryableCount) {
+                        _uiState.update { st ->
+                            st.copy(
+                                adMobMedia = st.adMobMedia.copy(
+                                    pendingRetryCount = retryableCount
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            launch {
+                // Direct, WorkManager या Retry — किसी भी रील अपलोड के सफल होते ही एक ही resetReelUploadUiState() चलाएँ
+                com.example.data.ReelUploadQueueManager.lastCompletionEventFlow.collect { event ->
+                    if (event != null) {
+                        resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                        com.example.data.ReelUploadQueueManager.consumeCompletionEvent()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * रील वीडियो लोड न होने पर पहले Firestore से ताज़ा दस्तावेज़ लाता है और वैध URL मिलते ही UI व queue सिंक करता है।
+     */
+    fun refreshReelFromFirestore(
+        reelId: String,
+        onResult: ((SocialReel?) -> Unit)? = null
+    ) {
+        val cleanId = reelId.trim()
+        val repo = firebaseRepo
+        val uid = activeSyncedUid ?: _uiState.value.currentUser.uid
+        if (cleanId.isBlank() || repo == null) {
+            onResult?.invoke(null)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val freshReel = repo.fetchReelById(cleanId, uid)
+            if (freshReel != null) {
+                val updatedReels = _uiState.value.reels.let { existing ->
+                    val replaced = existing.map { if (it.id == cleanId) freshReel else it }
+                    if (existing.any { it.id == cleanId }) replaced else listOf(freshReel) + existing
+                }
+                _uiState.update { st ->
+                    st.copy(
+                        feedContent = st.feedContent.copy(
+                            reels = OfficialAppHelper.sortReelsWithPinnedFirst(
+                                reels = updatedReels,
+                                metaById = st.officialMetaByReelId
+                            )
+                        )
+                    )
+                }
+                val ctx = appContextRef
+                if (ctx != null && isConfirmedPlayableReel(freshReel)) {
+                    val (publishedIds, publishedDraftKeys, publishedTitleTsKeys) =
+                        buildConfirmedPublishedReelSets(listOf(freshReel))
+                    com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
+                        context = ctx,
+                        publishedReelIds = publishedIds,
+                        publishedDraftKeys = publishedDraftKeys,
+                        publishedTitleTimestampKeys = publishedTitleTsKeys
+                    )
+                }
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                onResult?.invoke(freshReel)
             }
         }
     }
@@ -3087,12 +3216,15 @@ class SamajViewModel : ViewModel() {
     fun stopLiveFirestoreSync() {
         webSocketManager.disconnect()
         com.example.SamajApplication.onLoadMoreReelsHook = null
+        com.example.SamajApplication.onRefreshReelDocHook = null
         activeListenerJobs.forEach { it.cancel() }
         activeListenerJobs.clear()
         postsListenerJob?.cancel()
         postsListenerJob = null
         reelsListenerJob?.cancel()
         reelsListenerJob = null
+        reelQueueObserverJob?.cancel()
+        reelQueueObserverJob = null
         directoryListenerJob?.cancel()
         directoryListenerJob = null
         usersDirectoryListenerJob?.cancel()
@@ -7629,15 +7761,22 @@ class SamajViewModel : ViewModel() {
         }
     }
 
-    fun resetReelUploadUiState() {
-        _uiState.update {
-            it.copy(
-                adMobMedia = it.adMobMedia.copy(
+    fun resetReelUploadUiState(statusBanner: String? = null) {
+        _uiState.update { state ->
+            val currentBanner = state.statusBannerMessage.orEmpty()
+            val shouldClearBanner = currentBanner.contains("रील अपलोड नहीं", ignoreCase = true) ||
+                currentBanner.contains("रील फ़ाइल उपलब्ध नहीं", ignoreCase = true) ||
+                currentBanner.contains("स्थानीय वीडियो कॉपी", ignoreCase = true) ||
+                currentBanner.contains("Retry करें", ignoreCase = true)
+            state.copy(
+                adMobMedia = state.adMobMedia.copy(
                     isUploadingReel = false,
                     reelUploadProgress = 0f,
                     reelUploadError = null,
-                    reelUploadStatusLabel = ""
-                )
+                    reelUploadStatusLabel = "",
+                    pendingRetryCount = 0
+                ),
+                statusBannerMessage = statusBanner ?: if (shouldClearBanner) null else state.statusBannerMessage
             )
         }
     }
@@ -7788,13 +7927,9 @@ class SamajViewModel : ViewModel() {
             return
         }
 
+        // अपलोड पूरा होने और status="ready" + https:// videoUrl मिलने से पहले रील फीड में बिल्कुल न डालें
         _uiState.update { state ->
             state.copy(
-                currentTab = MainTab.REELS,
-                feedContent = state.feedContent.copy(
-                    reels = listOf(newReel) + state.feedContent.reels.filterNot { it.id == reelId },
-                    focusedReelId = reelId
-                ),
                 adminControl = state.adminControl.copy(
                     isShowingAdminDashboard = false
                 ),
@@ -7803,14 +7938,14 @@ class SamajViewModel : ViewModel() {
                     reelUploadProgress = 0.03f,
                     reelUploadError = null,
                     reelUploadStatusLabel = if (initialReelMediaType == "VIDEO") {
-                        "वीडियो तैयार किया जा रहा है..."
+                        "वीडियो तैयार किया जा रहा है (3%)..."
                     } else if (initialReelMediaType == "IMAGE") {
                         "फोटो अपलोड हो रही है..."
                     } else {
                         "रील प्रकाशित हो रही है..."
                     }
                 ),
-                statusBannerMessage = "📤 आपकी रील ऑप्टिमिस्टिक फीड में जोड़ी गई, अपलोड हो रही है..."
+                statusBannerMessage = "📤 रील अपलोड हो रही है — पूरा होने पर रील्स पेज में तुरंत दिखेगी..."
             )
         }
 
@@ -7899,22 +8034,20 @@ class SamajViewModel : ViewModel() {
                             throw IllegalStateException("रील फ़ाइल उपलब्ध नहीं है या समाप्त हो गई है। कृपया गैलरी से दोबारा चुनें या पुनः प्रयास करें।")
                         }
                         val uploadUri = android.net.Uri.fromFile(verifiedVideoFile)
-                        // Persist metadata in durable queue referencing filesDir/reel_uploads/ copy BEFORE upload
+                        // cacheDir/reels/ या legacy filesDir/reel_uploads/ कॉपी के साथ कतार में सुरक्षित रखें ताकि Retry उसी फाइल से चले
                         val queueCtx = appContextRef
                         if (queueCtx != null) {
-                            val pendingDirRoot = runCatching {
-                                com.example.data.ReelUploadQueueManager.getQueueDir(queueCtx).canonicalPath
-                            }.getOrNull()
                             val canonicalPath = runCatching { verifiedVideoFile.canonicalPath }.getOrNull()
                             verifiedVideoCanonicalPath = canonicalPath
-                            if (pendingDirRoot != null && canonicalPath != null &&
-                                canonicalPath.startsWith(pendingDirRoot + java.io.File.separator)
+                            if (canonicalPath != null &&
+                                com.example.data.ReelUploadQueueManager.isInsideManagedReelsDir(queueCtx, verifiedVideoFile)
                             ) {
                                 queuedItemId = reelId
                                 com.example.data.ReelUploadQueueManager.upsertItem(
                                     queueCtx,
                                     com.example.data.PendingReelUploadItem(
                                         id = reelId,
+                                        draftId = reelId,
                                         ownerUid = uid,
                                         localFilePath = canonicalPath,
                                         mimeType = videoMime,
@@ -7944,7 +8077,7 @@ class SamajViewModel : ViewModel() {
                         val storageInstance = com.google.firebase.storage.FirebaseStorage.getInstance()
                         storageInstance.maxUploadRetryTimeMillis = 180_000L
                         val videoRef = storageInstance.reference
-                            .child("reels/videos/${uid}_${System.currentTimeMillis()}.$ext")
+                            .child("reels/$uid/$reelId.mp4")
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
                             .build()
@@ -7952,7 +8085,7 @@ class SamajViewModel : ViewModel() {
                             it.copy(
                                 adMobMedia = it.adMobMedia.copy(
                                     reelUploadProgress = 0.06f,
-                                    reelUploadStatusLabel = "वीडियो अपलोड हो रहा है..."
+                                    reelUploadStatusLabel = "वीडियो अपलोड हो रहा है (6%)..."
                                 )
                             )
                         }
@@ -7960,8 +8093,8 @@ class SamajViewModel : ViewModel() {
                         uploadTask.addOnProgressListener { snap ->
                             val total = snap.totalByteCount
                             if (total > 0L) {
-                                val pct = (0.06f + 0.84f * (snap.bytesTransferred.toFloat() / total.toFloat()))
-                                    .coerceIn(0.06f, 0.90f)
+                                val pct = (0.06f + 0.80f * (snap.bytesTransferred.toFloat() / total.toFloat()))
+                                    .coerceIn(0.06f, 0.86f)
                                 _uiState.update { st ->
                                     st.copy(
                                         adMobMedia = st.adMobMedia.copy(
@@ -7979,12 +8112,29 @@ class SamajViewModel : ViewModel() {
                         if (uploadSnapshot.totalByteCount > 0L && uploadSnapshot.bytesTransferred < uploadSnapshot.totalByteCount) {
                             throw IllegalStateException("वीडियो अपलोड अधूरा रह गया। कृपया पुनः प्रयास करें।")
                         }
-                        val downloadUrl = uploadSnapshot.storage.downloadUrl.await().toString()
-                        if (downloadUrl.isBlank()) {
-                            throw IllegalStateException("वीडियो का डाउनलोड लिंक प्राप्त नहीं हुआ।")
+                        val downloadUrl = uploadSnapshot.storage.downloadUrl.await().toString().trim()
+                        if (!downloadUrl.startsWith("https://", ignoreCase = true) ||
+                            !com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(downloadUrl)
+                        ) {
+                            throw IllegalStateException("वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ।")
                         }
                         finalMediaUrl = downloadUrl
-                        finalThumbnailUrl = ""
+                        _uiState.update {
+                            it.copy(
+                                adMobMedia = it.adMobMedia.copy(
+                                    reelUploadProgress = 0.90f,
+                                    reelUploadStatusLabel = "थंबनेल तैयार हो रहा है (90%)..."
+                                )
+                            )
+                        }
+                        // वीडियो के पहले फ्रेम से थंबनेल बनाएँ (फेल होने पर भी रील अपलोड बिल्कुल नहीं रुकेगा)
+                        finalThumbnailUrl = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.example.data.ReelUploadQueueManager.extractAndUploadReelThumbnail(
+                                videoFile = verifiedVideoFile,
+                                uid = uid,
+                                reelId = reelId
+                            )
+                        }
                     } else if (localUri != null) {
                         _uiState.update {
                             it.copy(
@@ -8027,7 +8177,9 @@ class SamajViewModel : ViewModel() {
                     mediaType = finalMediaType,
                     videoUrl = finalVideoUrl,
                     thumbnailUrl = finalThumbnailUrl,
-                    useMaaJasmaPhoto = useMaaJasmaPhoto && finalMediaUrl.isBlank()
+                    useMaaJasmaPhoto = useMaaJasmaPhoto && finalMediaUrl.isBlank(),
+                    status = "ready",
+                    createdAtMillis = System.currentTimeMillis()
                 )
                 val createResult = repo.createReel(uid, finalReel, finalMediaUrl, finalMediaType, finalThumbnailUrl)
                 if (createResult.isFailure) {
@@ -8070,9 +8222,10 @@ class SamajViewModel : ViewModel() {
                         ),
                         adMobMedia = state.adMobMedia.copy(
                             isUploadingReel = false,
-                            reelUploadProgress = 1f,
+                            reelUploadProgress = 0f,
                             reelUploadError = null,
-                            reelUploadStatusLabel = ""
+                            reelUploadStatusLabel = "",
+                            pendingRetryCount = 0
                         ),
                         statusBannerMessage = "Reel safaltapoorvak upload ho gayi"
                     )
@@ -8082,14 +8235,18 @@ class SamajViewModel : ViewModel() {
                     com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
                         context = ctx,
                         uploadId = queuedItemId ?: reelId,
+                        draftId = reelId,
                         localFilePath = verifiedVideoCanonicalPath,
                         ownerUid = uid,
                         title = newReel.reelTitleHindi,
                         caption = newReel.captionHindi,
+                        eventTimestampMillis = System.currentTimeMillis(),
                         deleteLocalFile = true,
-                        clearOwnerStaleFailures = true
+                        clearOwnerStaleFailures = true,
+                        emitCompletionEvent = true
                     )
                 }
+                resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
                 onUploadSuccess(reelId)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -8293,6 +8450,7 @@ class SamajViewModel : ViewModel() {
 
     fun deleteReel(reelId: String) {
         val targetReel = _uiState.value.reels.find { it.id == reelId }
+            ?: _uiState.value.brokenReels.find { it.id == reelId }
         if (targetReel == null || !canModifyOwnedEntity(targetReel.authorId)) {
             rejectUnauthorizedAction("⛔ अनुमति अस्वीकृत: केवल रील के मालिक या सुपर एडमिन ही इसे हटा सकते हैं।")
             return
@@ -8300,7 +8458,8 @@ class SamajViewModel : ViewModel() {
         _uiState.update { state ->
             state.copy(
                 feedContent = state.feedContent.copy(
-                                                            reels = state.reels.filterNot { it.id == reelId }
+                    reels = state.reels.filterNot { it.id == reelId },
+                    brokenReels = state.brokenReels.filterNot { it.id == reelId }
                 ),
                 statusBannerMessage = "🗑️ रील स्थायी रूप से हटा दी गई है!"
             )
@@ -16862,7 +17021,7 @@ class SamajViewModel : ViewModel() {
                         val storageInstance = com.google.firebase.storage.FirebaseStorage.getInstance()
                         storageInstance.maxUploadRetryTimeMillis = 180_000L
                         val videoRef = storageInstance.reference
-                            .child("reels/official/${System.currentTimeMillis()}.$ext")
+                            .child("reels/$uid/$reelId.mp4")
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
                             .build()
@@ -16884,7 +17043,51 @@ class SamajViewModel : ViewModel() {
                         }
                         val uploadSnap = uploadTask.await()
                         uploadSnap.error?.let { throw it }
-                        finalMediaUrl = uploadSnap.storage.downloadUrl.await().toString()
+                        val downloaded = uploadSnap.storage.downloadUrl.await().toString().trim()
+                        if (!downloaded.startsWith("https://", ignoreCase = true)) {
+                            throw IllegalStateException("वैध https:// वीडियो लिंक प्राप्त नहीं हुआ।")
+                        }
+                        finalMediaUrl = downloaded
+                        val officialThumbUrl = withContext(Dispatchers.IO) {
+                            com.example.data.ReelUploadQueueManager.extractAndUploadReelThumbnail(
+                                videoFile = verifiedFile,
+                                uid = uid,
+                                reelId = reelId
+                            )
+                        }
+                        finalMediaUrl = downloaded
+                        val db = officialAppDb()
+                        val locationMarker = if (isPinnedTop) "$OFFICIAL_APP_USERNAME • PINNED" else OFFICIAL_APP_USERNAME
+                        val reelData = hashMapOf<String, Any>(
+                            "uid" to uid,
+                            "ownerUid" to uid,
+                            "visibility" to "PUBLIC",
+                            "status" to "ready",
+                            "authorName" to OFFICIAL_APP_DISPLAY_NAME,
+                            "authorUsername" to OFFICIAL_APP_USERNAME,
+                            "authorLocation" to locationMarker,
+                            "isOfficialAnnouncement" to true,
+                            "isPinnedTop" to isPinnedTop,
+                            "isBlueTickVerified" to true,
+                            "title" to cleanTitle,
+                            "caption" to cleanCaption,
+                            "reelTitleHindi" to cleanTitle,
+                            "captionHindi" to cleanCaption,
+                            "audioTrackName" to cleanAudio,
+                            "mediaUrl" to finalMediaUrl,
+                            "videoUrl" to finalMediaUrl,
+                            "thumbnailUrl" to officialThumbUrl,
+                            "mediaType" to "VIDEO",
+                            "visualThemeId" to visualThemeId,
+                            "useMaaJasmaPhoto" to false,
+                            "likesCount" to 0,
+                            "likedByUids" to emptyList<String>(),
+                            "viewsCount" to 0,
+                            "comments" to emptyList<Map<String, Any>>(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        db.collection("reels").document(reelId).set(reelData).await()
                     } else {
                         val repo = firebaseRepo
                         if (localUri != null && repo != null) {
@@ -16899,31 +17102,39 @@ class SamajViewModel : ViewModel() {
                 }
 
                 val db = officialAppDb()
-                val locationMarker = if (isPinnedTop) "$OFFICIAL_APP_USERNAME • PINNED" else OFFICIAL_APP_USERNAME
-                val reelData = hashMapOf<String, Any>(
-                    "ownerUid" to uid, // Firestore ownership compliance only — never displayed publicly!
-                    "visibility" to "PUBLIC",
-                    "authorName" to OFFICIAL_APP_DISPLAY_NAME,
-                    "authorUsername" to OFFICIAL_APP_USERNAME,
-                    "authorLocation" to locationMarker,
-                    "isOfficialAnnouncement" to true,
-                    "isPinnedTop" to isPinnedTop,
-                    "isBlueTickVerified" to true,
-                    "reelTitleHindi" to cleanTitle,
-                    "captionHindi" to cleanCaption,
-                    "audioTrackName" to cleanAudio,
-                    "mediaUrl" to finalMediaUrl,
-                    "mediaType" to finalMediaType,
-                    "visualThemeId" to visualThemeId,
-                    "useMaaJasmaPhoto" to useMaaJasmaPhoto,
-                    "likesCount" to 0,
-                    "likedByUids" to emptyList<String>(),
-                    "viewsCount" to 0,
-                    "comments" to emptyList<Map<String, Any>>(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                db.collection("reels").document(reelId).set(reelData).await()
+                if (finalMediaType != "VIDEO") {
+                    val locationMarker = if (isPinnedTop) "$OFFICIAL_APP_USERNAME • PINNED" else OFFICIAL_APP_USERNAME
+                    val reelData = hashMapOf<String, Any>(
+                        "uid" to uid,
+                        "ownerUid" to uid,
+                        "visibility" to "PUBLIC",
+                        "status" to "ready",
+                        "authorName" to OFFICIAL_APP_DISPLAY_NAME,
+                        "authorUsername" to OFFICIAL_APP_USERNAME,
+                        "authorLocation" to locationMarker,
+                        "isOfficialAnnouncement" to true,
+                        "isPinnedTop" to isPinnedTop,
+                        "isBlueTickVerified" to true,
+                        "title" to cleanTitle,
+                        "caption" to cleanCaption,
+                        "reelTitleHindi" to cleanTitle,
+                        "captionHindi" to cleanCaption,
+                        "audioTrackName" to cleanAudio,
+                        "mediaUrl" to finalMediaUrl,
+                        "videoUrl" to finalMediaUrl,
+                        "thumbnailUrl" to "",
+                        "mediaType" to finalMediaType,
+                        "visualThemeId" to visualThemeId,
+                        "useMaaJasmaPhoto" to useMaaJasmaPhoto,
+                        "likesCount" to 0,
+                        "likedByUids" to emptyList<String>(),
+                        "viewsCount" to 0,
+                        "comments" to emptyList<Map<String, Any>>(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    db.collection("reels").document(reelId).set(reelData).await()
+                }
 
                 val notifId = "off_notif_${System.currentTimeMillis()}"
                 val notifPayload = hashMapOf<String, Any>(
@@ -16968,15 +17179,30 @@ class SamajViewModel : ViewModel() {
                         ),
                         adMobMedia = state.adMobMedia.copy(
                             isUploadingReel = false,
-                            reelUploadProgress = 1f,
+                            reelUploadProgress = 0f,
                             reelUploadError = null,
-                            reelUploadStatusLabel = ""
+                            reelUploadStatusLabel = "",
+                            pendingRetryCount = 0
                         ),
                         feedContent = state.feedContent.copy(
                             officialMetaByReelId = nextMetaMap,
                             reels = OfficialAppHelper.sortReelsWithPinnedFirst(state.reels, nextMetaMap)
                         ),
                         statusBannerMessage = "✓ @oadrajputsamajapp की नई वीडियो रील लाइव हुई!"
+                    )
+                }
+                appContextRef?.let { ctx ->
+                    com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                        context = ctx,
+                        uploadId = reelId,
+                        draftId = reelId,
+                        ownerUid = activeSyncedUid ?: _uiState.value.currentUser.uid,
+                        title = cleanTitle,
+                        caption = cleanCaption,
+                        eventTimestampMillis = System.currentTimeMillis(),
+                        deleteLocalFile = true,
+                        clearOwnerStaleFailures = true,
+                        emitCompletionEvent = false
                     )
                 }
                 logAnalyticsEvent(

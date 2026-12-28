@@ -155,6 +155,8 @@ fun CreateContentBottomSheet(
     reelUploadStatusLabel: String = "",
     publishedReelIds: Set<String> = emptySet(),
     publishedDraftKeys: Set<String> = emptySet(),
+    publishedTitleTimestampKeys: Set<String> = emptySet(),
+    pendingRetryCount: Int = 0,
     onClearReelUploadError: () -> Unit = {},
     isOfficialMode: Boolean = false,
     officialPinTop: Boolean = true,
@@ -361,6 +363,8 @@ fun CreateContentBottomSheet(
                         uploadStatusLabel = reelUploadStatusLabel,
                         publishedReelIds = publishedReelIds,
                         publishedDraftKeys = publishedDraftKeys,
+                        publishedTitleTimestampKeys = publishedTitleTimestampKeys,
+                        pendingRetryCount = pendingRetryCount,
                         onClearError = onClearReelUploadError,
                         onSubmit = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
                             onPublishReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
@@ -582,6 +586,8 @@ private fun _CreateReelForm(
     uploadStatusLabel: String = "",
     publishedReelIds: Set<String> = emptySet(),
     publishedDraftKeys: Set<String> = emptySet(),
+    publishedTitleTimestampKeys: Set<String> = emptySet(),
+    pendingRetryCount: Int = 0,
     onClearError: () -> Unit = {},
     onSubmit: (
         title: String,
@@ -615,7 +621,8 @@ private fun _CreateReelForm(
         com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
             context = pickerContext,
             publishedReelIds = publishedReelIds,
-            publishedDraftKeys = publishedDraftKeys
+            publishedDraftKeys = publishedDraftKeys,
+            publishedTitleTimestampKeys = publishedTitleTimestampKeys
         )
         com.example.data.ReelUploadQueueManager.loadQueue(pickerContext)
         if (!isUploading) {
@@ -626,12 +633,21 @@ private fun _CreateReelForm(
     }
 
     // यदि कोई कतारबद्ध रील/ड्राफ्ट पहले ही फ़ीड में प्रकाशित हो चुकी है तो उसे तुरंत auto-delete करें
-    LaunchedEffect(queuedReelUploads, publishedReelIds, publishedDraftKeys, pickerContext) {
-        if (queuedReelUploads.isNotEmpty() && (publishedReelIds.isNotEmpty() || publishedDraftKeys.isNotEmpty())) {
+    LaunchedEffect(
+        queuedReelUploads,
+        publishedReelIds,
+        publishedDraftKeys,
+        publishedTitleTimestampKeys,
+        pickerContext
+    ) {
+        if (queuedReelUploads.isNotEmpty() &&
+            (publishedReelIds.isNotEmpty() || publishedDraftKeys.isNotEmpty() || publishedTitleTimestampKeys.isNotEmpty())
+        ) {
             com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
                 context = pickerContext,
                 publishedReelIds = publishedReelIds,
-                publishedDraftKeys = publishedDraftKeys
+                publishedDraftKeys = publishedDraftKeys,
+                publishedTitleTimestampKeys = publishedTitleTimestampKeys
             )
         }
     }
@@ -675,79 +691,38 @@ private fun _CreateReelForm(
                 com.example.ui.components.isVideoMediaUrl(uri.toString(), mimeType, pickerContext)
 
             if (isVideo) {
-                selectedVideoContentUri = uri.toString()
-                com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = uri.toString()
                 com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
                 localVideoFile = null
+                selectedVideoContentUri = null
                 useMaaJasmaPhoto = false
-                if (uri.scheme.equals("file", ignoreCase = true)) {
-                    val existing = uri.path?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
-                    if (existing != null && existing.exists() && existing.length() > 0L) {
-                        localVideoFile = existing
-                        com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = existing
-                        selectedReelMediaUri = android.net.Uri.fromFile(existing).toString()
-                    } else {
-                        selectedReelMediaUri = uri.toString()
+                isPreparingVideo = true
+                coroutineScope.launch {
+                    val copyResult = withContext(Dispatchers.IO) {
+                        com.example.data.ReelUploadQueueManager.copyAndValidatePickedVideo(
+                            context = pickerContext,
+                            sourceUri = uri
+                        )
                     }
-                } else {
-                    isPreparingVideo = true
-                    val ext = when {
-                        mimeType.contains("webm", ignoreCase = true) -> "webm"
-                        mimeType.contains("3gpp", ignoreCase = true) -> "3gp"
-                        mimeType.contains("quicktime", ignoreCase = true) -> "mov"
-                        else -> "mp4"
-                    }
-                    coroutineScope.launch {
-                        val copyResult = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val pendingDir = com.example.viewmodel.SamajViewModel.getPendingReelsDir(pickerContext)
-                                val destFile = java.io.File(
-                                    pendingDir,
-                                    "reel_${System.currentTimeMillis()}.$ext"
-                                )
-                                val inputStream = pickerContext.contentResolver.openInputStream(uri)
-                                    ?: throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी।")
-                                inputStream.use { input ->
-                                    java.io.FileOutputStream(destFile).use { output ->
-                                        val buffer = ByteArray(64 * 1024)
-                                        var totalBytes = 0L
-                                        while (true) {
-                                            val read = input.read(buffer)
-                                            if (read <= 0) break
-                                            totalBytes += read
-                                            if (totalBytes > 150L * 1024L * 1024L) {
-                                                runCatching { destFile.delete() }
-                                                throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
-                                            }
-                                            output.write(buffer, 0, read)
-                                        }
-                                        output.flush()
-                                    }
-                                }
-                                if (!destFile.exists() || destFile.length() <= 0L) {
-                                    runCatching { destFile.delete() }
-                                    throw IllegalStateException("वीडियो कॉपी अधूरी रही। कृपया दूसरा वीडियो चुनें।")
-                                }
-                                destFile
-                            }
+                    isPreparingVideo = false
+                    copyResult
+                        .onSuccess { (copiedFile, _) ->
+                            val copiedUri = android.net.Uri.fromFile(copiedFile).toString()
+                            localVideoFile = copiedFile
+                            selectedVideoContentUri = copiedUri
+                            com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = copiedFile
+                            com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = copiedUri
+                            selectedReelMediaUri = copiedUri
+                            localPrepareError = null
                         }
-                        isPreparingVideo = false
-                        copyResult
-                            .onSuccess { copiedFile ->
-                                localVideoFile = copiedFile
-                                com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = copiedFile
-                                com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = uri.toString()
-                                selectedReelMediaUri = android.net.Uri.fromFile(copiedFile).toString()
-                                localPrepareError = null
-                            }
-                            .onFailure { err ->
-                                localVideoFile = null
-                                com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
-                                selectedReelMediaUri = null
-                                localPrepareError = err.localizedMessage?.takeIf { it.isNotBlank() }
-                                    ?: "वीडियो तैयार करने में त्रुटि हुई। कृपया दोबारा चुनें।"
-                            }
-                    }
+                        .onFailure { err ->
+                            localVideoFile = null
+                            selectedVideoContentUri = null
+                            com.example.viewmodel.SamajViewModel.pendingLocalVideoFile = null
+                            com.example.viewmodel.SamajViewModel.pendingOriginalVideoUri = null
+                            selectedReelMediaUri = null
+                            localPrepareError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "वीडियो तैयार करने में त्रुटि हुई। कृपया सही वीडियो दोबारा चुनें।"
+                        }
                 }
             } else {
                 localVideoFile = null
@@ -923,10 +898,10 @@ private fun _CreateReelForm(
         }
 
         val isJustCompleted = !isUploading && uploadProgress >= 1f && uploadError.isNullOrBlank()
-        // जब तक सक्रिय अपलोड वास्तव में विफल न हो, stale "Object does not exist / file missing" बैनर न दिखाएँ
+        // जब तक वर्तमान सत्र में नया अपलोड वास्तव में विफल न हो, stale "Object does not exist / रील फ़ाइल उपलब्ध नहीं है" बैनर न दिखाएँ
         val visibleUploadError = uploadError?.takeIf { err ->
             val isStaleErr = com.example.data.ReelUploadQueueManager.isStaleMissingFileError(err)
-            !isStaleErr || hasAttemptedUploadInSession
+            !isStaleErr || (hasAttemptedUploadInSession && pendingRetryCount > 0)
         }
         val combinedError = if (isJustCompleted) null else (localPrepareError?.takeIf { it.isNotBlank() } ?: visibleUploadError)
         if (!combinedError.isNullOrBlank()) {
@@ -966,22 +941,41 @@ private fun _CreateReelForm(
             }
         }
 
-        // जब तक वर्तमान सत्र में नया अपलोड वास्तव में विफल न हो, तब तक पुराना Retry कार्ड बिल्कुल न दिखाएँ
-        val failedOnlyItems = remember(queuedReelUploads, publishedReelIds, publishedDraftKeys, pickerContext) {
+        // यदि Reels feed में वही ID / draftId / title+timestamp पहले से मौजूद है या नया अपलोड फेल नहीं हुआ है, तो Retry कार्ड कभी न दिखाएँ
+        val failedOnlyItems = remember(
+            queuedReelUploads,
+            publishedReelIds,
+            publishedDraftKeys,
+            publishedTitleTimestampKeys,
+            pickerContext
+        ) {
             queuedReelUploads.filter { item ->
                 val fp = com.example.data.ReelUploadQueueManager.draftFingerprint(
                     item.ownerUid,
                     item.title,
                     item.caption
                 )
+                val tsKey = com.example.data.ReelUploadQueueManager.titleTimestampFingerprint(
+                    item.ownerUid,
+                    item.title,
+                    item.createdAtMillis.takeIf { it > 0L } ?: item.updatedAtMillis
+                )
                 val alreadyPublished = item.id in publishedReelIds ||
-                    (fp.isNotBlank() && fp in publishedDraftKeys)
+                    (item.draftId.isNotBlank() && item.draftId in publishedReelIds) ||
+                    (fp.isNotBlank() && fp in publishedDraftKeys) ||
+                    (tsKey.isNotBlank() && tsKey in publishedTitleTimestampKeys)
                 item.status == com.example.data.ReelUploadStatus.FAILED &&
                     !alreadyPublished &&
+                    !com.example.data.ReelUploadQueueManager.isStaleMissingFileError(item.errorMessage) &&
                     item.hasValidLocalFile(pickerContext)
             }
         }
-        if (!isUploading && !isJustCompleted && hasAttemptedUploadInSession && failedOnlyItems.isNotEmpty()) {
+        val effectiveRetryBadgeCount = if (pendingRetryCount > 0) {
+            minOf(pendingRetryCount, failedOnlyItems.size)
+        } else {
+            failedOnlyItems.size
+        }
+        if (!isUploading && !isJustCompleted && hasAttemptedUploadInSession && effectiveRetryBadgeCount > 0 && failedOnlyItems.isNotEmpty()) {
             val latestQueued = failedOnlyItems.first()
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -996,7 +990,7 @@ private fun _CreateReelForm(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "📁 रील अपलोड विफल — बिना दोबारा चुने Retry करें (${failedOnlyItems.size})",
+                        text = "📁 रील अपलोड विफल — बिना दोबारा चुने Retry करें ($effectiveRetryBadgeCount)",
                         color = RoyalMaroon,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold

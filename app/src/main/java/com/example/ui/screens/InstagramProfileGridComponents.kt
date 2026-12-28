@@ -1430,32 +1430,43 @@ private fun _SingleReelDetailDialog(
         ) {
             // Background Media / Video / Murti / Theme + Saved Filter, Overlays & Streaming Music
             val detailContext = LocalContext.current
-            val effectiveReelMediaUrl = remember(reel.id, reel.videoUrl, reel.mediaUrl) {
-                reel.videoUrl.ifBlank { reel.mediaUrl }.trim()
+            var refreshedReelOverride by remember(reel.id) { mutableStateOf<SocialReel?>(null) }
+            val activeReel = refreshedReelOverride ?: reel
+            val effectiveReelMediaUrl = remember(activeReel.id, activeReel.videoUrl, activeReel.mediaUrl) {
+                activeReel.videoUrl.ifBlank { activeReel.mediaUrl }.trim()
             }
             val hasRealReelMedia = isRenderableMediaUrl(effectiveReelMediaUrl)
-            val isReelVideo = remember(reel.id, effectiveReelMediaUrl, reel.videoUrl, reel.mediaType, detailContext) {
-                reel.videoUrl.isNotBlank() || isVideoMediaUrl(effectiveReelMediaUrl, reel.mediaType, detailContext)
+            val isReelVideo = remember(activeReel.id, effectiveReelMediaUrl, activeReel.videoUrl, activeReel.mediaType, detailContext) {
+                activeReel.mediaType.equals("VIDEO", ignoreCase = true) ||
+                    activeReel.videoUrl.isNotBlank() ||
+                    isVideoMediaUrl(effectiveReelMediaUrl, activeReel.mediaType, detailContext)
             }
-            val hasReelMusic = reel.audioPreviewUrl.isNotBlank()
-            var isProfileReelMusicMuted by remember(reel.id) { mutableStateOf(false) }
-            var isProfileReelVideoPlaying by remember(reel.id) { mutableStateOf(true) }
-            val reelFilter = remember(reel.mediaFilterId) {
-                com.example.ui.components.MediaVisualFilter.fromId(reel.mediaFilterId)
+            val triggerFreshProfileReelFetch: () -> Unit = {
+                com.example.SamajApplication.onRefreshReelDocHook?.invoke(activeReel.id) { fresh ->
+                    if (fresh != null) {
+                        refreshedReelOverride = fresh
+                    }
+                }
+            }
+            val hasReelMusic = activeReel.audioPreviewUrl.isNotBlank()
+            var isProfileReelMusicMuted by remember(activeReel.id) { mutableStateOf(false) }
+            var isProfileReelVideoPlaying by remember(activeReel.id) { mutableStateOf(true) }
+            val reelFilter = remember(activeReel.mediaFilterId) {
+                com.example.ui.components.MediaVisualFilter.fromId(activeReel.mediaFilterId)
             }
             if (hasReelMusic) {
                 com.example.ui.components.BackgroundMusicStreamPlayer(
-                    audioUrl = reel.audioPreviewUrl,
+                    audioUrl = activeReel.audioPreviewUrl,
                     isPlaying = !isReelVideo || isProfileReelVideoPlaying,
                     isMuted = isProfileReelMusicMuted,
                     loop = true
                 )
             }
             if (hasRealReelMedia && isReelVideo) {
-                androidx.compose.runtime.key(reel.id, effectiveReelMediaUrl) {
+                androidx.compose.runtime.key(activeReel.id, effectiveReelMediaUrl) {
                     InAppVideoPlayerBox(
                         videoUrl = effectiveReelMediaUrl,
-                        thumbnailUrl = reel.thumbnailUrl,
+                        thumbnailUrl = activeReel.thumbnailUrl,
                         autoPlay = true,
                         loop = true,
                         showControls = true,
@@ -1463,6 +1474,7 @@ private fun _SingleReelDetailDialog(
                         forceMuteOriginalAudio = hasReelMusic,
                         resizeModeFit = true,
                         onPlayStateChanged = { isProfileReelVideoPlaying = it },
+                        onPlaybackErrorRefreshRequested = { _, _ -> triggerFreshProfileReelFetch() },
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Black)

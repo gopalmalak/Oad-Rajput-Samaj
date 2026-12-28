@@ -1697,6 +1697,7 @@ data class AdMobUiState(
     val reelUploadProgress: Float = 0f,
     val reelUploadError: String? = null,
     val reelUploadStatusLabel: String = "",
+    val pendingRetryCount: Int = 0,
     val isUploadingChatMedia: Boolean = false
 )
 
@@ -1705,6 +1706,7 @@ data class FeedContentState(
     val stories: List<SocialStory> = emptyList(),
     val posts: List<SocialPost> = emptyList(),
     val reels: List<SocialReel> = emptyList(),
+    val brokenReels: List<SocialReel> = emptyList(),
     val followedAuthorIds: Set<String> = emptySet(),
     val isFollowingProfileSelfDemo: Boolean = false,
     val savedPostIds: Set<String> = emptySet(),

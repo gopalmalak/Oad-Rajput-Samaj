@@ -1518,18 +1518,28 @@ fun OadRajputSamajAppRoot(
             reelUploadError = uiState.reelUploadError,
             reelUploadStatusLabel = uiState.reelUploadStatusLabel,
             publishedReelIds = uiState.reels
-                .filter {
-                    it.mediaUrl.startsWith("http", ignoreCase = true) ||
-                        it.videoUrl.startsWith("http", ignoreCase = true) ||
-                        it.useMaaJasmaPhoto
+                .filter { r ->
+                    val isVideo = r.mediaType.equals("VIDEO", ignoreCase = true) || r.videoUrl.isNotBlank()
+                    when {
+                        isVideo -> com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(
+                            r.videoUrl.ifBlank { r.mediaUrl }
+                        )
+                        r.mediaUrl.isNotBlank() -> com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(r.mediaUrl)
+                        else -> r.useMaaJasmaPhoto
+                    }
                 }
                 .map { it.id }
                 .toSet(),
             publishedDraftKeys = uiState.reels
-                .filter {
-                    it.mediaUrl.startsWith("http", ignoreCase = true) ||
-                        it.videoUrl.startsWith("http", ignoreCase = true) ||
-                        it.useMaaJasmaPhoto
+                .filter { r ->
+                    val isVideo = r.mediaType.equals("VIDEO", ignoreCase = true) || r.videoUrl.isNotBlank()
+                    when {
+                        isVideo -> com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(
+                            r.videoUrl.ifBlank { r.mediaUrl }
+                        )
+                        r.mediaUrl.isNotBlank() -> com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(r.mediaUrl)
+                        else -> r.useMaaJasmaPhoto
+                    }
                 }
                 .mapNotNull { r ->
                     com.example.data.ReelUploadQueueManager.draftFingerprint(
@@ -1539,6 +1549,26 @@ fun OadRajputSamajAppRoot(
                     ).takeIf { it.isNotBlank() }
                 }
                 .toSet(),
+            publishedTitleTimestampKeys = uiState.reels
+                .filter { r ->
+                    val isVideo = r.mediaType.equals("VIDEO", ignoreCase = true) || r.videoUrl.isNotBlank()
+                    when {
+                        isVideo -> com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(
+                            r.videoUrl.ifBlank { r.mediaUrl }
+                        )
+                        r.mediaUrl.isNotBlank() -> com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(r.mediaUrl)
+                        else -> r.useMaaJasmaPhoto
+                    }
+                }
+                .flatMap { r ->
+                    com.example.data.ReelUploadQueueManager.titleTimestampFingerprintCandidates(
+                        r.authorId,
+                        r.reelTitleHindi,
+                        r.createdAtMillis
+                    )
+                }
+                .toSet(),
+            pendingRetryCount = uiState.pendingRetryCount,
             onClearReelUploadError = samajViewModel::clearReelUploadError,
             onPublishFeedPost = samajViewModel::addNewFeedPost,
             onPublishReel = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
@@ -1551,7 +1581,7 @@ fun OadRajputSamajAppRoot(
                     mediaUri = mediaUri,
                     creativeOverlay = creativeOverlay,
                     onUploadSuccess = { reelId ->
-                        samajViewModel.resetReelUploadUiState()
+                        samajViewModel.resetReelUploadUiState("Reel safaltapoorvak upload ho gayi")
                         showCreateContentSheet = false
                         showDedicatedStoriesInReelsTab = false
                         samajViewModel.keepLiveAppOnReelsTab(reelId)

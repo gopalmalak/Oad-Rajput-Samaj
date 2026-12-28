@@ -2488,9 +2488,33 @@ fun VerticalReelsPlayerSection(
     onLoadMoreReels: () -> Unit = { com.example.SamajApplication.onLoadMoreReelsHook?.invoke() }
 ) {
     val isWeakOrOfflineNetwork by com.example.SamajApplication.isWeakOrOfflineNetwork.collectAsState()
+    val reelsHostContext = LocalContext.current
+    val reelsLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val sharedPlayerState by com.example.ui.components.SharedReelExoPlayerManager.state.collectAsState()
     var locallyBlockedAuthorIds by remember { mutableStateOf(setOf<String>()) }
     val visibleReels = remember(reels, locallyBlockedAuthorIds) {
-        reels.filterNot { it.authorId in locallyBlockedAuthorIds }
+        reels.filter { reel ->
+            val url = reel.videoUrl.trim()
+            reel.authorId !in locallyBlockedAuthorIds &&
+                reel.status.equals("ready", ignoreCase = true) &&
+                url.startsWith("https://", ignoreCase = true) &&
+                url.length > 12 &&
+                url.none { it.isWhitespace() }
+        }
+    }
+    DisposableEffect(reelsLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+            ) {
+                com.example.ui.components.SharedReelExoPlayerManager.pause()
+            }
+        }
+        runCatching { reelsLifecycleOwner.lifecycle.addObserver(observer) }
+        onDispose {
+            runCatching { reelsLifecycleOwner.lifecycle.removeObserver(observer) }
+            com.example.ui.components.SharedReelExoPlayerManager.release()
+        }
     }
     if (visibleReels.isEmpty()) {
         Box(
@@ -2605,7 +2629,8 @@ fun VerticalReelsPlayerSection(
                         isBlueTickAuthor = reel.authorId in blueTickMemberIds,
                         onBackFromReels = onBackFromReels,
                         onReelViewed = { onReelViewed(reel) },
-                        isWeakNetwork = isWeakOrOfflineNetwork
+                        isWeakNetwork = isWeakOrOfflineNetwork,
+                        sharedPlayerState = sharedPlayerState
                     )
                 }
                 is String -> {
@@ -2641,7 +2666,8 @@ private fun _SingleReelFullScreenPage(
     isBlueTickAuthor: Boolean = false,
     onBackFromReels: (() -> Unit)? = null,
     onReelViewed: () -> Unit = {},
-    isWeakNetwork: Boolean = false
+    isWeakNetwork: Boolean = false,
+    sharedPlayerState: com.example.ui.components.SharedReelPlayerState = com.example.ui.components.SharedReelPlayerState()
 ) {
     var showEditReelDialog by remember { mutableStateOf(false) }
     var isReelMusicMuted by remember(reel.id) { mutableStateOf(false) }
@@ -2661,24 +2687,58 @@ private fun _SingleReelFullScreenPage(
     }
 
     val reelContext = LocalContext.current
-    val effectiveReelMediaUrl = remember(reel.id, reel.videoUrl, reel.mediaUrl) {
-        reel.videoUrl.ifBlank { reel.mediaUrl }.trim()
+    var refreshedReelOverride by remember(reel.id) { mutableStateOf<SocialReel?>(null) }
+    var isRefreshingMissingUrl by remember(reel.id) { mutableStateOf(false) }
+    var attemptedMissingUrlRefresh by remember(reel.id) { mutableStateOf(false) }
+    val activeReel = refreshedReelOverride ?: reel
+    val effectiveReelMediaUrl = remember(activeReel.id, activeReel.videoUrl, activeReel.mediaUrl) {
+        activeReel.videoUrl.ifBlank { activeReel.mediaUrl }.trim()
     }
-    val hasRealReelMedia = remember(reel.id, effectiveReelMediaUrl) {
+    val hasRealReelMedia = remember(activeReel.id, effectiveReelMediaUrl) {
         isRenderableMediaUrl(effectiveReelMediaUrl)
     }
-    val isReelVideo = remember(reel.id, effectiveReelMediaUrl, reel.videoUrl, reel.mediaType, reelContext) {
-        reel.videoUrl.isNotBlank() || isVideoMediaUrl(effectiveReelMediaUrl, reel.mediaType, reelContext)
+    val isReelVideo = remember(activeReel.id, effectiveReelMediaUrl, activeReel.videoUrl, activeReel.mediaType, reelContext) {
+        activeReel.mediaType.equals("VIDEO", ignoreCase = true) ||
+            activeReel.videoUrl.isNotBlank() ||
+            isVideoMediaUrl(effectiveReelMediaUrl, activeReel.mediaType, reelContext)
     }
-    val hasReelMusic = remember(reel.id, reel.audioPreviewUrl) {
-        reel.audioPreviewUrl.isNotBlank()
+    val isPlayableVideoUrlValid = remember(effectiveReelMediaUrl, isReelVideo) {
+        if (!isReelVideo) hasRealReelMedia
+        else com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(effectiveReelMediaUrl) ||
+            effectiveReelMediaUrl.startsWith("content://", ignoreCase = true) ||
+            effectiveReelMediaUrl.startsWith("file://", ignoreCase = true)
+    }
+    val triggerFreshReelFetch: () -> Unit = {
+        if (!isRefreshingMissingUrl && activeReel.id.isNotBlank()) {
+            isRefreshingMissingUrl = true
+            val hook = com.example.SamajApplication.onRefreshReelDocHook
+            if (hook != null) {
+                hook(activeReel.id) { fresh ->
+                    isRefreshingMissingUrl = false
+                    if (fresh != null) {
+                        refreshedReelOverride = fresh
+                    }
+                }
+            } else {
+                isRefreshingMissingUrl = false
+            }
+        }
+    }
+    LaunchedEffect(activeReel.id, isActivePage, isReelVideo, isPlayableVideoUrlValid) {
+        if (isActivePage && isReelVideo && !isPlayableVideoUrlValid && !activeReel.useMaaJasmaPhoto && !attemptedMissingUrlRefresh) {
+            attemptedMissingUrlRefresh = true
+            triggerFreshReelFetch()
+        }
+    }
+    val hasReelMusic = remember(activeReel.id, activeReel.audioPreviewUrl) {
+        activeReel.audioPreviewUrl.isNotBlank()
     }
 
     // Stream attached Reel music ONLY while this Reel page is active and user allowed playback on weak network
     if (hasReelMusic && isActivePage && (!isWeakNetwork || userTappedPlayOnWeakNet)) {
-        androidx.compose.runtime.key(reel.id, reel.audioPreviewUrl) {
+        androidx.compose.runtime.key(activeReel.id, activeReel.audioPreviewUrl) {
             com.example.ui.components.BackgroundMusicStreamPlayer(
-                audioUrl = reel.audioPreviewUrl,
+                audioUrl = activeReel.audioPreviewUrl,
                 isPlaying = !isReelVideo || isReelVideoPlaying,
                 isMuted = isReelMusicMuted,
                 loop = true
@@ -2694,7 +2754,7 @@ private fun _SingleReelFullScreenPage(
                     Brush.verticalGradient(listOf(Color.Black, Color.Black))
                 } else {
                     Brush.verticalGradient(
-                        colors = when (reel.visualThemeId % 4) {
+                        colors = when (activeReel.visualThemeId % 4) {
                             0 -> listOf(Color(0xFF28060C), DeepMaroon, Color(0xFF471019), Color(0xFF180408))
                             1 -> listOf(Color(0xFF1A0E36), Color(0xFF3A1344), DeepMaroon, Color(0xFF140508))
                             2 -> listOf(Color(0xFF3B1A06), DeepSaffron, DeepMaroon, Color(0xFF180408))
@@ -2704,10 +2764,10 @@ private fun _SingleReelFullScreenPage(
                 }
             )
     ) {
-        val reelFilter = remember(reel.mediaFilterId) {
-            com.example.ui.components.MediaVisualFilter.fromId(reel.mediaFilterId)
+        val reelFilter = remember(activeReel.mediaFilterId) {
+            com.example.ui.components.MediaVisualFilter.fromId(activeReel.mediaFilterId)
         }
-        if (hasRealReelMedia) {
+        if (hasRealReelMedia && (!isReelVideo || isPlayableVideoUrlValid)) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2715,21 +2775,136 @@ private fun _SingleReelFullScreenPage(
                 contentAlignment = Alignment.Center
             ) {
                 if (isReelVideo) {
+                    val isCurrentSharedUrl = sharedPlayerState.activeUrl == effectiveReelMediaUrl
+                    val showSharedError = isCurrentSharedUrl && sharedPlayerState.hasError
+                    val showSharedBuffering = isCurrentSharedUrl && sharedPlayerState.isBuffering && !sharedPlayerState.hasRenderedFirstFrame && !showSharedError
+                    val showThumbBackdrop = !isCurrentSharedUrl || !sharedPlayerState.hasRenderedFirstFrame || showSharedError
                     if (isActivePage && (!isWeakNetwork || userTappedPlayOnWeakNet)) {
-                        androidx.compose.runtime.key(reel.id, effectiveReelMediaUrl) {
-                            InAppVideoPlayerBox(
-                                videoUrl = effectiveReelMediaUrl,
-                                thumbnailUrl = reel.thumbnailUrl,
-                                autoPlay = true,
+                        LaunchedEffect(activeReel.id, effectiveReelMediaUrl, isActivePage, hasReelMusic, isReelMusicMuted) {
+                            com.example.ui.components.SharedReelExoPlayerManager.switchToMedia(
+                                context = reelContext,
+                                httpsUrl = effectiveReelMediaUrl,
                                 loop = true,
-                                showControls = true,
-                                muteButtonAtTopStart = true,
-                                muteButtonStartOffsetDp = if (onBackFromReels != null) 62 else 14,
-                                forceMuteOriginalAudio = hasReelMusic,
-                                resizeModeFit = true,
-                                onPlayStateChanged = { isReelVideoPlaying = it },
-                                modifier = Modifier.fillMaxSize()
+                                playWhenReady = true,
+                                isMuted = hasReelMusic || isReelMusicMuted
                             )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // लोड होते समय या फेल होने पर थंबनेल दिखाएँ, काली स्क्रीन नहीं
+                            if (showThumbBackdrop) {
+                                com.example.ui.components.VideoFrameThumbnailImage(
+                                    videoUrl = effectiveReelMediaUrl,
+                                    thumbnailUrl = activeReel.thumbnailUrl,
+                                    contentDescription = activeReel.reelTitleHindi,
+                                    contentScale = ContentScale.Fit,
+                                    maxSizePx = 720,
+                                    showPlayIconOverlay = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            if (!showSharedError) {
+                                androidx.compose.ui.viewinterop.AndroidView(
+                                    factory = { ctx ->
+                                        val pv = runCatching {
+                                            android.view.LayoutInflater.from(ctx)
+                                                .inflate(com.example.R.layout.view_reel_player_texture, null) as androidx.media3.ui.PlayerView
+                                        }.getOrElse {
+                                            androidx.media3.ui.PlayerView(ctx)
+                                        }
+                                        pv.apply {
+                                            layoutParams = android.view.ViewGroup.LayoutParams(
+                                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            useController = false
+                                            setKeepContentOnPlayerReset(true)
+                                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                            keepScreenOn = true
+                                            com.example.ui.components.SharedReelExoPlayerManager.attachToPlayerView(this, ctx)
+                                        }
+                                    },
+                                    update = { pv ->
+                                        pv.keepScreenOn = isActivePage
+                                        com.example.ui.components.SharedReelExoPlayerManager.attachToPlayerView(pv, reelContext)
+                                    },
+                                    onRelease = { pv ->
+                                        pv.keepScreenOn = false
+                                        com.example.ui.components.SharedReelExoPlayerManager.detachPlayerView(pv)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable(onClickLabel = "चलाएं या रोकें") {
+                                            val playingNow = com.example.ui.components.SharedReelExoPlayerManager.togglePlayPause()
+                                            isReelVideoPlaying = playingNow
+                                        }
+                                )
+                            }
+                            if (showSharedBuffering) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("reel_loading_spinner")
+                                )
+                            }
+                            if (showSharedError) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x99140608))
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = sharedPlayerState.errorMessageHindi
+                                            ?: "वीडियो लोड नहीं हो सका। कृपया इंटरनेट जाँच कर दोबारा कोशिश करें।",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Button(
+                                        onClick = {
+                                            triggerFreshReelFetch()
+                                            com.example.ui.components.SharedReelExoPlayerManager.reloadCurrent(
+                                                context = reelContext,
+                                                fallbackUrl = effectiveReelMediaUrl,
+                                                loop = true,
+                                                isMuted = hasReelMusic || isReelMusicMuted
+                                            )
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                                        shape = RoundedCornerShape(20.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("reel_error_retry_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "फिर से चलाएं",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "रीलोड करें",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else if (isActivePage && isWeakNetwork) {
                         Box(
@@ -2743,8 +2918,8 @@ private fun _SingleReelFullScreenPage(
                         ) {
                             com.example.ui.components.VideoFrameThumbnailImage(
                                 videoUrl = effectiveReelMediaUrl,
-                                thumbnailUrl = reel.thumbnailUrl,
-                                contentDescription = reel.reelTitleHindi,
+                                thumbnailUrl = activeReel.thumbnailUrl,
+                                contentDescription = activeReel.reelTitleHindi,
                                 contentScale = ContentScale.Fit,
                                 maxSizePx = 480,
                                 showPlayIconOverlay = true,
@@ -2770,8 +2945,8 @@ private fun _SingleReelFullScreenPage(
                     } else {
                         com.example.ui.components.VideoFrameThumbnailImage(
                             videoUrl = effectiveReelMediaUrl,
-                            thumbnailUrl = reel.thumbnailUrl,
-                            contentDescription = reel.reelTitleHindi,
+                            thumbnailUrl = activeReel.thumbnailUrl,
+                            contentDescription = activeReel.reelTitleHindi,
                             contentScale = ContentScale.Fit,
                             maxSizePx = if (isWeakNetwork) 480 else 720,
                             showPlayIconOverlay = true,
@@ -2781,11 +2956,82 @@ private fun _SingleReelFullScreenPage(
                 } else {
                     RobustRemoteMediaImage(
                         url = effectiveReelMediaUrl,
-                        contentDescription = reel.reelTitleHindi,
+                        contentDescription = activeReel.reelTitleHindi,
                         contentScale = ContentScale.Fit,
                         colorFilter = reelFilter.toColorFilter(),
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+            }
+        } else if (isReelVideo && !activeReel.useMaaJasmaPhoto) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC140608))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isRefreshingMissingUrl) {
+                        CircularProgressIndicator(
+                            color = BrightGold,
+                            strokeWidth = 2.6.dp,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            text = "वीडियो जानकारी रीफ्रेश हो रही है...",
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        Text(
+                            text = "वीडियो लोड नहीं हो सका",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = if (effectiveReelMediaUrl.isBlank()) {
+                                "वीडियो लिंक अभी उपलब्ध नहीं है। कृपया दोबारा प्रयास करें।"
+                            } else {
+                                "वीडियो लिंक अमान्य या अधूरा है। कृपया रीलोड करें।"
+                            },
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                attemptedMissingUrlRefresh = true
+                                triggerFreshReelFetch()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reel_missing_url_retry_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "रीलोड करें",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "दोबारा लोड करें",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
                 }
             }
         }

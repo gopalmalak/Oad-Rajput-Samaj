@@ -31,6 +31,7 @@ enum class ReelUploadStatus {
 
 data class PendingReelUploadItem(
     val id: String,
+    val draftId: String = "",
     val ownerUid: String,
     val localFilePath: String,
     val mimeType: String = "video/mp4",
@@ -67,14 +68,18 @@ data class PendingReelUploadItem(
     fun resolveSafeLocalFile(context: Context): File? {
         if (localFilePath.isBlank()) return null
         return runCatching {
-            val pendingRoot = File(context.filesDir, ReelUploadQueueManager.PENDING_REELS_DIR_NAME).canonicalFile
+            val cacheReelsRoot = File(context.cacheDir, ReelUploadQueueManager.CACHE_REELS_DIR_NAME).canonicalFile
+            val legacyPendingRoot = File(context.filesDir, ReelUploadQueueManager.PENDING_REELS_DIR_NAME).canonicalFile
             val candidate = File(localFilePath).canonicalFile
-            if (candidate.path.startsWith(pendingRoot.path + File.separator)) candidate else null
+            val inCacheReels = candidate.path.startsWith(cacheReelsRoot.path + File.separator)
+            val inLegacyDir = candidate.path.startsWith(legacyPendingRoot.path + File.separator)
+            if (inCacheReels || inLegacyDir) candidate else null
         }.getOrNull()
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
+        put("draftId", draftId)
         put("ownerUid", ownerUid)
         put("localFilePath", localFilePath)
         put("mimeType", mimeType)
@@ -112,6 +117,7 @@ data class PendingReelUploadItem(
             if (id.isBlank() || path.isBlank()) return null
             return PendingReelUploadItem(
                 id = id,
+                draftId = obj.optString("draftId").trim(),
                 ownerUid = obj.optString("ownerUid").trim(),
                 localFilePath = path,
                 mimeType = obj.optString("mimeType", "video/mp4").ifBlank { "video/mp4" },
@@ -156,15 +162,191 @@ object ReelUploadQueueManager {
     private const val KEY_QUEUE_JSON = "pending_reel_uploads_json"
     private const val WORK_TAG = "samaj_reel_upload_work"
     const val KEY_INPUT_UPLOAD_ID = "upload_id"
+    private const val TIMESTAMP_BUCKET_MILLIS = 15L * 60L * 1000L
+
+    data class ReelUploadCompletionEvent(
+        val uploadId: String,
+        val completedAtMillis: Long = System.currentTimeMillis()
+    )
 
     private val lock = Any()
     private val _queueFlow = MutableStateFlow<List<PendingReelUploadItem>>(emptyList())
     val queueFlow: StateFlow<List<PendingReelUploadItem>> = _queueFlow.asStateFlow()
 
+    private val _lastCompletionEventFlow = MutableStateFlow<ReelUploadCompletionEvent?>(null)
+    val lastCompletionEventFlow: StateFlow<ReelUploadCompletionEvent?> = _lastCompletionEventFlow.asStateFlow()
+
+    fun consumeCompletionEvent() {
+        _lastCompletionEventFlow.value = null
+    }
+
+    /**
+     * जांचें कि URL सचमुच वैध और प्ले करने योग्य http/https रील लिंक है या नहीं।
+     * खाली या अधूरे URL पर न तो queue cleanup ट्रिगर होगा और न ही अधूरा प्लेबैक चलेगा।
+     */
+    fun isValidPlayableReelUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.length < 12) return false
+        if (trimmed.any { it.isWhitespace() }) return false
+        val lower = trimmed.lowercase()
+        if (lower == "null" || lower == "undefined" || lower.contains("pending") && !lower.startsWith("http")) {
+            return false
+        }
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false
+        return runCatching {
+            val uri = android.net.Uri.parse(trimmed)
+            val host = uri.host.orEmpty()
+            host.isNotBlank() && host.contains('.')
+        }.getOrElse {
+            trimmed.substringAfter("://", "").substringBefore('/').contains('.')
+        }
+    }
+
+    const val CACHE_REELS_DIR_NAME = "reels"
+
     fun getQueueDir(context: Context): File {
-        return File(context.applicationContext.filesDir, PENDING_REELS_DIR_NAME).apply {
+        return File(context.applicationContext.cacheDir, CACHE_REELS_DIR_NAME).apply {
             if (!exists()) mkdirs()
         }
+    }
+
+    /**
+     * क्या यह फ़ाइल ऐप के सुरक्षित रील फ़ोल्डर (cacheDir/reels/ या पुराना filesDir/reel_uploads/) में है?
+     */
+    fun isInsideManagedReelsDir(context: Context, file: File): Boolean {
+        return runCatching {
+            val canonical = file.canonicalFile
+            val cacheReelsRoot = File(context.applicationContext.cacheDir, CACHE_REELS_DIR_NAME).canonicalFile
+            val legacyPendingRoot = File(context.applicationContext.filesDir, PENDING_REELS_DIR_NAME).canonicalFile
+            canonical.path.startsWith(cacheReelsRoot.path + File.separator) ||
+                canonical.path.startsWith(legacyPendingRoot.path + File.separator)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * गैलरी से वीडियो चुनते ही तुरंत ContentResolver से cacheDir/reels/ में असली फ़ाइल कॉपी करें
+     * और जांचें कि फाइल मौजूद है, साइज > 0 है और mimeType "video/" से शुरू होता है।
+     */
+    fun copyAndValidatePickedVideo(
+        context: Context,
+        sourceUri: android.net.Uri,
+        maxBytes: Long = 150L * 1024L * 1024L
+    ): Result<Pair<File, String>> = runCatching {
+        val appContext = context.applicationContext ?: context
+        // जहां संभव हो persistable read permission ले लें
+        runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                sourceUri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        val detectedMime = runCatching {
+            appContext.contentResolver.getType(sourceUri)
+        }.getOrNull().orEmpty().trim()
+        val rawStr = sourceUri.toString().lowercase()
+        val resolvedMime = when {
+            detectedMime.startsWith("video/", ignoreCase = true) -> detectedMime
+            rawStr.endsWith(".webm") -> "video/webm"
+            rawStr.endsWith(".mov") -> "video/quicktime"
+            rawStr.endsWith(".3gp") -> "video/3gpp"
+            rawStr.endsWith(".mp4") -> "video/mp4"
+            detectedMime.isNotBlank() && !detectedMime.startsWith("video/", ignoreCase = true) -> {
+                throw IllegalArgumentException("यह वीडियो फ़ाइल नहीं है ($detectedMime)। कृपया सही वीडियो चुनें।")
+            }
+            else -> "video/mp4"
+        }
+        val ext = when {
+            resolvedMime.contains("webm", ignoreCase = true) -> "webm"
+            resolvedMime.contains("3gpp", ignoreCase = true) -> "3gp"
+            resolvedMime.contains("quicktime", ignoreCase = true) -> "mov"
+            else -> "mp4"
+        }
+
+        val reelsCacheDir = getQueueDir(appContext)
+        val destFile = File(reelsCacheDir, "reel_${System.currentTimeMillis()}.$ext")
+        val inputStream = appContext.contentResolver.openInputStream(sourceUri)
+            ?: throw IllegalStateException("वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया गैलरी से दूसरा वीडियो चुनें।")
+
+        inputStream.use { input ->
+            java.io.FileOutputStream(destFile).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var totalBytes = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    totalBytes += read
+                    if (totalBytes > maxBytes) {
+                        runCatching { destFile.delete() }
+                        throw IllegalArgumentException("वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए।")
+                    }
+                    output.write(buffer, 0, read)
+                }
+                output.flush()
+            }
+        }
+
+        if (!destFile.exists() || destFile.length() <= 0L) {
+            runCatching { destFile.delete() }
+            throw IllegalStateException("वीडियो कॉपी अधूरी रही या फ़ाइल खाली है। कृपया दूसरा वीडियो चुनें।")
+        }
+        if (!resolvedMime.startsWith("video/", ignoreCase = true)) {
+            runCatching { destFile.delete() }
+            throw IllegalArgumentException("चयनित फ़ाइल वैध वीडियो (video/*) नहीं है।")
+        }
+        destFile to resolvedMime
+    }
+
+    /**
+     * वीडियो के पहले फ्रेम से थंबनेल JPEG बनाकर Firebase Storage में reels/{uid}/{reelId}_thumb.jpg पर अपलोड करें।
+     * थंबनेल विफल होने पर भी रील अपलोड बिल्कुल नहीं रुकेगा (सुरक्षित रूप से खाली स्ट्रिंग लौटाता है)।
+     */
+    suspend fun extractAndUploadReelThumbnail(
+        videoFile: File,
+        uid: String,
+        reelId: String
+    ): String {
+        if (!videoFile.exists() || videoFile.length() <= 0L || uid.isBlank() || reelId.isBlank()) {
+            return ""
+        }
+        return runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            val frame = try {
+                retriever.setDataSource(videoFile.absolutePath)
+                retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(500_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } finally {
+                runCatching { retriever.release() }
+            } ?: return@runCatching ""
+
+            val maxDim = 720
+            val scaled = if (frame.width > maxDim || frame.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(frame.width, frame.height).toFloat()
+                android.graphics.Bitmap.createScaledBitmap(
+                    frame,
+                    (frame.width * scale).toInt().coerceAtLeast(1),
+                    (frame.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else frame
+
+            val outStream = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, outStream)
+            val jpegBytes = outStream.toByteArray()
+            if (scaled !== frame) runCatching { scaled.recycle() }
+            runCatching { frame.recycle() }
+            if (jpegBytes.isEmpty()) return@runCatching ""
+
+            val thumbRef = com.google.firebase.storage.FirebaseStorage.getInstance().reference
+                .child("reels/$uid/${reelId}_thumb.jpg")
+            val meta = com.google.firebase.storage.StorageMetadata.Builder()
+                .setContentType("image/jpeg")
+                .build()
+            val snap = com.google.android.gms.tasks.Tasks.await(thumbRef.putBytes(jpegBytes, meta))
+            val url = com.google.android.gms.tasks.Tasks.await(snap.storage.downloadUrl).toString().trim()
+            if (url.startsWith("https://", ignoreCase = true)) url else ""
+        }.onFailure { t ->
+            Log.w(TAG, "थमबनेल बनाना/अपलोड छोड़ दिया गया (रील अपलोड जारी रहेगा): ${t.message}")
+        }.getOrDefault("")
     }
 
     fun loadQueue(context: Context): List<PendingReelUploadItem> {
@@ -263,28 +445,34 @@ object ReelUploadQueueManager {
             context = context,
             uploadId = id,
             deleteLocalFile = deleteLocalFile,
-            clearOwnerStaleFailures = false
+            clearOwnerStaleFailures = false,
+            emitCompletionEvent = false
         )
     }
 
     fun markCompletedAndCleanupMatching(
         context: Context,
         uploadId: String,
+        draftId: String? = null,
         localFilePath: String? = null,
         ownerUid: String? = null,
         title: String? = null,
         caption: String? = null,
+        eventTimestampMillis: Long = System.currentTimeMillis(),
         deleteLocalFile: Boolean = true,
-        clearOwnerStaleFailures: Boolean = true
+        clearOwnerStaleFailures: Boolean = true,
+        emitCompletionEvent: Boolean = true
     ) {
         val appContext = context.applicationContext ?: context
         val pendingRoot = runCatching { getQueueDir(appContext).canonicalFile }.getOrNull()
         val normalizedTargetPath = localFilePath?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
             runCatching { File(raw).canonicalPath }.getOrNull()
         }
+        val normDraftId = draftId?.trim().orEmpty()
         val normTitle = title?.trim().orEmpty()
         val normCaption = caption?.trim().orEmpty()
         val normOwner = ownerUid?.trim().orEmpty()
+        val targetTimeKeys = titleTimestampFingerprintCandidates(normOwner, normTitle, eventTimestampMillis)
 
         val filesToDelete = mutableSetOf<File>()
         val idsToCancel = mutableSetOf<String>()
@@ -293,14 +481,16 @@ object ReelUploadQueueManager {
             val current = readListLocked(appContext)
             val kept = mutableListOf<PendingReelUploadItem>()
 
-            // पहले exact uploadId से स्थानीय कॉपी path भी खोज लें ताकि डुप्लीकेट draft साफ़ हों
-            val exactItem = current.firstOrNull { it.id == uploadId }
+            // पहले exact uploadId / draftId से स्थानीय कॉपी path भी खोज लें ताकि सभी डुप्लीकेट साफ़ हों
+            val exactItem = current.firstOrNull {
+                it.id == uploadId || (normDraftId.isNotBlank() && (it.draftId == normDraftId || it.id == normDraftId))
+            }
             val effectiveTargetPath = normalizedTargetPath ?: exactItem?.resolveSafeLocalFile(appContext)?.canonicalPath
 
-            if (deleteLocalFile && !effectiveTargetPath.isNullOrBlank() && pendingRoot != null) {
+            if (deleteLocalFile && !effectiveTargetPath.isNullOrBlank()) {
                 runCatching {
                     val candidate = File(effectiveTargetPath).canonicalFile
-                    if (candidate.path.startsWith(pendingRoot.path + File.separator)) {
+                    if (isInsideManagedReelsDir(appContext, candidate)) {
                         filesToDelete.add(candidate)
                     }
                 }
@@ -308,7 +498,10 @@ object ReelUploadQueueManager {
 
             current.forEach { item ->
                 val itemSafeFile = item.resolveSafeLocalFile(appContext)
-                val isExactMatch = item.id == uploadId
+                val isExactMatch = item.id == uploadId ||
+                    (item.draftId.isNotBlank() && item.draftId == uploadId)
+                val isDraftIdMatch = normDraftId.isNotBlank() &&
+                    (item.draftId == normDraftId || item.id == normDraftId)
                 val isSameLocalFile = !effectiveTargetPath.isNullOrBlank() &&
                     itemSafeFile?.canonicalPath == effectiveTargetPath
                 val isSameDraft = clearOwnerStaleFailures &&
@@ -318,6 +511,15 @@ object ReelUploadQueueManager {
                     normTitle.isNotBlank() &&
                     item.title.trim().equals(normTitle, ignoreCase = true) &&
                     item.caption.trim().equals(normCaption, ignoreCase = true)
+                val itemTimeKey = titleTimestampFingerprint(
+                    item.ownerUid,
+                    item.title,
+                    item.createdAtMillis.takeIf { it > 0L } ?: item.updatedAtMillis
+                )
+                val isSameTitleTimestamp = clearOwnerStaleFailures &&
+                    item.status != ReelUploadStatus.UPLOADING &&
+                    itemTimeKey.isNotBlank() &&
+                    itemTimeKey in targetTimeKeys
                 val isStaleFailedMissingFile = clearOwnerStaleFailures &&
                     item.status == ReelUploadStatus.FAILED &&
                     !item.hasValidLocalFile(appContext)
@@ -328,14 +530,19 @@ object ReelUploadQueueManager {
 
                 val shouldRemove = item.status == ReelUploadStatus.COMPLETED ||
                     isExactMatch ||
+                    isDraftIdMatch ||
                     isSameLocalFile ||
                     isSameDraft ||
+                    isSameTitleTimestamp ||
                     isStaleFailedMissingFile ||
                     isStaleOwnerMissingObjectErr
 
                 if (shouldRemove) {
                     idsToCancel.add(item.id)
-                    if (deleteLocalFile && (isExactMatch || isSameLocalFile) && itemSafeFile != null) {
+                    if (deleteLocalFile &&
+                        (isExactMatch || isDraftIdMatch || isSameLocalFile || isSameDraft || isSameTitleTimestamp) &&
+                        itemSafeFile != null
+                    ) {
                         filesToDelete.add(itemSafeFile)
                     }
                 } else {
@@ -352,12 +559,18 @@ object ReelUploadQueueManager {
         }
         _queueFlow.value = updatedList
 
-        // केवल उसी पूर्ण हुए uploadId/मैचिंग स्थानीय कॉपी को filesDir/reel_uploads/ के भीतर सुरक्षित रूप से हटाएँ
+        // केवल उसी पूर्ण हुए uploadId/मैचिंग स्थानीय कॉपी को सुरक्षित रील फ़ोल्डर से हटाएँ
         filesToDelete.forEach { f ->
             runCatching {
-                val safe = pendingRoot != null && f.canonicalPath.startsWith(pendingRoot.path + File.separator)
-                if (safe && f.exists()) f.delete()
+                if (isInsideManagedReelsDir(appContext, f) && f.exists()) f.delete()
             }
+        }
+
+        if (emitCompletionEvent && uploadId.isNotBlank()) {
+            _lastCompletionEventFlow.value = ReelUploadCompletionEvent(
+                uploadId = uploadId,
+                completedAtMillis = System.currentTimeMillis()
+            )
         }
     }
 
@@ -369,10 +582,35 @@ object ReelUploadQueueManager {
         return "$u|$t|$c"
     }
 
+    fun titleTimestampFingerprint(ownerUid: String, title: String, timestampMillis: Long): String {
+        val u = ownerUid.trim().lowercase()
+        val t = title.trim().lowercase()
+        if (u.isBlank() || t.isBlank() || timestampMillis <= 0L) return ""
+        val bucket = timestampMillis / TIMESTAMP_BUCKET_MILLIS
+        return "$u|$t|ts_$bucket"
+    }
+
+    fun titleTimestampFingerprintCandidates(
+        ownerUid: String,
+        title: String,
+        timestampMillis: Long
+    ): Set<String> {
+        val u = ownerUid.trim().lowercase()
+        val t = title.trim().lowercase()
+        if (u.isBlank() || t.isBlank() || timestampMillis <= 0L) return emptySet()
+        val bucket = timestampMillis / TIMESTAMP_BUCKET_MILLIS
+        return setOf(
+            "$u|$t|ts_${bucket - 1}",
+            "$u|$t|ts_$bucket",
+            "$u|$t|ts_${bucket + 1}"
+        )
+    }
+
     fun reconcileWithPublishedReels(
         context: Context,
         publishedReelIds: Set<String>,
-        publishedDraftKeys: Set<String> = emptySet()
+        publishedDraftKeys: Set<String> = emptySet(),
+        publishedTitleTimestampKeys: Set<String> = emptySet()
     ) {
         val appContext = context.applicationContext ?: context
         val pendingRoot = runCatching { getQueueDir(appContext).canonicalFile }.getOrNull()
@@ -386,20 +624,29 @@ object ReelUploadQueueManager {
             val kept = mutableListOf<PendingReelUploadItem>()
             current.forEach { item ->
                 val fp = draftFingerprint(item.ownerUid, item.title, item.caption)
-                val matchesPublishedId = item.id in publishedReelIds
+                val tsKey = titleTimestampFingerprint(
+                    item.ownerUid,
+                    item.title,
+                    item.createdAtMillis.takeIf { it > 0L } ?: item.updatedAtMillis
+                )
+                val matchesPublishedId = item.id in publishedReelIds ||
+                    (item.draftId.isNotBlank() && item.draftId in publishedReelIds)
                 val matchesPublishedDraft = item.status != ReelUploadStatus.UPLOADING &&
                     fp.isNotBlank() && fp in publishedDraftKeys
+                val matchesPublishedTitleTs = item.status != ReelUploadStatus.UPLOADING &&
+                    tsKey.isNotBlank() && tsKey in publishedTitleTimestampKeys
                 val isMissingFileStale = item.status == ReelUploadStatus.FAILED &&
                     (!item.hasValidLocalFile(appContext) || isStaleMissingFileError(item.errorMessage))
 
                 if (item.status == ReelUploadStatus.COMPLETED ||
                     matchesPublishedId ||
                     matchesPublishedDraft ||
+                    matchesPublishedTitleTs ||
                     isMissingFileStale
                 ) {
                     changed = true
                     idsToCancel.add(item.id)
-                    if (matchesPublishedId || matchesPublishedDraft) {
+                    if (matchesPublishedId || matchesPublishedDraft || matchesPublishedTitleTs) {
                         item.resolveSafeLocalFile(appContext)?.let { filesToDelete.add(it) }
                     }
                 } else {
@@ -419,8 +666,7 @@ object ReelUploadQueueManager {
         _queueFlow.value = updatedList
         filesToDelete.forEach { f ->
             runCatching {
-                val safe = pendingRoot != null && f.canonicalPath.startsWith(pendingRoot.path + File.separator)
-                if (safe && f.exists()) f.delete()
+                if (isInsideManagedReelsDir(appContext, f) && f.exists()) f.delete()
             }
         }
     }

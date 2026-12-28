@@ -101,8 +101,22 @@ data class SocialReel(
     val audioArtistName: String = "",
     val audioPreviewUrl: String = "",
     val audioArtworkUrl: String = "",
-    val comments: List<SocialComment> = emptyList()
+    val comments: List<SocialComment> = emptyList(),
+    val createdAtMillis: Long = 0L,
+    val status: String = "ready"
 )
+
+/**
+ * केवल वही रील फीड में दिखाएँ जिसका status="ready" हो और videoUrl https:// से शुरू होता हो।
+ * खाली, content:// या file:// videoUrl वाली रील्स को अधूरा/टूटा माना जाता है।
+ */
+fun SocialReel.isReadyPlayableHttpsReel(): Boolean {
+    val cleanUrl = videoUrl.trim()
+    return status.equals("ready", ignoreCase = true) &&
+        cleanUrl.startsWith("https://", ignoreCase = true) &&
+        cleanUrl.length > 12 &&
+        cleanUrl.none { it.isWhitespace() }
+}
 
 object SocialSampleRepository {
 

@@ -302,9 +302,11 @@ class FirebaseSamajRepository(context: Context) {
     suspend fun uploadMediaToStorage(
         localUri: Uri,
         folder: String,
-        uid: String
+        uid: String,
+        allowDataUriFallback: Boolean = true
     ): Result<String> {
         val safeUid = uid.ifBlank { "member" }
+        var storageError: Exception? = null
         try {
             val storageRef = FirebaseStorage.getInstance().reference
                 .child("$folder/$safeUid/${UUID.randomUUID()}.jpg")
@@ -316,7 +318,14 @@ class FirebaseSamajRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("FirebaseSamajRepo", "Storage upload fallback to compressed image data URI: ${e.message}")
+            storageError = e
+            Log.w("FirebaseSamajRepo", "Storage upload failed for $folder: ${e.message}")
+        }
+
+        if (!allowDataUriFallback) {
+            return Result.failure(
+                storageError ?: IllegalStateException("मीडिया Firebase Storage पर अपलोड नहीं हो सका।")
+            )
         }
 
         // Reliable fallback: compress picked image into a lightweight JPEG data URI (< 240KB)
@@ -669,7 +678,9 @@ class FirebaseSamajRepository(context: Context) {
             }
         }
 
-        return uploadMediaToStorage(localUri, folder, safeUid).map { url -> url to "IMAGE" }
+        val allowBase64 = !folder.startsWith("reels", ignoreCase = true)
+        return uploadMediaToStorage(localUri, folder, safeUid, allowDataUriFallback = allowBase64)
+            .map { url -> url to "IMAGE" }
     }
 
     private fun lowerContainsVideoHint(uriStr: String): Boolean =
@@ -763,11 +774,8 @@ class FirebaseSamajRepository(context: Context) {
             Log.w("FirebaseSamajRepo", "Video thumbnail Storage upload fallback: ${e.message}")
         }
 
-        return if (jpegBytes.size <= 90_000) {
-            "data:image/jpeg;base64," + android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
-        } else {
-            ""
-        }
+        // Storage अपलोड फेल होने पर Base64 data URI नहीं लौटाते; खाली स्ट्रिंग लौटाकर रील बिना थंबनेल के बनने देते हैं।
+        return ""
     }
 
     private fun encodeCompressedImageDataUri(localUri: Uri): String? {
@@ -2001,75 +2009,106 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
+    private fun mapReelDocument(
+        doc: DocumentSnapshot,
+        currentUid: String
+    ): Pair<Long, SocialReel> {
+        val likedBy = doc.strList("likedByUids")
+        val views = doc.intVal("viewsCount", 0)
+        val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val sortKey = ts?.toDate()?.time ?: 0L
+        val rawMediaUrl = doc.str("mediaUrl")
+            .ifBlank { doc.str("videoUrl") }
+            .ifBlank { doc.str("reelVideoUrl") }
+            .ifBlank { doc.str("mediaUri") }
+            .ifBlank { doc.str("url") }
+            .trim()
+        val rawVideoUrl = doc.str("videoUrl")
+            .ifBlank { doc.str("reelVideoUrl") }
+            .trim()
+        val rawThumbnailUrl = doc.str("thumbnailUrl")
+            .ifBlank { doc.str("thumbUrl") }
+            .ifBlank { doc.str("coverUrl") }
+            .ifBlank { doc.str("posterUrl") }
+            .trim()
+        val rawMediaType = doc.str("mediaType").trim()
+        val resolvedMediaType = when {
+            rawMediaType.equals("VIDEO", ignoreCase = true) -> "VIDEO"
+            rawVideoUrl.isNotBlank() -> "VIDEO"
+            com.example.ui.components.isVideoMediaUrl(rawMediaUrl) -> "VIDEO"
+            rawMediaType.isNotBlank() -> rawMediaType.uppercase(Locale.ROOT)
+            rawMediaUrl.isNotBlank() -> "IMAGE"
+            else -> "TEXT"
+        }
+        val resolvedVideoUrl = when {
+            rawVideoUrl.isNotBlank() -> rawVideoUrl
+            resolvedMediaType == "VIDEO" -> rawMediaUrl
+            else -> ""
+        }
+        val rawStatus = doc.str("status").trim().lowercase(Locale.ROOT)
+        val resolvedStatus = when {
+            rawStatus.isNotBlank() -> rawStatus
+            resolvedVideoUrl.startsWith("https://", ignoreCase = true) -> "ready"
+            else -> "broken"
+        }
+        return sortKey to SocialReel(
+            id = doc.id,
+            authorId = doc.str("ownerUid").ifBlank { doc.str("uid") }.ifBlank { doc.str("authorId") },
+            authorName = doc.str("authorName", "सदस्य"),
+            authorLocation = doc.str("authorLocation"),
+            avatarStyleId = doc.intVal("avatarStyleId", 0),
+            reelTitleHindi = doc.str("reelTitleHindi").ifBlank { doc.str("title") },
+            captionHindi = doc.str("captionHindi").ifBlank { doc.str("caption") },
+            audioTrackName = doc.str("audioTrackName", "ओरिजिनल ऑडियो"),
+            viewsCount = views,
+            viewsLabel = "$views व्यूज",
+            likesCount = doc.intVal("likesCount", likedBy.size),
+            isLiked = currentUid in likedBy,
+            sharesCount = doc.intVal("sharesCount", 0),
+            visualThemeId = doc.intVal("visualThemeId", 0),
+            useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false) && rawMediaUrl.isBlank(),
+            mediaUrl = rawMediaUrl,
+            mediaType = resolvedMediaType,
+            videoUrl = resolvedVideoUrl,
+            thumbnailUrl = rawThumbnailUrl,
+            mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
+            overlayText = doc.str("overlayText"),
+            overlayEmoji = doc.str("overlayEmoji"),
+            overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
+            overlayPosition = doc.str("overlayPosition", "CENTER"),
+            audioArtistName = doc.str("audioArtistName"),
+            audioPreviewUrl = doc.str("audioPreviewUrl"),
+            audioArtworkUrl = doc.str("audioArtworkUrl"),
+            comments = doc.parseComments(),
+            createdAtMillis = sortKey,
+            status = resolvedStatus
+        )
+    }
+
     private fun mapReelsSnapshot(
         snap: com.google.firebase.firestore.QuerySnapshot,
         currentUid: String
     ): List<SocialReel> {
-        return snap.documents.map { doc ->
-            val likedBy = doc.strList("likedByUids")
-            val views = doc.intVal("viewsCount", 0)
-            val ts = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            val sortKey = ts?.toDate()?.time ?: 0L
-            val rawMediaUrl = doc.str("mediaUrl")
-                .ifBlank { doc.str("videoUrl") }
-                .ifBlank { doc.str("reelVideoUrl") }
-                .ifBlank { doc.str("mediaUri") }
-                .ifBlank { doc.str("url") }
-                .trim()
-            val rawVideoUrl = doc.str("videoUrl")
-                .ifBlank { doc.str("reelVideoUrl") }
-                .trim()
-            val rawThumbnailUrl = doc.str("thumbnailUrl")
-                .ifBlank { doc.str("thumbUrl") }
-                .ifBlank { doc.str("coverUrl") }
-                .ifBlank { doc.str("posterUrl") }
-                .trim()
-            val rawMediaType = doc.str("mediaType").trim()
-            val resolvedMediaType = when {
-                rawMediaType.equals("VIDEO", ignoreCase = true) -> "VIDEO"
-                rawVideoUrl.isNotBlank() -> "VIDEO"
-                com.example.ui.components.isVideoMediaUrl(rawMediaUrl) -> "VIDEO"
-                rawMediaType.isNotBlank() -> rawMediaType.uppercase(Locale.ROOT)
-                rawMediaUrl.isNotBlank() -> "IMAGE"
-                else -> "TEXT"
-            }
-            val resolvedVideoUrl = when {
-                rawVideoUrl.isNotBlank() -> rawVideoUrl
-                resolvedMediaType == "VIDEO" -> rawMediaUrl
-                else -> ""
-            }
-            sortKey to SocialReel(
-                id = doc.id,
-                authorId = doc.str("ownerUid").ifBlank { doc.str("authorId") },
-                authorName = doc.str("authorName", "सदस्य"),
-                authorLocation = doc.str("authorLocation"),
-                avatarStyleId = doc.intVal("avatarStyleId", 0),
-                reelTitleHindi = doc.str("reelTitleHindi"),
-                captionHindi = doc.str("captionHindi"),
-                audioTrackName = doc.str("audioTrackName", "ओरिजिनल ऑडियो"),
-                viewsCount = views,
-                viewsLabel = "$views व्यूज",
-                likesCount = doc.intVal("likesCount", likedBy.size),
-                isLiked = currentUid in likedBy,
-                sharesCount = doc.intVal("sharesCount", 0),
-                visualThemeId = doc.intVal("visualThemeId", 0),
-                useMaaJasmaPhoto = doc.boolVal("useMaaJasmaPhoto", false) && rawMediaUrl.isBlank(),
-                mediaUrl = rawMediaUrl,
-                mediaType = resolvedMediaType,
-                videoUrl = resolvedVideoUrl,
-                thumbnailUrl = rawThumbnailUrl,
-                mediaFilterId = doc.str("mediaFilterId", "ORIGINAL"),
-                overlayText = doc.str("overlayText"),
-                overlayEmoji = doc.str("overlayEmoji"),
-                overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
-                overlayPosition = doc.str("overlayPosition", "CENTER"),
-                audioArtistName = doc.str("audioArtistName"),
-                audioPreviewUrl = doc.str("audioPreviewUrl"),
-                audioArtworkUrl = doc.str("audioArtworkUrl"),
-                comments = doc.parseComments()
-            )
-        }.sortedWith(compareByDescending<Pair<Long, SocialReel>> { it.first }.thenByDescending { it.second.id })
+        return snap.documents
+            .map { doc -> mapReelDocument(doc, currentUid) }
+            .sortedWith(compareByDescending<Pair<Long, SocialReel>> { it.first }.thenByDescending { it.second.id })
             .map { it.second }
+    }
+
+    /**
+     * किसी रील का ताज़ा Firestore दस्तावेज़ सीधे सर्वर से लाएँ ताकि टूटे/अधूरे videoUrl का मूक रिफ्रेश हो सके।
+     */
+    suspend fun fetchReelById(reelId: String, currentUid: String): SocialReel? {
+        val cleanId = reelId.trim()
+        if (cleanId.isBlank()) return null
+        val docRef = db.collection("reels").document(cleanId)
+        val snap = runCatching {
+            docRef.get(com.google.firebase.firestore.Source.SERVER).await()
+        }.getOrElse {
+            runCatching { docRef.get().await() }.getOrNull()
+        } ?: return null
+        if (!snap.exists()) return null
+        return runCatching { mapReelDocument(snap, currentUid).second }.getOrNull()
     }
 
     fun observeReels(currentUid: String, limit: Long = REELS_PAGE_SIZE): Flow<List<SocialReel>> {
@@ -2109,7 +2148,8 @@ class FirebaseSamajRepository(context: Context) {
         mediaUrl: String = "",
         mediaType: String = "",
         thumbnailUrl: String = ""
-    ): Result<Unit> = try {
+    ): Result<Unit> {
+        return try {
         val docId = reel.id.ifBlank { "reel_${System.currentTimeMillis()}" }
         val resolvedMediaUrl = mediaUrl.ifBlank { reel.videoUrl }.ifBlank { reel.mediaUrl }.trim()
         val rawType = mediaType.ifBlank { reel.mediaType }.trim()
@@ -2121,15 +2161,32 @@ class FirebaseSamajRepository(context: Context) {
             else -> "TEXT"
         }
         val resolvedVideoUrl = if (resolvedMediaType == "VIDEO") resolvedMediaUrl else reel.videoUrl.trim()
-        val resolvedThumbUrl = thumbnailUrl.ifBlank { reel.thumbnailUrl }.trim()
+        val rawThumbUrl = thumbnailUrl.ifBlank { reel.thumbnailUrl }.trim()
+        val resolvedThumbUrl = if (rawThumbUrl.startsWith("data:", ignoreCase = true)) "" else rawThumbUrl
+        // mediaUrl / videoUrl में Base64 data URI बिल्कुल न सेव करें
+        if (resolvedMediaUrl.startsWith("data:", ignoreCase = true) ||
+            resolvedVideoUrl.startsWith("data:", ignoreCase = true)
+        ) {
+            return Result.failure(IllegalStateException("Base64 डेटा को रील mediaUrl में सेव करने की अनुमति नहीं है।"))
+        }
+        // टूटी/अधूरी वीडियो रील को Firestore में कभी सेव न करें
+        if (resolvedMediaType == "VIDEO" && !resolvedVideoUrl.startsWith("https://", ignoreCase = true)) {
+            return Result.failure(IllegalStateException("वैध https:// वीडियो लिंक के बिना रील प्रकाशित नहीं की जा सकती।"))
+        }
+        val cleanTitle = reel.reelTitleHindi.ifBlank { "समाज रील" }
+        val cleanCaption = reel.captionHindi
         val data = mapOf(
+            "uid" to uid,
             "ownerUid" to uid,
             "visibility" to "PUBLIC",
+            "status" to "ready",
             "authorName" to reel.authorName.ifBlank { "सदस्य" },
             "authorLocation" to reel.authorLocation,
             "avatarStyleId" to reel.avatarStyleId,
-            "reelTitleHindi" to reel.reelTitleHindi.ifBlank { "समाज रील" },
-            "captionHindi" to reel.captionHindi,
+            "title" to cleanTitle,
+            "caption" to cleanCaption,
+            "reelTitleHindi" to cleanTitle,
+            "captionHindi" to cleanCaption,
             "audioTrackName" to reel.audioTrackName,
             "mediaUrl" to resolvedMediaUrl,
             "videoUrl" to resolvedVideoUrl,
@@ -2160,6 +2217,7 @@ class FirebaseSamajRepository(context: Context) {
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, "reels")
         Result.failure(e)
+        }
     }
 
     suspend fun updateReel(
@@ -2170,7 +2228,8 @@ class FirebaseSamajRepository(context: Context) {
         mediaUrl: String? = null,
         mediaType: String? = null,
         thumbnailUrl: String? = null
-    ): Result<Unit> = try {
+    ): Result<Unit> {
+        return try {
         val updates = mutableMapOf<String, Any>(
             "reelTitleHindi" to titleHindi.trim(),
             "captionHindi" to captionHindi.trim(),
@@ -2179,6 +2238,9 @@ class FirebaseSamajRepository(context: Context) {
         )
         if (mediaUrl != null) {
             val cleanMedia = mediaUrl.trim()
+            if (cleanMedia.startsWith("data:", ignoreCase = true)) {
+                return Result.failure(IllegalStateException("Base64 डेटा को रील mediaUrl में सेव करने की अनुमति नहीं है।"))
+            }
             updates["mediaUrl"] = cleanMedia
             if (cleanMedia.isNotBlank()) {
                 updates["useMaaJasmaPhoto"] = false
@@ -2191,7 +2253,8 @@ class FirebaseSamajRepository(context: Context) {
             updates["mediaType"] = mediaType.trim().uppercase(Locale.ROOT)
         }
         if (thumbnailUrl != null) {
-            updates["thumbnailUrl"] = thumbnailUrl.trim()
+            val cleanThumb = thumbnailUrl.trim()
+            updates["thumbnailUrl"] = if (cleanThumb.startsWith("data:", ignoreCase = true)) "" else cleanThumb
         }
         db.collection("reels").document(reelId).update(updates).await()
         Result.success(Unit)
@@ -2200,6 +2263,7 @@ class FirebaseSamajRepository(context: Context) {
     } catch (e: Exception) {
         FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, "reels/$reelId")
         Result.failure(e)
+        }
     }
 
     suspend fun toggleReelLike(reelId: String, uid: String, currentlyLiked: Boolean, currentCount: Int): Result<Unit> = try {

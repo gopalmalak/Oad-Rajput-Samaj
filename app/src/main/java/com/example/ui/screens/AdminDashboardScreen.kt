@@ -6770,6 +6770,93 @@ private fun AdminOfficialAppDashboardCard(
                 }
             }
         }
+
+        // टूटी / अधूरी रील्स (खाली, content://, file:// या non-ready) — केवल एडमिन के लिए
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardPureWhite),
+            border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_broken_reels_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "टूटी / अधूरी रील्स (${uiState.brokenReels.size})",
+                    color = AlertCrimson,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                if (uiState.brokenReels.isEmpty()) {
+                    Text(
+                        text = "कोई टूटी या अधूरी रील नहीं मिली। सभी रील्स स्वस्थ हैं।",
+                        color = TextMutedBrown,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    Text(
+                        text = "ये रील्स सामान्य यूजर फीड में छिपी हुई हैं। आप इन्हें यहाँ से हटा सकते हैं।",
+                        color = TextMutedBrown,
+                        fontSize = 11.5.sp
+                    )
+                    uiState.brokenReels.forEach { brokenReel ->
+                        val rawUrl = brokenReel.videoUrl.ifBlank { brokenReel.mediaUrl }.trim()
+                        val reasonText = when {
+                            rawUrl.isBlank() -> "videoUrl खाली है"
+                            rawUrl.startsWith("content://", ignoreCase = true) -> "अस्थायी content:// लिंक"
+                            rawUrl.startsWith("file://", ignoreCase = true) -> "लोकल file:// लिंक"
+                            !rawUrl.startsWith("https://", ignoreCase = true) -> "अमान्य लिंक (https:// नहीं)"
+                            else -> "status = ${brokenReel.status}"
+                        }
+                        Surface(
+                            color = Color(0xFFFFF5F5),
+                            border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.35f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = brokenReel.reelTitleHindi.ifBlank { "बिना शीर्षक रील" },
+                                        color = RoyalMaroon,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "ID: ${brokenReel.id} • $reasonText",
+                                        color = AlertCrimson,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { samajViewModel.deleteReel(brokenReel.id) },
+                                    border = BorderStroke(1.dp, AlertCrimson),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_delete_broken_reel_${brokenReel.id}")
+                                ) {
+                                    Text("डिलीट करें", color = AlertCrimson, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showCreateOfficialSheet) {

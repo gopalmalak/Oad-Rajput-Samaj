@@ -554,6 +554,9 @@ class SamajApplication : Application(), ImageLoaderFactory {
         var onLoadMoreReelsHook: (() -> Unit)? = null
 
         @Volatile
+        var onRefreshReelDocHook: ((reelId: String, onResult: (com.example.model.SocialReel?) -> Unit) -> Unit)? = null
+
+        @Volatile
         private var firestoreCacheConfigured = false
 
         @Volatile

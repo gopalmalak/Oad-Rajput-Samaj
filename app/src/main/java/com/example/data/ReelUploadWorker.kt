@@ -39,10 +39,13 @@ class ReelUploadWorker(
         val localFile = item.resolveSafeLocalFile(applicationContext)
         if (localFile == null || !localFile.exists() || localFile.length() <= 0L) {
             // अनाथ/गायब लोकल फाइल वाली stale एंट्री को कतार से साफ़ करें ताकि झूठा Retry कार्ड न दिखे
-            ReelUploadQueueManager.markCompletedAndCleanup(
-                applicationContext,
-                uploadId,
-                deleteLocalFile = false
+            ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                context = applicationContext,
+                uploadId = uploadId,
+                draftId = item.draftId.ifBlank { item.id },
+                deleteLocalFile = false,
+                clearOwnerStaleFailures = false,
+                emitCompletionEvent = false
             )
             Log.w(TAG, "Removed stale queued reel with missing local file: $uploadId")
             return@withContext Result.failure()
@@ -75,11 +78,7 @@ class ReelUploadWorker(
                 maxUploadRetryTimeMillis = 180_000L
             }
             val safeExt = item.ext.lowercase().takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
-            val storagePath = if (item.isOfficialAnnouncement) {
-                "reels/official/${item.id}_${System.currentTimeMillis()}.$safeExt"
-            } else {
-                "reels/videos/${uid}_${item.id}.$safeExt"
-            }
+            val storagePath = "reels/$uid/${item.id}.mp4"
             val videoRef = storage.reference.child(storagePath)
             val metadata = StorageMetadata.Builder()
                 .setContentType(item.mimeType.ifBlank { "video/mp4" })
@@ -90,28 +89,42 @@ class ReelUploadWorker(
             if (uploadSnap.totalByteCount > 0L && uploadSnap.bytesTransferred < uploadSnap.totalByteCount) {
                 throw IllegalStateException("वीडियो अपलोड अधूरा रह गया।")
             }
-            val downloadUrl = uploadSnap.storage.downloadUrl.await().toString()
-            if (downloadUrl.isBlank()) {
-                throw IllegalStateException("वीडियो का डाउनलोड लिंक प्राप्त नहीं हुआ।")
+            val downloadUrl = uploadSnap.storage.downloadUrl.await().toString().trim()
+            if (!downloadUrl.startsWith("https://", ignoreCase = true) ||
+                !ReelUploadQueueManager.isValidPlayableReelUrl(downloadUrl)
+            ) {
+                throw IllegalStateException("वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ।")
             }
+
+            // पहले फ्रेम से थंबनेल बनाकर अपलोड करें (थंबनेल फेल होने पर भी रील अपलोड नहीं रुकेगा)
+            val thumbnailUrl = ReelUploadQueueManager.extractAndUploadReelThumbnail(
+                videoFile = localFile,
+                uid = uid,
+                reelId = item.id
+            )
 
             if (item.isOfficialAnnouncement) {
                 val db = FirebaseSamajRepository.getFirestoreInstance(applicationContext)
                 val locationMarker = if (item.isPinnedTop) "${item.authorLocation} • PINNED" else item.authorLocation
                 val reelData = hashMapOf<String, Any>(
+                    "uid" to uid,
                     "ownerUid" to uid,
                     "visibility" to "PUBLIC",
+                    "status" to "ready",
                     "authorName" to item.authorName.ifBlank { "@oadrajputsamajapp" },
                     "authorUsername" to "@oadrajputsamajapp",
                     "authorLocation" to locationMarker.ifBlank { "@oadrajputsamajapp" },
                     "isOfficialAnnouncement" to true,
                     "isPinnedTop" to item.isPinnedTop,
                     "isBlueTickVerified" to true,
+                    "title" to item.title.ifBlank { "ओड राजपूत समाज रील" },
+                    "caption" to item.caption,
                     "reelTitleHindi" to item.title.ifBlank { "ओड राजपूत समाज रील" },
                     "captionHindi" to item.caption,
                     "audioTrackName" to item.audioTrack.ifBlank { "ओरिजिनल ऑडियो" },
                     "mediaUrl" to downloadUrl,
                     "videoUrl" to downloadUrl,
+                    "thumbnailUrl" to thumbnailUrl,
                     "mediaType" to "VIDEO",
                     "visualThemeId" to item.visualThemeId,
                     "useMaaJasmaPhoto" to false,
@@ -153,7 +166,7 @@ class ReelUploadWorker(
                     likesCount = 0,
                     mediaUrl = downloadUrl,
                     videoUrl = downloadUrl,
-                    thumbnailUrl = "",
+                    thumbnailUrl = thumbnailUrl,
                     mediaType = "VIDEO",
                     visualThemeId = item.visualThemeId,
                     useMaaJasmaPhoto = false,
@@ -164,14 +177,15 @@ class ReelUploadWorker(
                     overlayPosition = item.overlayPosition,
                     audioArtistName = item.audioArtistName,
                     audioPreviewUrl = item.audioPreviewUrl,
-                    audioArtworkUrl = item.audioArtworkUrl
+                    audioArtworkUrl = item.audioArtworkUrl,
+                    status = "ready"
                 )
                 val createRes = repo.createReel(
                     uid = uid,
                     reel = reel,
                     mediaUrl = downloadUrl,
                     mediaType = "VIDEO",
-                    thumbnailUrl = ""
+                    thumbnailUrl = thumbnailUrl
                 )
                 if (createRes.isFailure) {
                     throw (createRes.exceptionOrNull()
@@ -179,16 +193,19 @@ class ReelUploadWorker(
                 }
             }
 
-            // अपलोड + Firestore पुष्टि होने पर केवल यही uploadId/मैचिंग लोकल कॉपी हटाएँ और stale विफलताएँ साफ़ करें
+            // अपलोड + Firestore पुष्टि होने पर uploadId, draftId, localFilePath और title+timestamp मैच वाली सभी एंट्री साफ़ करें
             ReelUploadQueueManager.markCompletedAndCleanupMatching(
                 context = applicationContext,
                 uploadId = uploadId,
+                draftId = item.draftId.ifBlank { item.id },
                 localFilePath = localFile.canonicalPath,
                 ownerUid = uid,
                 title = item.title,
                 caption = item.caption,
+                eventTimestampMillis = item.createdAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
                 deleteLocalFile = true,
-                clearOwnerStaleFailures = true
+                clearOwnerStaleFailures = true,
+                emitCompletionEvent = true
             )
             Log.i(TAG, "Background reel upload succeeded: $uploadId")
             Result.success()

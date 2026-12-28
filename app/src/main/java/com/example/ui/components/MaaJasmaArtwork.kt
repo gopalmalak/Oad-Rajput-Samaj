@@ -885,7 +885,9 @@ fun InAppVideoPlayerBox(
     resizeModeFit: Boolean = true,
     onPlayStateChanged: ((Boolean) -> Unit)? = null,
     onBufferingChanged: ((Boolean) -> Unit)? = null,
-    onVideoAspectRatioChanged: ((Float) -> Unit)? = null
+    onVideoAspectRatioChanged: ((Float) -> Unit)? = null,
+    errorReasonOverride: String? = null,
+    onPlaybackErrorRefreshRequested: ((attempt: Int, reason: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -893,8 +895,11 @@ fun InAppVideoPlayerBox(
     val currentOnPlayStateChanged by rememberUpdatedState(onPlayStateChanged)
     val currentOnBufferingChanged by rememberUpdatedState(onBufferingChanged)
     val currentOnVideoAspectRatioChanged by rememberUpdatedState(onVideoAspectRatioChanged)
+    val currentOnPlaybackErrorRefreshRequested by rememberUpdatedState(onPlaybackErrorRefreshRequested)
 
     var retryAttempt by remember(cleanUrl) { mutableStateOf(0) }
+    var silentAutoRetryUsed by remember(cleanUrl) { mutableStateOf(false) }
+    var errorReasonHindi by remember(cleanUrl, retryAttempt) { mutableStateOf<String?>(null) }
     var isBuffering by remember(cleanUrl, retryAttempt) { mutableStateOf(cleanUrl.isNotBlank()) }
     var isPlayerReady by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
     var isStalled by remember(cleanUrl, retryAttempt) { mutableStateOf(false) }
@@ -906,6 +911,20 @@ fun InAppVideoPlayerBox(
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
     }
     var playerViewRef by remember(cleanUrl, retryAttempt) { mutableStateOf<PlayerView?>(null) }
+
+    val isHttpScheme = cleanUrl.startsWith("http://", ignoreCase = true) ||
+        cleanUrl.startsWith("https://", ignoreCase = true)
+    val isLocalOrEmbeddedUri = cleanUrl.startsWith("content://", ignoreCase = true) ||
+        cleanUrl.startsWith("file://", ignoreCase = true) ||
+        cleanUrl.startsWith("data:", ignoreCase = true)
+    val isUrlStructurallyValid = remember(cleanUrl) {
+        when {
+            cleanUrl.isBlank() -> false
+            isHttpScheme -> com.example.data.ReelUploadQueueManager.isValidPlayableReelUrl(cleanUrl)
+            isLocalOrEmbeddedUri -> true
+            else -> false
+        }
+    }
 
     // Keep play/pause synced when pager page or modal visibility toggles autoPlay
     LaunchedEffect(autoPlay, cleanUrl) {
@@ -963,7 +982,7 @@ fun InAppVideoPlayerBox(
                     videoScalingMode = targetScalingMode
                     volume = if (isMuted || forceMuteOriginalAudio) 0f else 1f
                     playWhenReady = !isUserPaused && isLifecycleResumed
-                    if (cleanUrl.isNotBlank()) {
+                    if (isUrlStructurallyValid) {
                         val parsedUri = resolvePlayableVideoUri(appContext, cleanUrl)
                         if (parsedUri != null) {
                             setMediaItem(MediaItem.fromUri(parsedUri))
@@ -976,8 +995,18 @@ fun InAppVideoPlayerBox(
         }.getOrNull()
     }
 
-    LaunchedEffect(exoPlayer) {
-        if (exoPlayer == null && cleanUrl.isNotBlank()) {
+    LaunchedEffect(exoPlayer, isUrlStructurallyValid, cleanUrl) {
+        if (!isUrlStructurallyValid) {
+            val reason = "वीडियो लिंक अमान्य या अधूरा है।"
+            errorReasonHindi = reason
+            isBuffering = false
+            hasError = true
+            if (!silentAutoRetryUsed) {
+                silentAutoRetryUsed = true
+                currentOnPlaybackErrorRefreshRequested?.invoke(1, reason)
+            }
+        } else if (exoPlayer == null && cleanUrl.isNotBlank()) {
+            errorReasonHindi = "वीडियो प्लेयर प्रारंभ नहीं हो सका।"
             hasError = true
             isBuffering = false
         }
@@ -1057,7 +1086,26 @@ fun InAppVideoPlayerBox(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                Log.e("InAppVideoPlayerBox", "ExoPlayer playback error (${error.errorCodeName}): ${error.message}", error)
+                val reason = when (error.errorCode) {
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                        "इंटरनेट कनेक्शन कमजोर है या नेटवर्क उपलब्ध नहीं है।"
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED ->
+                        "वीडियो लिंक समाप्त या सर्वर पर उपलब्ध नहीं है।"
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+                        "इस वीडियो फ़ॉर्मेट को चलाने में समस्या आई।"
+                    androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
+                        "वीडियो फ़ाइल अधूरी या क्षतिग्रस्त है।"
+                    else -> "नेटवर्क या वीडियो सर्वर अस्थायी रूप से अनुपलब्ध है।"
+                }
+                Log.w("InAppVideoPlayerBox", "ExoPlayer playback error (${error.errorCodeName}): ${error.message}")
+                errorReasonHindi = reason
                 hasError = true
                 isPlayerReady = false
                 isBuffering = false
@@ -1198,13 +1246,33 @@ fun InAppVideoPlayerBox(
         }
     }
 
+    // पहली प्लेबैक विफलता पर एक बार मूक रीफ्रेश/रीट्राई करें (पहले Firestore से ताज़ा URL लाएँ)
+    LaunchedEffect(hasError, cleanUrl, silentAutoRetryUsed, isLifecycleResumed) {
+        if (hasError && isLifecycleResumed && !silentAutoRetryUsed && isUrlStructurallyValid) {
+            silentAutoRetryUsed = true
+            val reason = errorReasonHindi ?: "वीडियो लोड नहीं हो सका।"
+            currentOnPlaybackErrorRefreshRequested?.invoke(1, reason)
+            kotlinx.coroutines.delay(1_200L)
+            if (hasError && isLifecycleResumed) {
+                hasError = false
+                isPlayerReady = false
+                isBuffering = true
+                isStalled = false
+                hasRenderedFirstFrame = false
+                retryAttempt += 1
+            }
+        }
+    }
+
     val triggerManualReload = {
         hasError = false
+        errorReasonHindi = null
         isPlayerReady = false
         isBuffering = true
         isStalled = false
         hasRenderedFirstFrame = false
         isUserPaused = false
+        currentOnPlaybackErrorRefreshRequested?.invoke(retryAttempt + 1, "manual_reload")
         runCatching {
             exoPlayer?.let { player ->
                 player.stop()
@@ -1329,7 +1397,10 @@ fun InAppVideoPlayerBox(
             }
         }
 
-        if (hasError || cleanUrl.isBlank()) {
+        if (hasError || !isUrlStructurallyValid) {
+            val displayReason = errorReasonOverride?.takeIf { it.isNotBlank() }
+                ?: errorReasonHindi?.takeIf { it.isNotBlank() }
+                ?: if (cleanUrl.isBlank()) "वीडियो लिंक अभी उपलब्ध नहीं है।" else "नेटवर्क या वीडियो लिंक की समस्या के कारण प्लेबैक रुक गया।"
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1342,10 +1413,17 @@ fun InAppVideoPlayerBox(
                     text = "वीडियो लोड नहीं हो सका",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
+                    fontSize = 14.5.sp,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = displayReason,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1370,7 +1448,7 @@ fun InAppVideoPlayerBox(
                             fontSize = 13.sp
                         )
                     }
-                    if (cleanUrl.isNotBlank()) {
+                    if (isUrlStructurallyValid && isHttpScheme) {
                         androidx.compose.material3.OutlinedButton(
                             onClick = {
                                 runCatching {
