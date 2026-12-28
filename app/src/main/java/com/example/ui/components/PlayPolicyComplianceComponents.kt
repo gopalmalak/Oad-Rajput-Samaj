@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -83,6 +85,11 @@ import com.example.ui.theme.SoftGoldCream
 import com.example.ui.theme.TextDarkBrown
 import com.example.ui.theme.TextMutedBrown
 import com.example.ui.theme.WarmSandSurface
+
+/**
+ * Public Live URL for Google Play Child Safety Standards Compliance (CSAE Zero-Tolerance Policy)
+ */
+const val CHILD_SAFETY_STANDARDS_URL = "https://gopalmalak71.github.io/oad-rajput-samaj/docs/child-safety.html"
 
 /**
  * 1. GOOGLE PLAY UGC POLICY: 3-DOTS (⋮) CONTEXT MENU FOR CONTENT REPORTING & USER BLOCKING
@@ -725,6 +732,45 @@ fun AccountDeletionAndPrivacyComplianceCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // 1b. Child Safety Standards & CSAE Zero-Tolerance Policy Web Link
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(CHILD_SAFETY_STANDARDS_URL)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(browserIntent)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("profile_child_safety_policy_button"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.4.dp, AlertCrimson),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color(0xFFFFEBEE),
+                    contentColor = AlertCrimson
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = "Child Safety Standards",
+                    tint = AlertCrimson,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "बाल सुरक्षा मानक नीति (Child Safety Standards Policy)",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.5.sp,
+                    color = AlertCrimson,
+                    maxLines = 1
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             // 2. Prominent Red Outlined Button for Account & Data Deletion
             OutlinedButton(
                 onClick = { showDeleteConfirmModal = true },
@@ -879,6 +925,7 @@ fun AccountDeletionAndPrivacyComplianceCard(
 fun PrivacyPolicyAndTermsDialog(
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -924,7 +971,7 @@ fun PrivacyPolicyAndTermsDialog(
                                     fontSize = 15.5.sp
                                 )
                                 Text(
-                                    text = "Privacy, Terms & Child Safety • Oad Rajput Samaj (DmGm)",
+                                    text = "Privacy, Terms & Child Safety • Oad Rajput Samaj",
                                     color = SoftGoldCream,
                                     fontSize = 11.sp
                                 )
@@ -990,12 +1037,48 @@ fun PrivacyPolicyAndTermsDialog(
 
                     _PolicySectionBlock(
                         badgeTitle = "6. बाल सुरक्षा मानक एवं CSAE शून्य-सहिष्णुता नीति (Child Safety Standards & CSAE Policy)",
-                        bodyHindi = "• Oad Rajput Samaj (डेवलपर: DmGm) बाल यौन शोषण एवं दुर्व्यवहार (CSAE) तथा CSAM के विरुद्ध सख्त शून्य-सहिष्णुता नीति (Zero-Tolerance Policy) का पालन करता है।\n" +
+                        bodyHindi = "• Oad Rajput Samaj (डेवलपर: Oad Rajput Samaj) बाल यौन शोषण एवं दुर्व्यवहार (CSAE) तथा CSAM के विरुद्ध सख्त शून्य-सहिष्णुता नीति (Zero-Tolerance Policy) का पालन करता है।\n" +
                             "• 18 वर्ष से कम उम्र के किसी भी बच्चे से संबंधित अनुचित सामग्री, ग्रूमिंग, उत्पीड़न या शोषण को किसी भी पोस्ट, रील, स्टोरी, कमेंट, चैट या प्रोफाइल में बिल्कुल बर्दाश्त नहीं किया जाएगा।\n" +
                             "• रिपोर्ट कैसे करें: किसी भी सामग्री या यूज़र के ⋮ मेनू → '🚨 रिपोर्ट करें' → 'Child Safety / CSAE Violation (बच्चों की सुरक्षा का उल्लंघन)' चुनकर तुरंत सर्वोच्च प्राथमिकता पर रिपोर्ट करें।\n" +
                             "• त्वरित कार्रवाई: पुष्टि होने पर सुपर एडमिन द्वारा ऐसी सामग्री को तुरंत स्थायी रूप से हटाया जाता है, दोषी खाते को बैन किया जाता है और कानून अनुसार संबंधित कानूनी अधिकारियों (cybercrime.gov.in / POCSO एजेंसियों) को सूचना दी जाती है।\n" +
-                            "• बाल सुरक्षा प्रतिनिधि संपर्क (Child Safety Contact): gopalmalak71@gmail.com (DmGm) — गंभीर शिकायतों पर 24 घंटे के भीतर कार्रवाई।"
+                            "• बाल सुरक्षा प्रतिनिधि संपर्क (Child Safety Contact): gopalmalak71@gmail.com — गंभीर शिकायतों पर 24 घंटे के भीतर कार्रवाई।\n" +
+                            "• आधिकारिक ऑनलाइन नीति लिंक (Live Policy): $CHILD_SAFETY_STANDARDS_URL"
                     )
+
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(CHILD_SAFETY_STANDARDS_URL)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(browserIntent)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("dialog_child_safety_web_link_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.2.dp, AlertCrimson),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Color(0xFFFFEBEE),
+                            contentColor = AlertCrimson
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = AlertCrimson,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "🌐 बाल सुरक्षा मानक ऑनलाइन पढ़ें (Live Policy Link)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = AlertCrimson
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = HeritageGold.copy(alpha = 0.5f))

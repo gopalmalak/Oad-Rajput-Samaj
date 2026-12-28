@@ -568,6 +568,24 @@ fun SettingsScreen(
                             testTag = "settings_check_update_row"
                         )
 
+                        _SettingsActionRow(
+                            icon = Icons.Default.Shield,
+                            title = "बाल सुरक्षा मानक नीति (Child Safety Standards)",
+                            subtitle = "CSAE शून्य-सहिष्णुता नीति व रिपोर्टिंग दिशानिर्देश (Online Policy)",
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse(com.example.ui.components.CHILD_SAFETY_STANDARDS_URL)
+                                    ).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                }
+                            },
+                            testTag = "settings_child_safety_policy_row"
+                        )
+
                         if (uiState.adminRole != AdminRole.NONE) {
                             _SettingsActionRow(
                                 icon = Icons.Default.AdminPanelSettings,
