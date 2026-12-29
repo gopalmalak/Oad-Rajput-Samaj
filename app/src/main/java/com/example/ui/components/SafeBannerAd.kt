@@ -154,15 +154,16 @@ fun SafeBannerAd(
             }
         }
 
-        // सामान्य विफलता या No-Fill कूलडाउन (35s) के बाद पुनः प्रयास करें (सर्किट ब्रेकर बंद न होने पर)
-        LaunchedEffect(hasFailedToLoad, isNoFillPaused, isAllowed, isLifecycleResumed) {
+        // LoadAdError(1) / No-Fill aur rapid retry loop se bachne ke liye exponential backoff + silent skip
+        LaunchedEffect(hasFailedToLoad, isNoFillPaused, isAllowed, isLifecycleResumed, retryTick) {
             if ((hasFailedToLoad || isNoFillPaused) && isAllowed && isLifecycleResumed && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
-                val waitMs = if (isNoFillPaused) 35_000L else maxOf(SafeAdManager.AD_FAILURE_COOLDOWN_MS, SafeAdManager.remainingCooldownMs(resolvedAdUnitId))
+                val baseWait = if (isNoFillPaused) 35_000L else maxOf(SafeAdManager.AD_FAILURE_COOLDOWN_MS, SafeAdManager.remainingCooldownMs(resolvedAdUnitId))
+                val multiplier = (1L shl retryTick.coerceAtMost(4)) // Exponential backoff multiplier: 1x, 2x, 4x, 8x, 16x
+                val waitMs = (baseWait * multiplier).coerceAtMost(300_000L)
                 delay(waitMs)
                 if (isAllowed && isLifecycleResumed && !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER)) {
                     hasFailedToLoad = false
                     isNoFillPaused = false
-                    retryTick++
                 }
             }
         }
@@ -176,12 +177,16 @@ fun SafeBannerAd(
                 val currentView = adViewRef ?: continue
                 if (isLifecycleResumed && !isNoFillPaused &&
                     !SafeAdManager.isCircuitBreakerOpen(context, AdType.BANNER) &&
-                    AdConfigManager.getCurrentConfig().isTypeEnabled(AdType.BANNER)
+                    AdConfigManager.getCurrentConfig().isTypeEnabled(AdType.BANNER) &&
+                    SafeAdManager.canRequestAd(resolvedAdUnitId)
                 ) {
                     runCatching {
-                        hasFailedToLoad = false
-                        currentView.loadAd(SafeAdManager.buildMediationAdRequest(AdConfigManager.getCurrentConfig()))
+                        if (SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
+                            hasFailedToLoad = false
+                            currentView.loadAd(SafeAdManager.buildMediationAdRequest(AdConfigManager.getCurrentConfig()))
+                        }
                     }.onFailure { t ->
+                        SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
                         Log.d("SafeBannerAd", "बैनर रिफ़्रेश चेतावनी: ${t.message}")
                     }
                 }
@@ -238,6 +243,8 @@ fun SafeBannerAd(
                                             super.onAdLoaded()
                                             isAdLoaded = true
                                             hasFailedToLoad = false
+                                            retryTick = 0
+                                            SafeAdManager.markAdRequestSucceeded(resolvedAdUnitId)
                                             SafeAdManager.recordAdSuccess(ctx, AdType.BANNER)
                                         }
 
@@ -250,9 +257,12 @@ fun SafeBannerAd(
                                             super.onAdFailedToLoad(loadAdError)
                                             isAdLoaded = false
                                             hasFailedToLoad = true
+                                            retryTick++
+                                            SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
                                             SafeAdManager.recordAdLoadError(AdType.BANNER, loadAdError)
-                                            if (SafeAdManager.isNoFillError(loadAdError)) {
-                                                // कोड 3 (No fill): बिना गंभीर लॉग व बिना लेआउट शिफ्ट के स्थान शांत रूप से छिपाएँ
+                                            val isNoFill = SafeAdManager.isNoFillError(loadAdError)
+                                            val isInternalOrRateLimit = SafeAdManager.isInternalOrRateLimitError(loadAdError)
+                                            if (isNoFill || isInternalOrRateLimit || loadAdError.code == 1) {
                                                 isNoFillPaused = true
                                                 SafeAdManager.recordNoFillSoftSkip(
                                                     context = ctx,
@@ -260,7 +270,7 @@ fun SafeBannerAd(
                                                     source = "SafeBannerAd",
                                                     message = "LoadAdError(${loadAdError.code}): ${loadAdError.message}"
                                                 )
-                                                Log.d("SafeBannerAd", "बैनर No-Fill soft-skip (${loadAdError.code}): स्थान सुरक्षित रूप से छिपाया गया")
+                                                Log.d("SafeBannerAd", "बैनर silent skip / backoff (${loadAdError.code}): ${loadAdError.message}")
                                             } else {
                                                 SafeAdManager.recordAdFailureOrCrash(
                                                     context = ctx,
@@ -274,9 +284,15 @@ fun SafeBannerAd(
                                         }
                                     }
                                     try {
-                                        loadAd(SafeAdManager.buildMediationAdRequest(remoteAdConfig))
+                                        if (SafeAdManager.canRequestAd(resolvedAdUnitId) && SafeAdManager.tryBeginAdRequest(resolvedAdUnitId)) {
+                                            loadAd(SafeAdManager.buildMediationAdRequest(remoteAdConfig))
+                                        } else {
+                                            Log.d("SafeBannerAd", "बैनर अनुरोध पहले से in-flight या कूलडाउन में है: $resolvedAdUnitId")
+                                        }
                                     } catch (t: Throwable) {
+                                        SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
                                         hasFailedToLoad = true
+                                        retryTick++
                                         SafeAdManager.recordAdFailureOrCrash(
                                             context = ctx,
                                             adType = AdType.BANNER,
@@ -291,6 +307,7 @@ fun SafeBannerAd(
                                 }
                             } catch (t: Throwable) {
                                 hasFailedToLoad = true
+                                retryTick++
                                 SafeAdManager.recordAdFailureOrCrash(
                                     context = ctx,
                                     adType = AdType.BANNER,
@@ -310,6 +327,7 @@ fun SafeBannerAd(
                         },
                         onRelease = { view ->
                             if (view is AdView) {
+                                SafeAdManager.markAdRequestFailed(resolvedAdUnitId)
                                 runCatching {
                                     view.adListener = object : AdListener() {}
                                     view.pause()

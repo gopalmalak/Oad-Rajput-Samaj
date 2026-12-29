@@ -718,6 +718,7 @@ class FirebaseSamajRepository(context: Context) {
                     }
                     localUri
                 }
+
                 val storage = if (isReelsFolder) {
                     ReelUploadQueueManager.getConfiguredStorage()
                 } else {
@@ -730,6 +731,14 @@ class FirebaseSamajRepository(context: Context) {
                 val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                     .setContentType(resolvedMime)
                     .build()
+                // StorageException -13010 se bachne ke liye putFile() se pehle local staged file ka existence + size verify karen
+                val checkFile = when {
+                    uploadSourceUri.scheme.equals("file", ignoreCase = true) -> uploadSourceUri.path?.let { java.io.File(it) }
+                    else -> null
+                }
+                if (checkFile != null && (!checkFile.exists() || checkFile.length() <= 0L)) {
+                    throw java.io.FileNotFoundException("Staged file missing ya empty hai, putFile call radd: ${checkFile.absolutePath}")
+                }
                 val uploadSnap = storageRef.putFile(uploadSourceUri, metadata).await()
                 val downloadUrl = uploadSnap.storage.downloadUrl.await().toString()
                 if (downloadUrl.isNotBlank()) {

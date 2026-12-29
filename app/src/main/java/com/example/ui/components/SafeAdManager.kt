@@ -370,11 +370,22 @@ object SafeAdManager {
         return loadAdError.code == AdRequest.ERROR_CODE_NO_FILL
     }
 
+    /** जाँचता है कि AdMob त्रुटि कोड 1 (Internal / Too many requests / Rate limit) है या नहीं। */
+    fun isInternalOrRateLimitError(loadAdError: LoadAdError): Boolean {
+        val msg = loadAdError.message.orEmpty().lowercase()
+        return loadAdError.code == 1 ||
+            loadAdError.code == AdRequest.ERROR_CODE_INTERNAL_ERROR ||
+            msg.contains("too many", ignoreCase = true) ||
+            msg.contains("request", ignoreCase = true) ||
+            msg.contains("rate limit", ignoreCase = true)
+    }
+
     fun recordAdLoadError(adType: AdType, loadAdError: LoadAdError) {
         val rawMsg = "कोड ${loadAdError.code}: ${loadAdError.message}"
         val isNoFill = isNoFillError(loadAdError)
+        val isInternalOrRateLimit = isInternalOrRateLimitError(loadAdError)
         val isDns = isDnsOrOfflineError(loadAdError.message, loadAdError.code)
-        val isNotice = isNoFill || isInventoryOrReviewNotice(rawMsg) || isDns
+        val isNotice = isNoFill || isInternalOrRateLimit || isInventoryOrReviewNotice(rawMsg) || isDns
         val statusMsg = when {
             isNoFill -> {
                 val resolvedUnitId = when (adType) {
@@ -386,6 +397,17 @@ object SafeAdManager {
                     recordAdFailureCooldownOnly(resolvedUnitId)
                 }
                 "No fill (कोड 3) — शांत कूलडाउन सक्रिय, विज्ञापन स्थान छिपाया गया"
+            }
+            isInternalOrRateLimit -> {
+                val resolvedUnitId = when (adType) {
+                    AdType.BANNER -> resolveBannerAdUnitId()
+                    AdType.INTERSTITIAL -> resolveInterstitialAdUnitId()
+                    AdType.NATIVE -> resolveNativeAdUnitId()
+                }
+                if (AdConfig.isValidAdUnitId(resolvedUnitId)) {
+                    recordAdFailureCooldownOnly(resolvedUnitId)
+                }
+                "Rate limit / Internal error (कोड ${loadAdError.code}) — exponential backoff कूलडाउन सक्रिय"
             }
             isDns -> "नेटवर्क/DNS अस्थायी रूप से धीमा है — इंटरनेट स्थिर होने पर विज्ञापन स्वतः लोड होगा"
             isNotice -> {
