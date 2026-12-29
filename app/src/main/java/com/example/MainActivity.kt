@@ -220,6 +220,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Android 15 Edge-to-Edge clean implementation bina deprecated parameters ke
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         WindowCompat.getInsetsController(window, window.decorView).apply {
