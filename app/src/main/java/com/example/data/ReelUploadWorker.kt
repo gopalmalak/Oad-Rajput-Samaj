@@ -106,8 +106,9 @@ class ReelUploadWorker(
 
             ReelUploadQueueManager.markUploading(applicationContext, uploadId)
 
-            val storage = ReelUploadQueueManager.getConfiguredStorage()
-            val storagePath = "reels/$uid/${item.id}.mp4"
+             val storage = ReelUploadQueueManager.getConfiguredStorage()
+            val safeExt = item.ext.trim().lowercase().takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
+            val storagePath = "reels/$uid/${item.id}.$safeExt"
             val videoRef = storage.reference.child(storagePath)
             lastUploadBucket = videoRef.bucket
             lastUploadLogPath = "gs://${videoRef.bucket}/${videoRef.path}"

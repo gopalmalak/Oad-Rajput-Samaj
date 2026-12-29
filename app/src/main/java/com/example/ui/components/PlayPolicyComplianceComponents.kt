@@ -89,7 +89,7 @@ import com.example.ui.theme.WarmSandSurface
 /**
  * Public Live URL for Google Play Child Safety Standards Compliance (CSAE Zero-Tolerance Policy)
  */
-const val CHILD_SAFETY_STANDARDS_URL = "https://gopalmalak71.github.io/oad-rajput-samaj/docs/child-safety.html"
+const val CHILD_SAFETY_STANDARDS_URL = "https://gopalmalak.github.io/Oad-Rajput-Samaj/docs/child-safety.html"
 
 /**
  * 1. GOOGLE PLAY UGC POLICY: 3-DOTS (⋮) CONTEXT MENU FOR CONTENT REPORTING & USER BLOCKING

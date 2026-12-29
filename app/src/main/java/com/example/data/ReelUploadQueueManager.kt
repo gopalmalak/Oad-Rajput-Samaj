@@ -647,13 +647,23 @@ object ReelUploadQueueManager {
                     (item.draftId == normDraftId || item.id == normDraftId)
                 val isSameLocalFile = !effectiveTargetPath.isNullOrBlank() &&
                     itemSafeFile?.canonicalPath == effectiveTargetPath
+                val itemFp = draftFingerprint(item.ownerUid, item.title, item.caption)
+                val itemTsKey = titleTimestampFingerprint(item.ownerUid, item.title, item.createdAtMillis.takeIf { it > 0L } ?: item.updatedAtMillis)
+                val isDraftFpMatch = normDraftId.isNotBlank() && item.draftId == normDraftId
+                val isFingerprintMatch = itemFp.isNotBlank() && itemFp == draftFingerprint(normOwner, normTitle, normCaption)
+                val isTsMatch = itemTsKey.isNotBlank() && itemTsKey in targetTimeKeys
+                val isMissingFile = !item.hasValidLocalFile(appContext)
                 val isActiveNow = isUploadActive(item.id)
 
                 val shouldRemove = !isActiveNow && (
                     item.status == ReelUploadStatus.COMPLETED ||
                     isExactMatch ||
                     isDraftIdMatch ||
-                    isSameLocalFile
+                    isSameLocalFile ||
+                    isDraftFpMatch ||
+                    isFingerprintMatch ||
+                    isTsMatch ||
+                    isMissingFile
                 )
 
                 if (shouldRemove) {
