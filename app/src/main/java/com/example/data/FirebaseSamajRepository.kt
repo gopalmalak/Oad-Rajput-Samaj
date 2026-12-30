@@ -688,6 +688,7 @@ class FirebaseSamajRepository(context: Context) {
                 }
                 val isReelsFolder = folder.startsWith("reels", ignoreCase = true)
                 var stagedExt = "mp4"
+                var fileToCompress: java.io.File? = null
                 val uploadSourceUri: Uri = if (isReelsFolder) {
                     val existingFile = localUri.takeIf { it.scheme.equals("file", ignoreCase = true) }
                         ?.path?.let { java.io.File(it) }
@@ -707,10 +708,21 @@ class FirebaseSamajRepository(context: Context) {
                     if (!fileToUpload.exists() || fileToUpload.length() <= 0L) {
                         throw java.io.FileNotFoundException("वीडियो की स्थानीय फ़ाइल उपलब्ध नहीं है: ${fileToUpload.absolutePath}")
                     }
-                    stagedExt = fileToUpload.extension.trim().lowercase()
+                    fileToCompress = fileToUpload
+                    // Sirf bahut badi video (> 25 MB) par optional light compression chalayein
+                    val readyFile = if (fileToUpload.length() > ReelUploadQueueManager.LIGHT_COMPRESSION_THRESHOLD_BYTES) {
+                        ReelUploadQueueManager.maybeCompressLargeVideo(
+                            context = appContext,
+                            sourceFile = fileToUpload,
+                            uploadId = uploadObjId
+                        )
+                    } else {
+                        fileToUpload
+                    }
+                    stagedExt = readyFile.extension.trim().lowercase()
                         .takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
-                    localLogPath = fileToUpload.absolutePath
-                    Uri.fromFile(fileToUpload)
+                    localLogPath = readyFile.absolutePath
+                    Uri.fromFile(readyFile)
                 } else {
                     if (localUri.scheme.equals("file", ignoreCase = true)) {
                         val existingFile = localUri.path?.let { java.io.File(it) }
@@ -741,12 +753,12 @@ class FirebaseSamajRepository(context: Context) {
                 // StorageException -13010 se bachne ke liye putFile() se pehle local staged file ka existence + size verify karein
                 val checkFile = when {
                     uploadSourceUri.scheme.equals("file", ignoreCase = true) -> uploadSourceUri.path?.let { java.io.File(it) }
-                    else -> null
+                    else -> fileToCompress
                 }
                 if (checkFile != null && (!checkFile.exists() || checkFile.length() <= 0L)) {
                     throw java.io.FileNotFoundException("Staged file missing ya empty hai, putFile call radd: ${checkFile.absolutePath}")
                 }
-                // -13020 Auth Guard: putFile() se pehle currentUser aur getIdToken(false) + silent refresh verify karein
+                // -13020 Auth Guard: chunked resumable upload se pehle currentUser aur ID token verify karein
                 val authUser = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
                 if (authUser == null) {
                     Log.w("FirebaseSamajRepo", "Auth guard (-13020): currentUser null, putFile skipped for uploadId=$uploadObjId")
@@ -764,16 +776,13 @@ class FirebaseSamajRepository(context: Context) {
                         IllegalStateException("सत्र रीफ़्रेश नहीं हो सका। कृपया दोबारा साइन-इन करें। (-13020)")
                     )
                 }
-                val uploadSnap = storageRef.putFile(uploadSourceUri, metadata).await()
-                if (!uploadSnap.task.isComplete || !uploadSnap.task.isSuccessful) {
-                    throw (uploadSnap.error
-                        ?: uploadSnap.task.exception
-                        ?: IllegalStateException("वीडियो अपलोड पूरा नहीं हो सका।"))
-                }
-                uploadSnap.error?.let { throw it }
-                if (uploadSnap.totalByteCount > 0L && uploadSnap.bytesTransferred < uploadSnap.totalByteCount) {
-                    throw IllegalStateException("वीडियो अपलोड अधूरा रह गया।")
-                }
+                // Chunked resumable upload + exponential backoff retry
+                val uploadSnap = ReelUploadQueueManager.uploadFileChunkedResumable(
+                    storageRef = storageRef,
+                    localFileUri = uploadSourceUri,
+                    metadata = metadata,
+                    maxRetries = 3
+                )
                 val uploadedRef = uploadSnap.storage
                 var downloadUrl = ""
                 var lastUrlError: Throwable? = null

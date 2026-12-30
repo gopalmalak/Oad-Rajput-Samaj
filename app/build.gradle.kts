@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.oadrajputsamaj.kxmzpq"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 52
-    versionName = System.getenv("VERSION_NAME") ?: "1.0.52"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 53
+    versionName = System.getenv("VERSION_NAME") ?: "1.0.53"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
@@ -202,6 +202,9 @@ dependencies {
   implementation(libs.stream.webrtc.android)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
+  // Badi reel video files ke optional light compression ke liye Media3 Transformer
+  implementation(libs.androidx.media3.transformer)
+  implementation(libs.androidx.media3.effect)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)

@@ -9,13 +9,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
@@ -89,6 +90,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -220,12 +222,18 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Android 15 Edge-to-Edge clean implementation bina deprecated parameters ke
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = true
+        // Android 15+ Edge-to-Edge: ComponentActivity.enableEdgeToEdge() aur SystemBarStyle ke saath clean inset handling
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Android 10-15+ par bottom NavigationBar ke piche system scrim hatane ke liye
+            window.isNavigationBarContrastEnforced = false
         }
 
         // Initialize default FirebaseApp FIRST inside try-catch (with FirebaseOptions fallback)
@@ -664,7 +672,9 @@ fun OadRajputSamajAppRoot(
         val linkPair = pendingNotificationDeepLink ?: return@LaunchedEffect
         val (deepLinkType, targetId) = linkPair
         runCatching {
-            if (deepLinkType.equals(SamajNotificationHelper.TYPE_REEL, ignoreCase = true)) {
+            if (deepLinkType.equals(SamajNotificationHelper.TYPE_REEL, ignoreCase = true) ||
+                deepLinkType.equals(SamajNotificationHelper.TYPE_REEL_UPLOAD_QUEUE, ignoreCase = true)
+            ) {
                 showDedicatedStoriesInReelsTab = false
             }
             samajViewModel.handleNotificationDeepLink(deepLinkType, targetId)
@@ -974,10 +984,10 @@ fun OadRajputSamajAppRoot(
                 }
             },
             floatingActionButton = {
-                // Only show compact bottom-end FAB on Home Timeline Feed (homeFeedMode == 0 and no active utility module) or Profile Media Grid (selectedProfileTab == 0 && !isEditingProfile).
-                // Completely hidden on Reels tab, Home Reels mode, Utility Modules, and Profile Form/Bio-Data tabs so it never overlaps reel captions or form inputs.
-                val showCompactFab = (uiState.currentTab == MainTab.HOME_HISTORY && uiState.homeFeedMode == 0 && uiState.activeServiceModule == null) ||
-                    (uiState.currentTab == MainTab.PROFILE_BIODATA && !uiState.isEditingProfile && uiState.selectedProfileTab == 0)
+                // Sirf Home Timeline Feed (homeFeedMode == 0) par compact FAB dikhao; Profile screen mein bio action aur top bar mein pehle se button maujood hai taaki Posts/Reels tabs par overlap na ho
+                val showCompactFab = uiState.currentTab == MainTab.HOME_HISTORY &&
+                    uiState.homeFeedMode == 0 &&
+                    uiState.activeServiceModule == null
 
                 if (showCompactFab) {
                     ExtendedFloatingActionButton(
@@ -1406,10 +1416,24 @@ fun OadRajputSamajAppRoot(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .statusBarsPadding()
+                            .displayCutoutPadding()
                             .padding(top = 8.dp, start = 16.dp, end = 16.dp)
                     ) {
                         _SlowNetworkCacheBannerPill()
                     }
+                }
+                // Screen badalne ya upload sheet band karne par bhi background queue status dikhayein
+                if (uiState.backgroundReelQueue.isNotEmpty()) {
+                    _BackgroundReelUploadQueueBanner(
+                        queueItems = uiState.backgroundReelQueue,
+                        onRetry = samajViewModel::retryQueuedReelUpload,
+                        onDiscard = samajViewModel::discardQueuedReelUpload,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(top = if (isImmersiveReelsView && isWeakOrOfflineNetwork) 44.dp else 8.dp, start = 12.dp, end = 12.dp)
+                    )
                 }
             }
         }
@@ -1615,6 +1639,17 @@ fun OadRajputSamajAppRoot(
                             "⚠️ रील अपलोड विफल: $errMsg",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
+                    },
+                    onQueuedInBackground = {
+                        // Upload WorkManager ForegroundService mein chal raha hai; screen exit par cancel nahi hoga
+                        showCreateContentSheet = false
+                        showDedicatedStoriesInReelsTab = false
+                        samajViewModel.keepLiveAppOnReelsTab(null)
+                        android.widget.Toast.makeText(
+                            context,
+                            "📤 रील बैकग्राउंड में अपलोड हो रही है — नोटिफिकेशन में 0-100% प्रगति देखें",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                     }
                 )
             },
@@ -1627,10 +1662,9 @@ fun OadRajputSamajAppRoot(
                 isLiveStreamRoomOpen = true
             },
             onDismiss = {
-                if (!uiState.isUploadingReel) {
-                    showCreateContentSheet = false
-                    SamajApplication.releaseMemoryCaches(context, clearAds = false)
-                }
+                // Sheet band karne par bhi background reel upload cancel mat karein
+                showCreateContentSheet = false
+                SamajApplication.releaseMemoryCaches(context, clearAds = false)
             }
         )
     }
@@ -1788,26 +1822,31 @@ private fun _RoyalTopAppBar(
                         .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 )
         ) {
+            // Top bar title + compact action buttons (overflow/border cut bachane ke liye)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
                     Text(
                         text = "॥ ${localizedStrings.appSubtitle} ॥",
                         color = BrightGold,
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${localizedStrings.appTitle} • $activeTabLabel",
+                        text = localizedStrings.appTitle,
                         color = Color.White,
-                        fontSize = 15.5.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1816,93 +1855,117 @@ private fun _RoyalTopAppBar(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (isAdminLoggedIn) {
-                        OutlinedButton(
+                        Surface(
                             onClick = onOpenAdminDashboard,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.2.dp, BrightGold),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = DeepMaroon,
-                                contentColor = BrightGold
-                            ),
+                            shape = RoundedCornerShape(9.dp),
+                            color = DeepMaroon,
+                            border = BorderStroke(1.dp, BrightGold),
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(34.dp)
                                 .testTag("top_open_admin_console_button")
                         ) {
-                            Text(
-                                text = "🛡️ एडमिन",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = BrightGold
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AdminPanelSettings,
+                                    contentDescription = "एडमिन पैनल",
+                                    tint = BrightGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "एडमिन",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = BrightGold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 
                     // Live Data Refresh Button
-                    IconButton(
+                    Surface(
                         onClick = onRefreshData,
+                        shape = RoundedCornerShape(9.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, BrightGold),
                         modifier = Modifier
-                            .size(36.dp)
-                            .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .size(34.dp)
                             .testTag("top_refresh_data_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = localizedStrings.refreshNow,
-                            tint = BrightGold,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = localizedStrings.refreshNow,
+                                tint = BrightGold,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
 
                     // Compact "+" icon in the top header bar
-                    IconButton(
+                    Surface(
                         onClick = onOpenCreateContent,
+                        shape = RoundedCornerShape(9.dp),
+                        color = SaffronPrimary,
+                        border = BorderStroke(1.2.dp, BrightGold),
                         modifier = Modifier
-                            .size(36.dp)
-                            .background(SaffronPrimary, RoundedCornerShape(10.dp))
-                            .border(1.2.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .size(34.dp)
                             .testTag("top_create_content_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "नया पोस्ट / रील डालें",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "नया पोस्ट / रील डालें",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
                     // Settings & Multi-Language Drawer/Screen Button
-                    IconButton(
+                    Surface(
                         onClick = onOpenSettings,
+                        shape = RoundedCornerShape(9.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, BrightGold),
                         modifier = Modifier
-                            .size(36.dp)
-                            .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .size(34.dp)
                             .testTag("topbar_settings_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = localizedStrings.settingsTitle,
-                            tint = BrightGold,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = localizedStrings.settingsTitle,
+                                tint = BrightGold,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
 
-                    IconButton(
+                    Surface(
                         onClick = onOpenReferral,
+                        shape = RoundedCornerShape(9.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, BrightGold),
                         modifier = Modifier
-                            .size(36.dp)
-                            .border(1.dp, BrightGold, RoundedCornerShape(10.dp))
+                            .size(34.dp)
                             .testTag("top_share_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = localizedStrings.shareAppLabel,
-                            tint = BrightGold,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = localizedStrings.shareAppLabel,
+                                tint = BrightGold,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1986,6 +2049,115 @@ private fun _SlowNetworkCacheBannerPill() {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun _BackgroundReelUploadQueueBanner(
+    queueItems: List<com.example.data.PendingReelUploadItem>,
+    onRetry: (String) -> Unit,
+    onDiscard: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeItem = queueItems.firstOrNull {
+        it.status == com.example.data.ReelUploadStatus.UPLOADING ||
+            it.status == com.example.data.ReelUploadStatus.PENDING
+    } ?: queueItems.firstOrNull() ?: return
+    val isFailed = activeItem.status == com.example.data.ReelUploadStatus.FAILED
+    val pct = activeItem.progressPercent.coerceIn(0, 100)
+    Surface(
+        color = if (isFailed) Color(0xFFFFEBEE) else DeepMaroon.copy(alpha = 0.94f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.2.dp, if (isFailed) Color(0xFFC62828) else BrightGold),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 520.dp)
+            .testTag("global_background_reel_queue_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (isFailed) {
+                        "⚠️ अपलोड रुका: ${activeItem.title.ifBlank { "समाज रील" }}"
+                    } else {
+                        "📤 बैकग्राउंड अपलोड: ${activeItem.title.ifBlank { "समाज रील" }}"
+                    },
+                    color = if (isFailed) Color(0xFFB71C1C) else BrightGold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isFailed) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "$pct%",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+            if (!isFailed) {
+                LinearProgressIndicator(
+                    progress = { (pct / 100f).coerceIn(0.02f, 1f) },
+                    color = BrightGold,
+                    trackColor = Color.White.copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+                Text(
+                    text = activeItem.statusLabel.ifBlank { "ऐप या स्क्रीन बदलने पर भी अपलोड जारी रहेगा" },
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Text(
+                    text = activeItem.errorMessage?.takeIf { it.isNotBlank() }
+                        ?: "नेटवर्क त्रुटि — पुनः प्रयास करें।",
+                    color = Color(0xFFC62828),
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onRetry(activeItem.id) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("global_queue_retry_button")
+                    ) {
+                        Text("Retry करें", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { onDiscard(activeItem.id) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("global_queue_discard_button")
+                    ) {
+                        Text("हटाएँ", color = Color(0xFFB71C1C), fontSize = 12.sp)
+                    }
+                }
+            }
         }
     }
 }
@@ -2841,6 +3013,8 @@ private fun SuspendedAccountAppealScreen(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
+            .displayCutoutPadding()
+            .displayCutoutPadding()
             .imePadding()
             .padding(20.dp)
             .testTag("suspended_account_screen"),
@@ -3147,6 +3321,7 @@ private fun DeletedAccountLockedScreen(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
+            .displayCutoutPadding()
             .padding(20.dp)
             .testTag("deleted_account_locked_screen"),
         contentAlignment = Alignment.Center

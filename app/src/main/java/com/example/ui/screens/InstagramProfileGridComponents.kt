@@ -25,10 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -164,17 +160,21 @@ fun InstagramProfileContentGrid(
             .fillMaxWidth()
             .background(IvoryBackground)
     ) {
-        // INSTAGRAM-STYLE STICKY TAB BAR
+        // INSTAGRAM-STYLE TAB BAR (48.dp touch target aur clear separation)
         Surface(
             color = CardPureWhite,
+            shape = RoundedCornerShape(14.dp),
             shadowElevation = 2.dp,
-            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f))
+            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceAround
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val tabs = listOf(
                     Triple(0, Icons.Default.GridOn, "पोस्ट्स (${userPosts.size})"),
@@ -187,10 +187,11 @@ fun InstagramProfileContentGrid(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (isSelected) SoftGoldCream else Color.Transparent)
                             .clickable { selectedGridTab = tabIdx }
-                            .padding(vertical = 8.dp)
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
                             .testTag("profile_grid_tab_$tabIdx"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -202,20 +203,23 @@ fun InstagramProfileContentGrid(
                                 imageVector = icon,
                                 contentDescription = label,
                                 tint = if (isSelected) SaffronPrimary else TextMutedBrown,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = label,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                color = if (isSelected) RoyalMaroon else TextDarkBrown
+                                color = if (isSelected) RoyalMaroon else TextDarkBrown,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
         }
+        Spacer(modifier = Modifier.height(6.dp))
 
         // GRID CONTENT BASED ON TAB (Non-nested 3-Column Square Grid for smooth scrolling inside LazyColumn)
         when (selectedGridTab) {
@@ -896,7 +900,7 @@ private fun _SinglePostDetailDialog(
                             onClick = { showEditPostDialog = true },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("profile_post_detail_edit_btn_${post.id}"),
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.2.dp, SaffronPrimary),
@@ -921,7 +925,7 @@ private fun _SinglePostDetailDialog(
                             onClick = { showDeleteConfirmDialog = true },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("profile_post_detail_delete_btn_${post.id}"),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(

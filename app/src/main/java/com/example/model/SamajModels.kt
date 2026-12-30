@@ -1698,6 +1698,7 @@ data class AdMobUiState(
     val reelUploadError: String? = null,
     val reelUploadStatusLabel: String = "",
     val pendingRetryCount: Int = 0,
+    val backgroundReelQueue: List<com.example.data.PendingReelUploadItem> = emptyList(),
     val isUploadingChatMedia: Boolean = false
 )
 

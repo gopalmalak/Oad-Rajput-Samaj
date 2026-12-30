@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -29,6 +30,8 @@ object SamajNotificationHelper {
     const val CHANNEL_GROUP_CHAT = "samaj_group_chat_channel"
     const val CHANNEL_SOCIAL_UPDATES = "samaj_social_updates_channel"
     const val CHANNEL_OFFICIAL_ANNOUNCEMENTS = "samaj_official_announcements_channel"
+    const val CHANNEL_REEL_UPLOAD_PROGRESS = "samaj_reel_upload_progress_channel"
+    const val CHANNEL_REEL_UPLOAD_STATUS = "samaj_reel_upload_status_channel"
 
     const val TOPIC_ALL_SAMAJ_MEMBERS = "all_samaj_members"
 
@@ -39,6 +42,7 @@ object SamajNotificationHelper {
     const val TYPE_GROUP_CHAT = "GROUP_CHAT"
     const val TYPE_POST = "POST"
     const val TYPE_REEL = "REEL"
+    const val TYPE_REEL_UPLOAD_QUEUE = "REEL_UPLOAD_QUEUE"
 
     fun ensureNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -81,10 +85,33 @@ object SamajNotificationHelper {
                 enableVibration(true)
             }
 
+            // Background reel upload 0-100% progress ke liye silent low-importance channel
+            val reelProgressChannel = NotificationChannel(
+                CHANNEL_REEL_UPLOAD_PROGRESS,
+                "रील अपलोड प्रगति (Background Upload)",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "बैकग्राउंड में रील अपलोड होते समय 0-100% प्रगति दिखाता है"
+                setSound(null, null)
+                enableVibration(false)
+            }
+
+            // Background reel upload safal ya fail hone par high-importance alert channel
+            val reelStatusChannel = NotificationChannel(
+                CHANNEL_REEL_UPLOAD_STATUS,
+                "रील अपलोड पूर्ण / त्रुटि सूचना",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "बैकग्राउंड रील अपलोड पूरा होने या विफल होने की सूचना"
+                enableVibration(true)
+            }
+
             nm.createNotificationChannel(directChannel)
             nm.createNotificationChannel(groupChannel)
             nm.createNotificationChannel(socialChannel)
             nm.createNotificationChannel(officialChannel)
+            nm.createNotificationChannel(reelProgressChannel)
+            nm.createNotificationChannel(reelStatusChannel)
         }.onFailure { t ->
             Log.w(TAG, "ensureNotificationChannels warning: ${t.message}")
         }
@@ -280,6 +307,131 @@ object SamajNotificationHelper {
         val notifId = ("official_${deepLinkType}_$targetId").hashCode()
         runCatching { nm.notify(notifId, notification) }
             .onFailure { Log.w(TAG, "Official announcement notification skipped: ${it.message}") }
+    }
+
+    fun reelUploadNotificationId(uploadId: String): Int {
+        val clean = uploadId.trim().ifBlank { "default_reel_upload" }
+        return 41000 + (clean.hashCode() and 0x7FFF)
+    }
+
+    // WorkManager ForegroundInfo aur background progress notification ke liye 0-100% progress builder
+    fun buildReelUploadProgressNotification(
+        context: Context,
+        uploadId: String,
+        reelTitle: String,
+        progressPercent: Int,
+        statusText: String = ""
+    ): Notification {
+        ensureNotificationChannels(context)
+        val clampedPct = progressPercent.coerceIn(0, 100)
+        val cleanTitle = reelTitle.trim().ifBlank { "समाज रील" }
+        val resolvedStatus = statusText.trim().ifBlank {
+            "रील बैकग्राउंड में अपलोड हो रही है ($clampedPct%)"
+        }
+        val pendingIntent = buildDeepLinkPendingIntent(context, TYPE_REEL_UPLOAD_QUEUE, uploadId)
+
+        return NotificationCompat.Builder(context, CHANNEL_REEL_UPLOAD_PROGRESS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("🎬 $cleanTitle • $clampedPct%")
+            .setContentText(resolvedStatus)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(resolvedStatus))
+            .setProgress(100, clampedPct, false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(pendingIntent)
+            .build()
+    }
+
+    fun showReelUploadProgressNotification(
+        context: Context,
+        uploadId: String,
+        reelTitle: String,
+        progressPercent: Int,
+        statusText: String = ""
+    ) {
+        if (uploadId.isBlank() || !canPostNotifications(context)) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val notification = buildReelUploadProgressNotification(
+            context = context,
+            uploadId = uploadId,
+            reelTitle = reelTitle,
+            progressPercent = progressPercent,
+            statusText = statusText
+        )
+        runCatching { nm.notify(reelUploadNotificationId(uploadId), notification) }
+            .onFailure { Log.w(TAG, "Reel upload progress notification skipped: ${it.message}") }
+    }
+
+    fun cancelReelUploadProgressNotification(context: Context, uploadId: String) {
+        if (uploadId.isBlank()) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { nm.cancel(reelUploadNotificationId(uploadId)) }
+    }
+
+    fun showReelUploadSuccessNotification(
+        context: Context,
+        uploadId: String,
+        reelTitle: String
+    ) {
+        if (uploadId.isBlank()) return
+        cancelReelUploadProgressNotification(context, uploadId)
+        if (!canPostNotifications(context)) return
+        ensureNotificationChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val cleanTitle = reelTitle.trim().ifBlank { "समाज रील" }
+        val body = "\"$cleanTitle\" सफलतापूर्वक अपलोड हो गई है — देखने के लिए टैप करें।"
+        val pendingIntent = buildDeepLinkPendingIntent(context, TYPE_REEL, uploadId)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_REEL_UPLOAD_STATUS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("✅ रील अपलोड हो गई!")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notifId = ("reel_upload_done_$uploadId").hashCode()
+        runCatching { nm.notify(notifId, notification) }
+            .onFailure { Log.w(TAG, "Reel upload success notification skipped: ${it.message}") }
+    }
+
+    fun showReelUploadErrorNotification(
+        context: Context,
+        uploadId: String,
+        reelTitle: String,
+        errorMessage: String
+    ) {
+        if (uploadId.isBlank()) return
+        cancelReelUploadProgressNotification(context, uploadId)
+        if (!canPostNotifications(context)) return
+        ensureNotificationChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val cleanTitle = reelTitle.trim().ifBlank { "समाज रील" }
+        val cleanErr = errorMessage.trim().ifBlank { "नेटवर्क त्रुटि के कारण अपलोड रुक गया।" }
+        val body = "\"$cleanTitle\": $cleanErr"
+        val pendingIntent = buildDeepLinkPendingIntent(context, TYPE_REEL_UPLOAD_QUEUE, uploadId)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_REEL_UPLOAD_STATUS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("⚠️ रील अपलोड विफल")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notifId = ("reel_upload_err_$uploadId").hashCode()
+        runCatching { nm.notify(notifId, notification) }
+            .onFailure { Log.w(TAG, "Reel upload error notification skipped: ${it.message}") }
     }
 
     fun subscribeToCommunityTopics(uid: String, groupRoomIds: List<String>) {

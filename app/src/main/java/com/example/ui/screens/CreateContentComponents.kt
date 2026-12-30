@@ -130,6 +130,7 @@ fun AccountIdentitySwitcherCard(
     onSelectProfessional: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    compact: Boolean = false,
     testTagPrefix: String = "account_switcher"
 ) {
     val activeHandle = professionalPage?.displayAtHandle.orEmpty()
@@ -141,14 +142,15 @@ fun AccountIdentitySwitcherCard(
         "Nayi Post, Reel aur Story aapke Personal naam ($personalShortName) se publish hongi"
     }
 
+    // Profile header ke liye slim ek-line pill layout; Create sheet mein full subtitle dikhega
     Surface(
         color = CardPureWhite,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
         border = BorderStroke(
             1.2.dp,
             if (isProfessionalSelected) RoyalMaroon.copy(alpha = 0.7f) else HeritageGold
         ),
-        shadowElevation = 2.dp,
+        shadowElevation = if (compact) 1.dp else 2.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("${testTagPrefix}_card")
@@ -156,44 +158,44 @@ fun AccountIdentitySwitcherCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = if (compact) 5.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 6.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(SoftGoldCream)
-                    .border(1.dp, HeritageGold.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                    .border(1.dp, HeritageGold.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                     .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val personalSelected = !isProfessionalSelected
                 Surface(
                     color = if (personalSelected) SaffronPrimary else Color.Transparent,
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = enabled) { onSelectProfessional(false) }
                         .testTag("${testTagPrefix}_personal_pill")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = if (compact) 8.dp else 8.dp, vertical = if (compact) 6.dp else 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
                         RoyalMemberAvatar(
                             initials = personalUser.avatarInitials,
-                            size = 24.dp,
+                            size = if (compact) 20.dp else 24.dp,
                             avatarStyleId = personalUser.avatarStyleId,
                             photoUrl = personalUser.photoStatusLabel
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                        if (compact) {
                             Text(
                                 text = "Personal",
                                 color = if (personalSelected) Color.White else RoyalMaroon,
@@ -202,31 +204,42 @@ fun AccountIdentitySwitcherCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = personalShortName,
-                                color = if (personalSelected) Color.White.copy(alpha = 0.9f) else TextMutedBrown,
-                                fontSize = 9.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        } else {
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Text(
+                                    text = "Personal",
+                                    color = if (personalSelected) Color.White else RoyalMaroon,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = personalShortName,
+                                    color = if (personalSelected) Color.White.copy(alpha = 0.9f) else TextMutedBrown,
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
 
                 Surface(
                     color = if (isProfessionalSelected) RoyalMaroon else Color.Transparent,
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .weight(1.25f)
+                        .weight(1.15f)
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = enabled) { onSelectProfessional(true) }
                         .testTag("${testTagPrefix}_pro_page_pill")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = if (compact) 8.dp else 8.dp, vertical = if (compact) 6.dp else 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -234,7 +247,7 @@ fun AccountIdentitySwitcherCard(
                             RoyalMemberAvatar(
                                 initials = professionalPage.pageTitle.ifBlank { professionalPage.normalizedHandle }
                                     .firstOrNull()?.uppercaseChar()?.toString() ?: "P",
-                                size = 24.dp,
+                                size = if (compact) 20.dp else 24.dp,
                                 photoUrl = professionalPage.pageAvatarUrl.takeIf { it.isNotBlank() }
                             )
                         } else {
@@ -242,48 +255,61 @@ fun AccountIdentitySwitcherCard(
                                 imageVector = Icons.Default.Storefront,
                                 contentDescription = "Professional Page",
                                 tint = if (isProfessionalSelected) BrightGold else RoyalMaroon,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(if (compact) 16.dp else 18.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                        if (compact) {
                             Text(
-                                text = if (isProfessionalSelected && activeHandle.isNotBlank()) {
-                                    "Pro • $activeHandle"
-                                } else {
-                                    proLabel
-                                },
+                                text = if (activeHandle.isNotBlank()) "Pro • $activeHandle" else "Professional Page",
                                 color = if (isProfessionalSelected) BrightGold else RoyalMaroon,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = if (professionalPage != null) {
-                                    professionalPage.pageTitle.ifBlank { activeHandle }
-                                } else {
-                                    "Pehle @username banayein"
-                                },
-                                color = if (isProfessionalSelected) Color.White.copy(alpha = 0.9f) else TextMutedBrown,
-                                fontSize = 9.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        } else {
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Text(
+                                    text = if (isProfessionalSelected && activeHandle.isNotBlank()) {
+                                        "Pro • $activeHandle"
+                                    } else {
+                                        proLabel
+                                    },
+                                    color = if (isProfessionalSelected) BrightGold else RoyalMaroon,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (professionalPage != null) {
+                                        professionalPage.pageTitle.ifBlank { activeHandle }
+                                    } else {
+                                        "Pehle @username banayein"
+                                    },
+                                    color = if (isProfessionalSelected) Color.White.copy(alpha = 0.9f) else TextMutedBrown,
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            Text(
-                text = activeSubtitle,
-                color = if (isProfessionalSelected) RoyalMaroon else TextMutedBrown,
-                fontSize = 10.5.sp,
-                fontWeight = if (isProfessionalSelected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
+            if (!compact) {
+                Text(
+                    text = activeSubtitle,
+                    color = if (isProfessionalSelected) RoyalMaroon else TextMutedBrown,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (isProfessionalSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
         }
     }
 }
@@ -347,11 +373,7 @@ fun CreateContentBottomSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = {
-            if (!isUploadingReel) {
-                onDismiss()
-            }
-        },
+        onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = IvoryBackground,
         dragHandle = {
@@ -389,15 +411,15 @@ fun CreateContentBottomSheet(
                     )
                 )
 
+                // Upload screen band karne par background upload cancel nahi hoga
                 IconButton(
-                    onClick = { if (!isUploadingReel) onDismiss() },
-                    enabled = !isUploadingReel,
+                    onClick = onDismiss,
                     modifier = Modifier.testTag("close_create_content_sheet")
                 ) {
                     Icon(
                         Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = if (isUploadingReel) TextMutedBrown else RoyalMaroon
+                        tint = RoyalMaroon
                     )
                 }
             }
@@ -562,7 +584,7 @@ fun CreateContentBottomSheet(
                         onSubmit = { title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
                             onPublishReel(title, caption, audio, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
                         },
-                        onCancel = { if (!isUploadingReel) onDismiss() }
+                        onCancel = onDismiss
                     )
                 }
                 2 -> {
@@ -1114,7 +1136,69 @@ private fun _CreateReelForm(
                             .clip(RoundedCornerShape(4.dp))
                     )
                     Text(
-                        text = "कृपया प्रतीक्षा करें — अपलोड पूरा होने पर रील अपने-आप रील्स फीड में सबसे ऊपर चलेगी।",
+                        text = "आप इस स्क्रीन से बाहर जा सकते हैं या ऐप बंद कर सकते हैं — अपलोड बैकग्राउंड में चलता रहेगा।",
+                        color = TextMutedBrown,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // Background queue mein chal rahe uploads ki live status card dikhayein
+        val activeQueuedItems = remember(queuedReelUploads, currentUser.uid) {
+            queuedReelUploads.filter { item ->
+                val matchesOwner = currentUser.uid.isBlank() || item.ownerUid == currentUser.uid
+                matchesOwner && (item.status == com.example.data.ReelUploadStatus.PENDING ||
+                    item.status == com.example.data.ReelUploadStatus.UPLOADING)
+            }
+        }
+        if (!isUploading && activeQueuedItems.isNotEmpty()) {
+            val activeItem = activeQueuedItems.first()
+            val qPct = activeItem.progressPercent.coerceIn(1, 100)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SoftGoldCream,
+                border = BorderStroke(1.2.dp, HeritageGold),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reel_background_queue_progress_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "📤 ${activeItem.title.ifBlank { "रील बैकग्राउंड अपलोड" }}",
+                            color = RoyalMaroon,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "$qPct%",
+                            color = DeepSaffron,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (qPct / 100f).coerceIn(0.02f, 1f) },
+                        color = SaffronPrimary,
+                        trackColor = CardPureWhite,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = activeItem.statusLabel.ifBlank { "बैकग्राउंड में अपलोड जारी है — आप बाहर जा सकते हैं।" },
                         color = TextMutedBrown,
                         fontSize = 11.sp
                     )
@@ -1303,13 +1387,12 @@ private fun _CreateReelForm(
         ) {
             OutlinedButton(
                 onClick = onCancel,
-                enabled = !isUploading,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("रद्द करें")
+                Text(if (isUploading) "पीछे जाएँ" else "बंद करें")
             }
 
             Button(

@@ -378,17 +378,19 @@ fun HomeHistoryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RealtimeLiveStatusPill(
-                                wsSnapshot = uiState.wsSnapshot,
-                                strings = strings,
-                                onClickSync = {
-                                    onReconnectWebSocket()
-                                    onRefreshData()
-                                }
-                            )
+                            Row(modifier = Modifier.weight(1f)) {
+                                RealtimeLiveStatusPill(
+                                    wsSnapshot = uiState.wsSnapshot,
+                                    strings = strings,
+                                    onClickSync = {
+                                        onReconnectWebSocket()
+                                        onRefreshData()
+                                    }
+                                )
+                            }
                             QuickLanguageSelectorPill(
                                 selectedLanguage = uiState.selectedLanguage,
                                 onSelectLanguage = onSelectLanguage,

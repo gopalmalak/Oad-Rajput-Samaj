@@ -1847,8 +1847,8 @@ fun SocialTimelinePostCard(
                             text = effectiveDisplayName,
                             color = if (isOfficialPost) Color(0xFF0D47A1) else RoyalMaroon,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isOfficialPost) 12.5.sp else 14.sp,
-                            maxLines = if (isOfficialPost) 2 else 1,
+                            fontSize = if (isOfficialPost) 13.sp else 14.sp,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
@@ -3488,8 +3488,8 @@ private fun _SingleReelFullScreenPage(
                                     text = reelDisplayAuthorName,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = if (isOfficialReel) 12.5.sp else 14.sp,
-                                    maxLines = if (isOfficialReel) 2 else 1,
+                                    fontSize = if (isOfficialReel) 13.sp else 14.sp,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
@@ -7767,7 +7767,7 @@ fun PublicProfessionalPageModalDialog(
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Status / Error banners from Pro DM bridge
@@ -9083,7 +9083,12 @@ fun OfficialAppPublicPageModalDialog(
                 .fillMaxSize()
                 .testTag("official_app_public_page_dialog")
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
                 // Header
                 Row(
                     modifier = Modifier
@@ -9100,7 +9105,9 @@ fun OfficialAppPublicPageModalDialog(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp)
                     ) {
                         Text(
                             text = OFFICIAL_APP_USERNAME,
@@ -9108,7 +9115,8 @@ fun OfficialAppPublicPageModalDialog(
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 15.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         MemberVerificationBadge(
                             isSuperAdmin = false,
@@ -9132,7 +9140,7 @@ fun OfficialAppPublicPageModalDialog(
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
@@ -9163,7 +9171,10 @@ fun OfficialAppPublicPageModalDialog(
                                                 text = "Oad Rajput Samaj App ($OFFICIAL_APP_USERNAME) - Adhikarik Ghoshna",
                                                 color = Color(0xFF0D47A1),
                                                 fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 14.5.sp
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
                                             MemberVerificationBadge(
                                                 isSuperAdmin = false,

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -212,479 +213,534 @@ fun ProfileBioDataScreen(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(IvoryBackground)
-    ) {
-        // INSTAGRAM-STYLE SOCIAL PROFILE DASHBOARD HEADER (Followers, Following & Follow/Unfollow Toggle)
-        Surface(
-            color = CardPureWhite,
-            shadowElevation = 3.dp,
-            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
-        ) {
-            Column(
+    // Profile ke har tab mein ek hi LazyColumn use kiya gaya hai taaki header aur niche ka content saath scroll kare (koi nested scroll block nahi)
+    val renderProfileTopHeaderCard: @Composable () -> Unit = {
+        _ProfileTopDashboardHeaderCard(
+            uiState = uiState,
+            activeProfileTab = activeProfileTab,
+            onTogglePublishAsProfessionalPage = onTogglePublishAsProfessionalPage,
+            onToggleProfileFollow = onToggleProfileFollow,
+            onSelectProfileTab = onSelectProfileTab,
+            onSetEditingMode = onSetEditingMode,
+            onOpenAvatarViewer = { avatarUrl, displayName ->
+                openProfileImageViewer(
+                    context = profileContext,
+                    imageUrl = avatarUrl,
+                    userName = displayName
+                ) { fullScreenProfileImage = it }
+            }
+        )
+    }
+
+    when (activeProfileTab) {
+        2 -> {
+            // MODE 2: PROFILE & VILLAGE/DISTRICT LOCATION EDITOR FORM (Single LazyColumn)
+            _ProfileSetupEditorForm(
+                headerContent = renderProfileTopHeaderCard,
+                currentUser = uiState.currentUser,
+                myGenderChangeRequests = uiState.myGenderChangeRequests,
+                statusMessage = uiState.statusBannerMessage,
+                onUpdateProfilePhoto = onUpdateProfilePhoto,
+                onCancel = {
+                    onSelectProfileTab(0)
+                    onSetEditingMode(false)
+                },
+                onSaveProfile = onSaveProfile,
+                onSubmitGenderChangeRequest = onSubmitGenderChangeRequest,
+                onOpenPrivacyPolicy = { showPrivacyPolicyModal = true },
+                onDeleteAccountAndData = onDeleteAccountAndData
+            )
+        }
+        1 -> {
+            // MODE 1: DIGITAL BIO-DATA CARD (Single LazyColumn)
+            _DigitalBioDataView(
+                headerContent = renderProfileTopHeaderCard,
+                user = uiState.currentUser,
+                myGenderChangeRequests = uiState.myGenderChangeRequests,
+                isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
+                bloodGroup = uiState.currentUserBloodGroup,
+                isActiveBloodDonor = uiState.isCurrentUserActiveDonor,
+                allowBloodCall = uiState.currentUserAllowBloodCall,
+                statusMessage = uiState.statusBannerMessage,
+                onUpdateBloodDonorStatus = onUpdateBloodDonorStatus,
+                onSubmitGenderChangeRequest = onSubmitGenderChangeRequest,
+                onEditProfile = {
+                    onSelectProfileTab(2)
+                    onSetEditingMode(true)
+                },
+                onOpenDigitalIdCard = { showDigitalIdCardModal = true },
+                onOpenReferralSheet = onOpenReferralSheet,
+                onPreviewOtpLoginScreen = onPreviewOtpLoginScreen,
+                onOpenPrivacyPolicy = { showPrivacyPolicyModal = true },
+                onDeleteAccountAndData = onDeleteAccountAndData,
+                onViewProfileImage = {
+                    openProfileImageViewer(
+                        context = profileContext,
+                        imageUrl = uiState.currentUser.photoStatusLabel,
+                        userName = uiState.currentUser.fullName
+                    ) { fullScreenProfileImage = it }
+                }
+            )
+        }
+        else -> {
+            // MODE 0: Ek hi unified LazyColumn jisme compact top switcher, bio actions, blood donor card aur Posts/Reels grid saath scroll hote hain
+            LazyColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .fillMaxSize()
+                    .background(IvoryBackground)
+                    .testTag("instagram_profile_content_list"),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Personal Account <-> Professional Page 1-tap Switcher top par
-                val activeProPage = if (uiState.publishAsProfessionalPage) uiState.myProfessionalPage else null
-                val isProHeaderActive = activeProPage != null
-                val proContentCount = remember(uiState.posts, uiState.reels, activeProPage?.normalizedHandle) {
-                    val handle = activeProPage?.normalizedHandle.orEmpty()
-                    if (handle.isBlank()) 0
-                    else {
-                        uiState.posts.count { ProfessionalPageHelper.matchesPostHandle(it, handle) } +
-                            uiState.reels.count { ProfessionalPageHelper.matchesReelHandle(it, handle) }
+                item(key = "profile_top_header") {
+                    Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                        renderProfileTopHeaderCard()
                     }
                 }
-                val headerDisplayName = if (isProHeaderActive) {
-                    activeProPage!!.pageTitle.ifBlank { activeProPage.displayAtHandle }
-                } else {
-                    uiState.currentUser.fullName
-                }
-                val headerSubline = if (isProHeaderActive) {
-                    "${activeProPage!!.displayAtHandle} • ${activeProPage.pageCategory}".trim(' ', '•')
-                } else {
-                    "${uiState.currentUser.district}, ${uiState.currentUser.state}".trim(',', ' ')
-                }
-                val headerAvatarUrl = if (isProHeaderActive) {
-                    activeProPage!!.pageAvatarUrl.takeIf { it.isNotBlank() }
-                } else {
-                    uiState.currentUser.photoStatusLabel
-                }
-                val headerInitials = if (isProHeaderActive) {
-                    headerDisplayName.firstOrNull()?.uppercaseChar()?.toString() ?: "P"
-                } else {
-                    uiState.currentUser.avatarInitials
-                }
 
-                AccountIdentitySwitcherCard(
-                    personalUser = uiState.currentUser,
-                    professionalPage = uiState.myProfessionalPage,
-                    isProfessionalSelected = isProHeaderActive,
-                    onSelectProfessional = onTogglePublishAsProfessionalPage,
-                    testTagPrefix = "profile_switcher"
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                // Bio Summary & Quick Action Bar
+                item(key = "profile_bio_actions_section") {
+                    Surface(
+                        color = CardPureWhite,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    openProfileImageViewer(
-                                        context = profileContext,
-                                        imageUrl = headerAvatarUrl,
-                                        userName = headerDisplayName
-                                    ) { fullScreenProfileImage = it }
-                                }
-                                .testTag("profile_header_avatar_button")
-                        ) {
-                            RoyalMemberAvatar(
-                                initials = headerInitials,
-                                size = 54.dp,
-                                isVerified = !isProHeaderActive && uiState.currentUser.isVerifiedMember,
-                                avatarStyleId = uiState.currentUser.avatarStyleId,
-                                photoUrl = headerAvatarUrl
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = headerDisplayName,
+                                    text = if (uiState.currentUser.designation.isNotBlank()) {
+                                        "${uiState.currentUser.fullName} • ${uiState.currentUser.designation}"
+                                    } else {
+                                        uiState.currentUser.fullName
+                                    },
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.5.sp,
+                                    fontSize = 13.5.sp,
                                     color = RoyalMaroon,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (!isProHeaderActive) {
-                                    MemberVerificationBadge(
-                                        isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
-                                        hasBlueTick = uiState.currentUser.isBlueTickActive(),
-                                        iconSize = 14.dp,
-                                        superAdminTestTag = "profile_header_super_admin_badge",
-                                        blueTickTestTag = "profile_header_blue_tick_badge"
-                                    )
-                                }
-                            }
-                            Text(
-                                text = headerSubline,
-                                fontSize = 11.5.sp,
-                                color = if (isProHeaderActive) DeepSaffron else TextMutedBrown,
-                                fontWeight = if (isProHeaderActive) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(5.dp))
-                            DynamicFollowButton(
-                                isFollowing = uiState.isFollowingProfileSelfDemo,
-                                onClick = onToggleProfileFollow,
-                                compact = true,
-                                testTag = "profile_header_follow_button"
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // Live Posts / Followers / Following Counter Dashboard
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SoftGoldCream.copy(alpha = 0.7f))
-                            .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        _ProfileStatMetric(
-                            count = "${if (isProHeaderActive) proContentCount else uiState.userTotalContentCount}",
-                            label = "पोस्ट/रील्स",
-                            tag = "profile_posts_count"
-                        )
-                        _ProfileStatMetric(
-                            count = "${uiState.followersCount}",
-                            label = "फॉलोअर्स",
-                            tag = "profile_followers_count"
-                        )
-                        _ProfileStatMetric(
-                            count = "${uiState.followingCount}",
-                            label = "फॉलोइंग",
-                            tag = "profile_following_count"
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // TOP 3-MODE SWITCHER BAR: Mutually Exclusive Views
-                // 0: पोस्ट्स व रील्स (Uploaded Media Grid) | 1: बायो-डाटा कार्ड | 2: प्रोफाइल एडिट (Location/Form Data)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SoftGoldCream)
-                        .border(1.4.dp, HeritageGold, RoundedCornerShape(14.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val modeTabs = listOf(
-                        Triple(0, "📸 पोस्ट्स व रील्स", "mode_posts_grid_tab"),
-                        Triple(1, "👑 बायो-डाटा कार्ड", "mode_biodata_card_tab"),
-                        Triple(2, "✏️ प्रोफाइल एडिट", "mode_profile_setup_tab")
-                    )
-
-                    modeTabs.forEach { (modeIdx, label, tag) ->
-                        val isSelected = activeProfileTab == modeIdx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) SaffronPrimary else Color.Transparent)
-                                .clickable {
-                                    onSelectProfileTab(modeIdx)
-                                    onSetEditingMode(modeIdx == 2)
-                                }
-                                .padding(vertical = 8.dp)
-                                .testTag(tag),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) Color.White else RoyalMaroon,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // STRICTLY MUTUALLY EXCLUSIVE CONTENT AREA
-        when (activeProfileTab) {
-            2 -> {
-                // MODE 2: PROFILE & VILLAGE/DISTRICT LOCATION EDITOR FORM ONLY
-                _ProfileSetupEditorForm(
-                    currentUser = uiState.currentUser,
-                    myGenderChangeRequests = uiState.myGenderChangeRequests,
-                    statusMessage = uiState.statusBannerMessage,
-                    onUpdateProfilePhoto = onUpdateProfilePhoto,
-                    onCancel = {
-                        onSelectProfileTab(0)
-                        onSetEditingMode(false)
-                    },
-                    onSaveProfile = onSaveProfile,
-                    onSubmitGenderChangeRequest = onSubmitGenderChangeRequest,
-                    onOpenPrivacyPolicy = { showPrivacyPolicyModal = true },
-                    onDeleteAccountAndData = onDeleteAccountAndData
-                )
-            }
-            1 -> {
-                // MODE 1: DIGITAL BIO-DATA CARD ONLY
-                _DigitalBioDataView(
-                    user = uiState.currentUser,
-                    myGenderChangeRequests = uiState.myGenderChangeRequests,
-                    isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
-                    bloodGroup = uiState.currentUserBloodGroup,
-                    isActiveBloodDonor = uiState.isCurrentUserActiveDonor,
-                    allowBloodCall = uiState.currentUserAllowBloodCall,
-                    statusMessage = uiState.statusBannerMessage,
-                    onUpdateBloodDonorStatus = onUpdateBloodDonorStatus,
-                    onSubmitGenderChangeRequest = onSubmitGenderChangeRequest,
-                    onEditProfile = {
-                        onSelectProfileTab(2)
-                        onSetEditingMode(true)
-                    },
-                    onOpenDigitalIdCard = { showDigitalIdCardModal = true },
-                    onOpenReferralSheet = onOpenReferralSheet,
-                    onPreviewOtpLoginScreen = onPreviewOtpLoginScreen,
-                    onOpenPrivacyPolicy = { showPrivacyPolicyModal = true },
-                    onDeleteAccountAndData = onDeleteAccountAndData,
-                    onViewProfileImage = {
-                        openProfileImageViewer(
-                            context = profileContext,
-                            imageUrl = uiState.currentUser.photoStatusLabel,
-                            userName = uiState.currentUser.fullName
-                        ) { fullScreenProfileImage = it }
-                    }
-                )
-            }
-            else -> {
-                // MODE 0: INSTAGRAM-STYLE PROFILE FEED & REELS 3-COLUMN GRID ONLY (Village/Address Form Hidden Completely)
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("instagram_profile_content_list"),
-                    contentPadding = PaddingValues(bottom = 88.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Compact Bio Summary & Quick Action Bar
-                    item {
-                        Surface(
-                            color = CardPureWhite,
-                            border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = if (uiState.currentUser.designation.isNotBlank()) {
-                                            "${uiState.currentUser.fullName} • ${uiState.currentUser.designation}"
-                                        } else {
-                                            uiState.currentUser.fullName
-                                        },
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.5.sp,
-                                        color = RoyalMaroon,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    MemberVerificationBadge(
-                                        isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
-                                        hasBlueTick = uiState.currentUser.isBlueTickActive(),
-                                        iconSize = 13.dp,
-                                        superAdminTestTag = "profile_bio_super_admin_badge",
-                                        blueTickTestTag = "profile_bio_blue_tick_badge"
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "🚩 ओड राजपूत समाज | कुलदेवी सती शिरोमणि माता जसमा ओडन",
-                                    fontSize = 11.5.sp,
-                                    color = DeepSaffron,
-                                    fontWeight = FontWeight.SemiBold
+                                MemberVerificationBadge(
+                                    isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
+                                    hasBlueTick = uiState.currentUser.isBlueTickActive(),
+                                    iconSize = 13.dp,
+                                    superAdminTestTag = "profile_bio_super_admin_badge",
+                                    blueTickTestTag = "profile_bio_blue_tick_badge"
                                 )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "🚩 ओड राजपूत समाज | कुलदेवी सती शिरोमणि माता जसमा ओडन",
+                                fontSize = 11.5.sp,
+                                color = DeepSaffron,
+                                fontWeight = FontWeight.SemiBold
+                            )
 
-                                Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                                // Profile Action Buttons
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = onOpenCreateContentSheet,
-                                        modifier = Modifier
-                                            .weight(1.3f)
-                                            .height(38.dp)
-                                            .testTag("profile_create_content_button"),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
-                                        contentPadding = PaddingValues(horizontal = 8.dp)
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("नया पोस्ट / रील", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            onSelectProfileTab(1)
-                                            onSetEditingMode(false)
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(38.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.2.dp, HeritageGold),
-                                        contentPadding = PaddingValues(horizontal = 6.dp)
-                                    ) {
-                                        Text("बायो-डाटा कार्ड", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RoyalMaroon)
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            onSelectProfileTab(2)
-                                            onSetEditingMode(true)
-                                        },
-                                        modifier = Modifier
-                                            .weight(0.9f)
-                                            .height(38.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.2.dp, SaffronPrimary),
-                                        contentPadding = PaddingValues(horizontal = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp), tint = DeepSaffron)
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text("एडिट", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DeepSaffron)
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                // Verified Digital Samaj ID Card Button
+                            // Bio Actions Row (48.dp min touch target ke saath)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Button(
-                                    onClick = { showDigitalIdCardModal = true },
+                                    onClick = onOpenCreateContentSheet,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(42.dp)
-                                        .testTag("view_samaj_id_card_button"),
+                                        .weight(1.25f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_create_content_button"),
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = RoyalMaroon,
-                                        contentColor = BrightGold
-                                    ),
-                                    border = BorderStroke(1.5.dp, BrightGold),
-                                    contentPadding = PaddingValues(horizontal = 10.dp)
+                                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                                 ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "🪪 डिजिटल पहचान पत्र देखें / डाउनलोड करें (View Samaj ID Card)",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = BrightGold,
-                                        maxLines = 1
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                val isBlueTickActive = uiState.currentUser.isBlueTickActive()
-                                OutlinedButton(
-                                    onClick = onOpenBlueTickSubscription,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("profile_blue_tick_subscription_button"),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (isBlueTickActive) Color(0xFFEAF6FF) else CardPureWhite,
-                                        contentColor = Color(0xFF1565C0)
-                                    ),
-                                    border = BorderStroke(1.2.dp, Color(0xFF1D9BF0)),
-                                    contentPadding = PaddingValues(horizontal = 10.dp)
-                                ) {
-                                    BlueTickVerifiedBadge(iconSize = 14.dp)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isBlueTickActive) {
-                                            val rem = uiState.currentUser.blueTickRemainingDays()
-                                            "✓ ब्लू टिक सक्रिय (${uiState.currentUser.blueTickPlanName.ifBlank { "Verified" }} • $rem दिन शेष)"
-                                        } else {
-                                            "✓ ब्लू टिक बैज प्राप्त करें (1 माह / 6 माह / 1 वर्ष प्लान)"
-                                        },
+                                        text = "नया पोस्ट / रील",
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0D47A1),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        onSelectProfileTab(1)
+                                        onSetEditingMode(false)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.2.dp, HeritageGold),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "बायो-डाटा",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RoyalMaroon,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
 
-                                // Interactive Emergency Blood Donor Registration Switch & Blood Group Dropdown
-                                _ActiveBloodDonorRegistrationCard(
-                                    bloodGroup = uiState.currentUserBloodGroup,
-                                    isActiveDonor = uiState.isCurrentUserActiveDonor,
-                                    allowBloodCall = uiState.currentUserAllowBloodCall,
-                                    userLocationLabel = "${uiState.currentUser.tehsilOrCity}, ${uiState.currentUser.district} (${uiState.currentUser.state})",
-                                    onUpdateBloodDonorStatus = onUpdateBloodDonorStatus
+                                OutlinedButton(
+                                    onClick = {
+                                        onSelectProfileTab(2)
+                                        onSetEditingMode(true)
+                                    },
+                                    modifier = Modifier
+                                        .weight(0.9f)
+                                        .heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.2.dp, SaffronPrimary),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp), tint = DeepSaffron)
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "एडिट",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DeepSaffron,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Verified Digital Samaj ID Card Button
+                            Button(
+                                onClick = { showDigitalIdCardModal = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("view_samaj_id_card_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RoyalMaroon,
+                                    contentColor = BrightGold
+                                ),
+                                border = BorderStroke(1.5.dp, BrightGold),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "🪪 डिजिटल पहचान पत्र देखें / डाउनलोड करें (View Samaj ID Card)",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = BrightGold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            val isBlueTickActive = uiState.currentUser.isBlueTickActive()
+                            OutlinedButton(
+                                onClick = onOpenBlueTickSubscription,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("profile_blue_tick_subscription_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isBlueTickActive) Color(0xFFEAF6FF) else CardPureWhite,
+                                    contentColor = Color(0xFF1565C0)
+                                ),
+                                border = BorderStroke(1.2.dp, Color(0xFF1D9BF0)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                BlueTickVerifiedBadge(iconSize = 14.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isBlueTickActive) {
+                                        val rem = uiState.currentUser.blueTickRemainingDays()
+                                        "✓ ब्लू टिक सक्रिय (${uiState.currentUser.blueTickPlanName.ifBlank { "Verified" }} • $rem दिन शेष)"
+                                    } else {
+                                        "✓ ब्लू टिक बैज प्राप्त करें (1 माह / 6 माह / 1 वर्ष प्लान)"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0D47A1),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
+                }
 
-                    // Instagram Profile Content Grid (3-column square posts, vertical reels, and saved items)
-                    item {
-                        if (uiState.isLoadingProfile) {
-                            com.example.ui.components.SamajLoadingIndicator(
-                                messageHindi = "प्रोफाइल जानकारी लोड हो रही है...",
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                        } else {
-                            InstagramProfileContentGrid(
-                                currentUser = uiState.currentUser,
-                                activeUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
-                                isAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
-                                verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
-                                blueTickMemberIds = uiState.activeBlueTickMemberUids,
-                                userPosts = uiState.currentUserPosts,
-                                userReels = uiState.currentUserReels,
-                                savedPosts = uiState.savedPosts,
-                                onTogglePostLike = onTogglePostLike,
-                                onAddPostComment = onAddPostComment,
-                                onToggleReelLike = onToggleReelLike,
-                                onAddReelComment = onAddReelComment,
-                                onEditPost = onEditPost,
-                                onDeletePost = onDeletePost,
-                                onEditReel = onEditReel,
-                                onDeleteReel = onDeleteReel,
-                                onOpenCreateContent = onOpenCreateContentSheet,
-                                onSharePost = onSharePost
-                            )
-                        }
+                // Bio actions se alag spaced Blood Donor Card (clean gap aur padding ke saath)
+                item(key = "profile_blood_donor_section") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                    ) {
+                        _ActiveBloodDonorRegistrationCard(
+                            bloodGroup = uiState.currentUserBloodGroup,
+                            isActiveDonor = uiState.isCurrentUserActiveDonor,
+                            allowBloodCall = uiState.currentUserAllowBloodCall,
+                            userLocationLabel = "${uiState.currentUser.tehsilOrCity}, ${uiState.currentUser.district} (${uiState.currentUser.state})",
+                            onUpdateBloodDonorStatus = onUpdateBloodDonorStatus
+                        )
                     }
+                }
 
-                    // Google Play Data Safety: Privacy Policy & Account/Data Deletion Card
-                    item {
-                        AccountDeletionAndPrivacyComplianceCard(
-                            onOpenPrivacyPolicyDialog = { showPrivacyPolicyModal = true },
-                            onConfirmDeleteAccountAndData = onDeleteAccountAndData,
+                // Instagram Profile Content Grid (3-column square posts, vertical reels, and saved items — no nested scroll)
+                item(key = "profile_media_grid_section") {
+                    if (uiState.isLoadingProfile) {
+                        com.example.ui.components.SamajLoadingIndicator(
+                            messageHindi = "प्रोफाइल जानकारी लोड हो रही है...",
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        InstagramProfileContentGrid(
+                            currentUser = uiState.currentUser,
+                            activeUserUid = uiState.firebaseAuthUid ?: uiState.currentUser.uid,
+                            isAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
+                            verifiedSuperAdminUid = uiState.verifiedSuperAdminUid,
+                            blueTickMemberIds = uiState.activeBlueTickMemberUids,
+                            userPosts = uiState.currentUserPosts,
+                            userReels = uiState.currentUserReels,
+                            savedPosts = uiState.savedPosts,
+                            onTogglePostLike = onTogglePostLike,
+                            onAddPostComment = onAddPostComment,
+                            onToggleReelLike = onToggleReelLike,
+                            onAddReelComment = onAddReelComment,
+                            onEditPost = onEditPost,
+                            onDeletePost = onDeletePost,
+                            onEditReel = onEditReel,
+                            onDeleteReel = onDeleteReel,
+                            onOpenCreateContent = onOpenCreateContentSheet,
+                            onSharePost = onSharePost
+                        )
+                    }
+                }
+
+                // Google Play Data Safety: Privacy Policy & Account/Data Deletion Card
+                item(key = "profile_privacy_compliance_card") {
+                    AccountDeletionAndPrivacyComplianceCard(
+                        onOpenPrivacyPolicyDialog = { showPrivacyPolicyModal = true },
+                        onConfirmDeleteAccountAndData = onDeleteAccountAndData,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun _ProfileTopDashboardHeaderCard(
+    uiState: SamajUiState,
+    activeProfileTab: Int,
+    onTogglePublishAsProfessionalPage: (Boolean) -> Unit,
+    onToggleProfileFollow: () -> Unit,
+    onSelectProfileTab: (Int) -> Unit,
+    onSetEditingMode: (Boolean) -> Unit,
+    onOpenAvatarViewer: (avatarUrl: String?, displayName: String) -> Unit
+) {
+    val activeProPage = if (uiState.publishAsProfessionalPage) uiState.myProfessionalPage else null
+    val isProHeaderActive = activeProPage != null
+    val proContentCount = remember(uiState.posts, uiState.reels, activeProPage?.normalizedHandle) {
+        val handle = activeProPage?.normalizedHandle.orEmpty()
+        if (handle.isBlank()) 0
+        else {
+            uiState.posts.count { ProfessionalPageHelper.matchesPostHandle(it, handle) } +
+                uiState.reels.count { ProfessionalPageHelper.matchesReelHandle(it, handle) }
+        }
+    }
+    val headerDisplayName = if (isProHeaderActive) {
+        activeProPage!!.pageTitle.ifBlank { activeProPage.displayAtHandle }
+    } else {
+        uiState.currentUser.fullName
+    }
+    val headerSubline = if (isProHeaderActive) {
+        "${activeProPage!!.displayAtHandle} • ${activeProPage.pageCategory}".trim(' ', '•')
+    } else {
+        "${uiState.currentUser.district}, ${uiState.currentUser.state}".trim(',', ' ')
+    }
+    val headerAvatarUrl = if (isProHeaderActive) {
+        activeProPage!!.pageAvatarUrl.takeIf { it.isNotBlank() }
+    } else {
+        uiState.currentUser.photoStatusLabel
+    }
+    val headerInitials = if (isProHeaderActive) {
+        headerDisplayName.firstOrNull()?.uppercaseChar()?.toString() ?: "P"
+    } else {
+        uiState.currentUser.avatarInitials
+    }
+
+    Surface(
+        color = CardPureWhite,
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            // Compact Personal <-> Pro (@handle) switcher
+            AccountIdentitySwitcherCard(
+                personalUser = uiState.currentUser,
+                professionalPage = uiState.myProfessionalPage,
+                isProfessionalSelected = isProHeaderActive,
+                onSelectProfessional = onTogglePublishAsProfessionalPage,
+                compact = true,
+                testTagPrefix = "profile_switcher"
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onOpenAvatarViewer(headerAvatarUrl, headerDisplayName) }
+                            .testTag("profile_header_avatar_button")
+                    ) {
+                        RoyalMemberAvatar(
+                            initials = headerInitials,
+                            size = 46.dp,
+                            isVerified = !isProHeaderActive && uiState.currentUser.isVerifiedMember,
+                            avatarStyleId = uiState.currentUser.avatarStyleId,
+                            photoUrl = headerAvatarUrl
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = headerDisplayName,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                color = RoyalMaroon,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (!isProHeaderActive) {
+                                MemberVerificationBadge(
+                                    isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
+                                    hasBlueTick = uiState.currentUser.isBlueTickActive(),
+                                    iconSize = 14.dp,
+                                    superAdminTestTag = "profile_header_super_admin_badge",
+                                    blueTickTestTag = "profile_header_blue_tick_badge"
+                                )
+                            }
+                        }
+                        Text(
+                            text = headerSubline,
+                            fontSize = 11.sp,
+                            color = if (isProHeaderActive) DeepSaffron else TextMutedBrown,
+                            fontWeight = if (isProHeaderActive) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        DynamicFollowButton(
+                            isFollowing = uiState.isFollowingProfileSelfDemo,
+                            onClick = onToggleProfileFollow,
+                            compact = true,
+                            testTag = "profile_header_follow_button"
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SoftGoldCream.copy(alpha = 0.7f))
+                        .border(1.dp, HeritageGold, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    _ProfileStatMetric(
+                        count = "${if (isProHeaderActive) proContentCount else uiState.userTotalContentCount}",
+                        label = "पोस्ट/रील्स",
+                        tag = "profile_posts_count"
+                    )
+                    _ProfileStatMetric(
+                        count = "${uiState.followersCount}",
+                        label = "फॉलोअर्स",
+                        tag = "profile_followers_count"
+                    )
+                    _ProfileStatMetric(
+                        count = "${uiState.followingCount}",
+                        label = "फॉलोइंग",
+                        tag = "profile_following_count"
+                    )
+                }
+            }
+
+            // 3-Mode Switcher Bar (48.dp touch target ke saath)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SoftGoldCream)
+                    .border(1.3.dp, HeritageGold, RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val modeTabs = listOf(
+                    Triple(0, "📸 पोस्ट्स व रील्स", "mode_posts_grid_tab"),
+                    Triple(1, "👑 बायो-डाटा कार्ड", "mode_biodata_card_tab"),
+                    Triple(2, "✏️ प्रोफाइल एडिट", "mode_profile_setup_tab")
+                )
+
+                modeTabs.forEach { (modeIdx, label, tag) ->
+                    val isSelected = activeProfileTab == modeIdx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (isSelected) SaffronPrimary else Color.Transparent)
+                            .clickable {
+                                onSelectProfileTab(modeIdx)
+                                onSetEditingMode(modeIdx == 2)
+                            }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .testTag(tag),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (isSelected) Color.White else RoyalMaroon,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -706,14 +762,16 @@ private fun _ProfileStatMetric(
         Text(
             text = count,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 15.sp,
-            color = RoyalMaroon
+            fontSize = 14.sp,
+            color = RoyalMaroon,
+            maxLines = 1
         )
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
-            color = DeepSaffron
+            color = DeepSaffron,
+            maxLines = 1
         )
     }
 }
@@ -727,6 +785,7 @@ private fun _ProfileStatMetric(
  */
 @Composable
 private fun _ProfileSetupEditorForm(
+    headerContent: @Composable () -> Unit = {},
     currentUser: SamajMember,
     myGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
     statusMessage: String?,
@@ -861,9 +920,12 @@ private fun _ProfileSetupEditorForm(
             .background(IvoryBackground)
             .imePadding()
             .testTag("profile_setup_form_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item(key = "profile_top_header") {
+            headerContent()
+        }
         if (statusMessage != null) {
             item {
                 Surface(
@@ -2451,7 +2513,7 @@ private fun _ActiveBloodDonorRegistrationCard(
             .fillMaxWidth()
             .testTag("profile_blood_donor_card")
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2508,9 +2570,9 @@ private fun _ActiveBloodDonorRegistrationCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Blood Group Dropdown + Emergency Call Permission Row
+            // Blood Group Dropdown + Emergency Call Permission Row (48.dp touch target)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2523,11 +2585,12 @@ private fun _ActiveBloodDonorRegistrationCard(
                         border = BorderStroke(1.2.dp, sosRed),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clickable { expandedBloodDropdown = true }
                             .testTag("profile_blood_group_dropdown")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -2543,7 +2606,8 @@ private fun _ActiveBloodDonorRegistrationCard(
                                     text = "ब्लड ग्रुप: ${bloodGroup.label}",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = RoyalMaroon
+                                    color = RoyalMaroon,
+                                    maxLines = 1
                                 )
                             }
                             Icon(
@@ -2584,13 +2648,14 @@ private fun _ActiveBloodDonorRegistrationCard(
                     border = BorderStroke(1.dp, if (allowBloodCall) PrivacyGreen else HeritageGold),
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clickable {
                             onUpdateBloodDonorStatus(bloodGroup, isActiveDonor, !allowBloodCall)
                         }
                         .testTag("profile_blood_allow_call_toggle")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -2606,7 +2671,8 @@ private fun _ActiveBloodDonorRegistrationCard(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (allowBloodCall) PrivacyGreen else TextDarkBrown,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -2617,6 +2683,7 @@ private fun _ActiveBloodDonorRegistrationCard(
 
 @Composable
 private fun _DigitalBioDataView(
+    headerContent: @Composable () -> Unit = {},
     user: SamajMember,
     myGenderChangeRequests: List<GenderChangeRequest> = emptyList(),
     isSuperAdmin: Boolean = false,
@@ -2657,9 +2724,12 @@ private fun _DigitalBioDataView(
             .fillMaxSize()
             .background(IvoryBackground)
             .testTag("profile_biodata_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item(key = "profile_top_header") {
+            headerContent()
+        }
         if (statusMessage != null) {
             item {
                 Surface(

@@ -1,25 +1,55 @@
 package com.example.data
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
+import com.google.firebase.storage.StorageMetadata
+import com.google.firebase.storage.StorageReference
+import com.google.firebase.storage.UploadTask
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageException
-import kotlinx.coroutines.tasks.await
+import kotlin.random.Random
 
 enum class ReelUploadStatus {
     PENDING,
@@ -64,6 +94,10 @@ data class PendingReelUploadItem(
     val status: ReelUploadStatus = ReelUploadStatus.PENDING,
     val errorMessage: String? = null,
     val retryCount: Int = 0,
+    val uploadSessionUri: String = "",
+    val progressPercent: Int = 0,
+    val compressedApplied: Boolean = false,
+    val statusLabel: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
@@ -115,6 +149,10 @@ data class PendingReelUploadItem(
         put("status", status.name)
         put("errorMessage", errorMessage.orEmpty())
         put("retryCount", retryCount)
+        put("uploadSessionUri", uploadSessionUri)
+        put("progressPercent", progressPercent)
+        put("compressedApplied", compressedApplied)
+        put("statusLabel", statusLabel)
         put("createdAtMillis", createdAtMillis)
         put("updatedAtMillis", updatedAtMillis)
     }
@@ -156,6 +194,10 @@ data class PendingReelUploadItem(
                 status = ReelUploadStatus.fromString(obj.optString("status")),
                 errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() },
                 retryCount = obj.optInt("retryCount", 0),
+                uploadSessionUri = obj.optString("uploadSessionUri").trim(),
+                progressPercent = obj.optInt("progressPercent", 0).coerceIn(0, 100),
+                compressedApplied = obj.optBoolean("compressedApplied", false),
+                statusLabel = obj.optString("statusLabel").trim(),
                 createdAtMillis = obj.optLong("createdAtMillis", 0L),
                 updatedAtMillis = obj.optLong("updatedAtMillis", 0L)
             )
@@ -177,8 +219,13 @@ object ReelUploadQueueManager {
     private const val WORK_TAG = "samaj_reel_upload_work"
     const val KEY_INPUT_UPLOAD_ID = "upload_id"
     private const val TIMESTAMP_BUCKET_MILLIS = 15L * 60L * 1000L
+    // Sirf 25 MB se badi video files par hi optional light compression chalayein taaki upload tez ho
+    const val LIGHT_COMPRESSION_THRESHOLD_BYTES = 25L * 1024L * 1024L
+    private const val LIGHT_COMPRESSION_TARGET_BITRATE_BPS = 2_200_000
+    private const val LIGHT_COMPRESSION_TIMEOUT_MS = 90_000L
 
     private val activeUploadIds = ConcurrentHashMap.newKeySet<String>()
+    private val lastPersistedProgressMap = ConcurrentHashMap<String, Int>()
 
     fun tryAcquireUploadLock(uploadId: String): Boolean {
         val clean = uploadId.trim()
@@ -219,16 +266,325 @@ object ReelUploadQueueManager {
             .trimEnd('/')
         if (defaultBucket.equals(EXPECTED_STORAGE_BUCKET, ignoreCase = true)) {
             Log.i(TAG, "Storage bucket confirmed: gs://$EXPECTED_STORAGE_BUCKET")
-            return defaultStorage.apply { maxUploadRetryTimeMillis = 180_000L }
+            return defaultStorage.apply {
+                // Chunked resumable upload ke liye retry window badhayein taaki badi reels timeout na hon
+                maxUploadRetryTimeMillis = 300_000L
+                maxOperationRetryTimeMillis = 120_000L
+            }
         }
         return runCatching {
             val forced = FirebaseStorage.getInstance("gs://$EXPECTED_STORAGE_BUCKET")
-                .apply { maxUploadRetryTimeMillis = 180_000L }
+                .apply {
+                    maxUploadRetryTimeMillis = 300_000L
+                    maxOperationRetryTimeMillis = 120_000L
+                }
             Log.i(TAG, "Storage bucket forced to expected: gs://${forced.reference.bucket} (default was=$defaultBucket)")
             forced
         }.onFailure { err ->
             Log.w(TAG, "Storage bucket override fallback (expected=$EXPECTED_STORAGE_BUCKET, default=$defaultBucket): ${err.message}")
-        }.getOrDefault(defaultStorage.apply { maxUploadRetryTimeMillis = 180_000L })
+        }.getOrDefault(defaultStorage.apply {
+            maxUploadRetryTimeMillis = 300_000L
+            maxOperationRetryTimeMillis = 120_000L
+        })
+    }
+
+    /**
+     * Sirf jab video file bahut badi ho (> 25 MB) tab Media3 Transformer se halka 720p/2.2Mbps
+     * H.264 compression chalata hai. Fail hone ya fayda na milne par safely original file lauta deta hai.
+     */
+    @OptIn(UnstableApi::class)
+    suspend fun maybeCompressLargeVideo(
+        context: Context,
+        sourceFile: File,
+        uploadId: String,
+        onProgress: (Int) -> Unit = {}
+    ): File {
+        if (!sourceFile.exists() || sourceFile.length() <= LIGHT_COMPRESSION_THRESHOLD_BYTES) {
+            return sourceFile
+        }
+        val appContext = context.applicationContext ?: context
+        val sourceSize = sourceFile.length()
+        val (videoWidth, videoHeight, bitRate) = runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(sourceFile.absolutePath)
+                val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val br = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                Triple(w, h, br)
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrDefault(Triple(0, 0, 0))
+
+        // Agar resolution pehle se <= 720p aur bitrate <= 2.4 Mbps hai to re-encode skip karein
+        val shortSide = minOf(videoWidth, videoHeight)
+        if (shortSide in 1..720 && bitRate in 1..2_400_000 && sourceSize <= 35L * 1024L * 1024L) {
+            Log.i(TAG, "Light compression skipped (already optimal bitrate=$bitRate, shortSide=$shortSide): $uploadId")
+            return sourceFile
+        }
+
+        val compressedTemp = File(getQueueDir(appContext), "${uploadId}_cmp.mp4")
+        if (compressedTemp.exists()) runCatching { compressedTemp.delete() }
+
+        val handlerThread = HandlerThread("SamajReelCompress_${uploadId.take(12)}")
+        var transformerRef: Transformer? = null
+        return try {
+            handlerThread.start()
+            val workerHandler = Handler(handlerThread.looper)
+            val completion = CompletableDeferred<Boolean>()
+
+            workerHandler.post {
+                runCatching {
+                    val encoderFactory = DefaultEncoderFactory.Builder(appContext)
+                        .setRequestedVideoEncoderSettings(
+                            VideoEncoderSettings.Builder()
+                                .setBitrate(LIGHT_COMPRESSION_TARGET_BITRATE_BPS)
+                                .build()
+                        )
+                        .build()
+
+                    val effects = if (shortSide > 720) {
+                        val targetHeight = if (videoHeight > videoWidth && videoWidth > 0) {
+                            ((720L * videoHeight.toLong()) / videoWidth.toLong()).toInt().and(1.inv()).coerceAtLeast(720)
+                        } else {
+                            720
+                        }
+                        Effects(emptyList(), listOf(Presentation.createForHeight(targetHeight)))
+                    } else {
+                        Effects.EMPTY
+                    }
+
+                    val editedMediaItem = EditedMediaItem.Builder(
+                        MediaItem.fromUri(Uri.fromFile(sourceFile))
+                    ).setEffects(effects).build()
+
+                    val transformer = Transformer.Builder(appContext)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264)
+                        .setEncoderFactory(encoderFactory)
+                        .setLooper(handlerThread.looper)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                if (!completion.isCompleted) completion.complete(true)
+                            }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException
+                            ) {
+                                Log.w(TAG, "Light compression error for $uploadId: ${exportException.message}")
+                                if (!completion.isCompleted) completion.complete(false)
+                            }
+                        })
+                        .build()
+                    transformerRef = transformer
+                    transformer.start(editedMediaItem, compressedTemp.absolutePath)
+
+                    val progressHolder = ProgressHolder()
+                    val pollRunnable = object : Runnable {
+                        override fun run() {
+                            if (completion.isCompleted) return
+                            val state = transformer.getProgress(progressHolder)
+                            if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                onProgress(progressHolder.progress.coerceIn(0, 100))
+                            }
+                            workerHandler.postDelayed(this, 350L)
+                        }
+                    }
+                    workerHandler.postDelayed(pollRunnable, 350L)
+                }.onFailure { err ->
+                    Log.w(TAG, "Light compression init failed for $uploadId: ${err.message}")
+                    if (!completion.isCompleted) completion.complete(false)
+                }
+            }
+
+            val ok = withTimeoutOrNull(LIGHT_COMPRESSION_TIMEOUT_MS) { completion.await() } ?: run {
+                Log.w(TAG, "Light compression timed out for $uploadId; falling back to original")
+                workerHandler.post { runCatching { transformerRef?.cancel() } }
+                false
+            }
+
+            val outLen = if (ok && compressedTemp.exists()) compressedTemp.length() else 0L
+            // Kam se kam 12% size kam ho tabhi compressed copy replace karein
+            if (ok && outLen in 1L until (sourceSize * 88L / 100L)) {
+                val backupFile = File(getQueueDir(appContext), "${uploadId}_orig_bak.mp4")
+                val replaced = runCatching {
+                    if (backupFile.exists()) backupFile.delete()
+                    val backedUp = sourceFile.renameTo(backupFile)
+                    val moved = compressedTemp.renameTo(sourceFile)
+                    if (moved) {
+                        runCatching { if (backupFile.exists()) backupFile.delete() }
+                        true
+                    } else {
+                        if (backedUp && !sourceFile.exists()) {
+                            runCatching { backupFile.renameTo(sourceFile) }
+                        }
+                        false
+                    }
+                }.getOrDefault(false)
+                if (replaced && sourceFile.exists() && sourceFile.length() > 0L) {
+                    Log.i(TAG, "Light compression success for $uploadId: $sourceSize -> ${sourceFile.length()} bytes")
+                    onProgress(100)
+                    return sourceFile
+                }
+            }
+            runCatching { if (compressedTemp.exists()) compressedTemp.delete() }
+            sourceFile
+        } catch (ce: CancellationException) {
+            runCatching { if (compressedTemp.exists()) compressedTemp.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "Light compression skipped for $uploadId: ${t.message}")
+            runCatching { if (compressedTemp.exists()) compressedTemp.delete() }
+            sourceFile
+        } finally {
+            runCatching { handlerThread.quitSafely() }
+        }
+    }
+
+    /**
+     * Decide karein ki kaunsa error transient network/server issue hai (retryable)
+     * aur kaunsa auth/missing-file error hai (fail-fast).
+     */
+    fun isRetryableStorageOrNetworkError(error: Throwable): Boolean {
+        if (error is CancellationException) return false
+        val storageEx = error as? StorageException ?: error.cause as? StorageException
+        if (storageEx != null) {
+            return when (storageEx.errorCode) {
+                StorageException.ERROR_NOT_AUTHENTICATED,
+                StorageException.ERROR_NOT_AUTHORIZED,
+                StorageException.ERROR_QUOTA_EXCEEDED,
+                StorageException.ERROR_PROJECT_NOT_FOUND,
+                StorageException.ERROR_BUCKET_NOT_FOUND -> false
+                else -> true
+            }
+        }
+        val msg = error.message.orEmpty()
+        if (msg.contains("-13020") || msg.contains("AUTH_13020") || msg.contains("-13021")) {
+            return false
+        }
+        if (error is FileNotFoundException || error is IllegalArgumentException) {
+            return false
+        }
+        return error is IOException ||
+            msg.contains("timeout", ignoreCase = true) ||
+            msg.contains("network", ignoreCase = true) ||
+            msg.contains("connection", ignoreCase = true) ||
+            msg.contains("reset", ignoreCase = true) ||
+            msg.contains("unavailable", ignoreCase = true) ||
+            msg.contains("retry", ignoreCase = true)
+    }
+
+    /**
+     * Exponential backoff retry helper: network glitches par bina turant fail hue dubara try karta hai.
+     */
+    suspend fun <T> executeWithExponentialBackoff(
+        maxRetries: Int = 3,
+        initialDelayMs: Long = 1_500L,
+        maxDelayMs: Long = 12_000L,
+        backoffMultiplier: Double = 2.0,
+        shouldRetry: (Throwable) -> Boolean = ::isRetryableStorageOrNetworkError,
+        onRetryScheduled: suspend (attempt: Int, delayMs: Long, error: Throwable) -> Unit = { _, _, _ -> },
+        block: suspend (attempt: Int) -> T
+    ): T {
+        var attempt = 0
+        var currentDelay = initialDelayMs
+        while (true) {
+            try {
+                return block(attempt)
+            } catch (t: Throwable) {
+                if (t is CancellationException || attempt >= maxRetries || !shouldRetry(t)) {
+                    throw t
+                }
+                val jitter = Random.nextLong(100L, 450L)
+                val waitMs = (currentDelay + jitter).coerceAtMost(maxDelayMs)
+                onRetryScheduled(attempt + 1, waitMs, t)
+                delay(waitMs)
+                currentDelay = (currentDelay * backoffMultiplier).toLong().coerceAtMost(maxDelayMs)
+                attempt++
+            }
+        }
+    }
+
+    /**
+     * Chunked resumable Firebase Storage upload helper:
+     * - Progress se uploadSessionUri capture karke persist karta hai taaki retry par upload wahi se resume ho.
+     * - Har retry se pehle Auth token (-13020 guard) verify karta hai.
+     * - Stale session URI (-13010 / 404 / 410) par session reset karke clean fresh upload chalata hai.
+     */
+    suspend fun uploadFileChunkedResumable(
+        storageRef: StorageReference,
+        localFileUri: Uri,
+        metadata: StorageMetadata,
+        initialSessionUri: String? = null,
+        maxRetries: Int = 3,
+        onSessionUriUpdated: (String) -> Unit = {},
+        onProgress: (percent: Int, bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
+        onRetryWait: suspend (attempt: Int, delayMs: Long) -> Unit = { _, _ -> }
+    ): UploadTask.TaskSnapshot {
+        var activeSessionUri: Uri? = initialSessionUri
+            ?.trim()
+            ?.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+        return executeWithExponentialBackoff(
+            maxRetries = maxRetries,
+            onRetryScheduled = { attempt, delayMs, err ->
+                val storageErr = err as? StorageException ?: err.cause as? StorageException
+                val isSessionStale = storageErr?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ||
+                    storageErr?.httpResultCode in setOf(404, 410) ||
+                    err.message?.contains("-13010") == true
+                if (activeSessionUri != null && isSessionStale) {
+                    activeSessionUri = null
+                    onSessionUriUpdated("")
+                }
+                onRetryWait(attempt, delayMs)
+            }
+        ) { _ ->
+            // Har attempt se pehle FirebaseAuth session aur ID token verify karein (-13020 guard)
+            val authUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+                ?: throw IllegalStateException("लॉगिन सत्र समाप्त हो गया है। कृपया दोबारा साइन-इन करें। (-13020)")
+            var idToken = runCatching { authUser.getIdToken(false).await().token }.getOrNull()
+            if (idToken.isNullOrBlank()) {
+                idToken = runCatching { authUser.getIdToken(true).await().token }.getOrNull()
+            }
+            if (idToken.isNullOrBlank()) {
+                throw IllegalStateException("सत्र रीफ़्रेश नहीं हो सका। कृपया दोबारा साइन-इन करें। (-13020)")
+            }
+
+            val task = activeSessionUri?.let { resumeUri ->
+                Log.i(TAG, "Resuming chunked upload via saved uploadSessionUri for ${storageRef.path}")
+                storageRef.putFile(localFileUri, metadata, resumeUri)
+            } ?: storageRef.putFile(localFileUri, metadata)
+
+            var lastCapturedSession = activeSessionUri?.toString().orEmpty()
+            task.addOnProgressListener { snap ->
+                val sessionStr = snap.uploadSessionUri?.toString().orEmpty()
+                if (sessionStr.isNotBlank() && sessionStr != lastCapturedSession) {
+                    lastCapturedSession = sessionStr
+                    activeSessionUri = snap.uploadSessionUri
+                    onSessionUriUpdated(sessionStr)
+                }
+                val total = snap.totalByteCount
+                if (total > 0L) {
+                    val pct = ((snap.bytesTransferred.toDouble() / total.toDouble()) * 100.0)
+                        .toInt()
+                        .coerceIn(0, 100)
+                    onProgress(pct, snap.bytesTransferred, total)
+                }
+            }
+
+            val snap = task.await()
+            if (!snap.task.isComplete || !snap.task.isSuccessful) {
+                throw (snap.error ?: snap.task.exception ?: IllegalStateException("वीडियो अपलोड पूरा नहीं हो सका।"))
+            }
+            snap.error?.let { throw it }
+            if (snap.totalByteCount > 0L && snap.bytesTransferred < snap.totalByteCount) {
+                throw IOException("वीडियो अपलोड अधूरा रह गया (${snap.bytesTransferred}/${snap.totalByteCount})।")
+            }
+            snap
+        }
     }
 
     fun logStorageError(
@@ -596,7 +952,7 @@ object ReelUploadQueueManager {
         _queueFlow.value = updatedList
     }
 
-    fun markUploading(context: Context, id: String) {
+    fun markUploading(context: Context, id: String, statusLabel: String = "") {
         val appContext = context.applicationContext ?: context
         val updatedList = synchronized(lock) {
             val current = readListLocked(appContext).toMutableList()
@@ -605,6 +961,76 @@ object ReelUploadQueueManager {
                 current[idx] = current[idx].copy(
                     status = ReelUploadStatus.UPLOADING,
                     errorMessage = null,
+                    statusLabel = statusLabel.ifBlank { current[idx].statusLabel },
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                writeListLocked(appContext, current)
+            }
+            current.filter { it.status != ReelUploadStatus.COMPLETED }
+        }
+        _queueFlow.value = updatedList
+    }
+
+    // Live 0-100% upload progress aur uploadSessionUri ko queueFlow mein update aur disk par throttle-save karein
+    fun updateUploadProgress(
+        context: Context,
+        id: String,
+        progressPercent: Int,
+        statusLabel: String = "",
+        uploadSessionUri: String? = null,
+        compressedApplied: Boolean? = null
+    ) {
+        val appContext = context.applicationContext ?: context
+        val clampedPct = progressPercent.coerceIn(0, 100)
+        val lastSavedPct = lastPersistedProgressMap[id] ?: -10
+        val shouldPersistNow = uploadSessionUri != null ||
+            compressedApplied != null ||
+            kotlin.math.abs(clampedPct - lastSavedPct) >= 5 ||
+            clampedPct >= 99
+
+        val updatedList = synchronized(lock) {
+            val current = _queueFlow.value.ifEmpty { readListLocked(appContext) }.toMutableList()
+            val idx = current.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val existing = current[idx]
+                val nextItem = existing.copy(
+                    status = ReelUploadStatus.UPLOADING,
+                    errorMessage = null,
+                    progressPercent = clampedPct,
+                    statusLabel = statusLabel.ifBlank { existing.statusLabel },
+                    uploadSessionUri = uploadSessionUri ?: existing.uploadSessionUri,
+                    compressedApplied = compressedApplied ?: existing.compressedApplied,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                current[idx] = nextItem
+                if (shouldPersistNow) {
+                    lastPersistedProgressMap[id] = clampedPct
+                    writeListLocked(appContext, current)
+                }
+            }
+            current.filter { it.status != ReelUploadStatus.COMPLETED }
+        }
+        _queueFlow.value = updatedList
+    }
+
+    // Automatic WorkManager backoff retry ke dauraan card ko FAILED dikhane ke bajay PENDING status rakhein
+    fun markWaitingRetry(
+        context: Context,
+        id: String,
+        statusLabel: String,
+        incrementRetry: Boolean = true
+    ) {
+        val appContext = context.applicationContext ?: context
+        val updatedList = synchronized(lock) {
+            val current = readListLocked(appContext).toMutableList()
+            val idx = current.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val existing = current[idx]
+                current[idx] = existing.copy(
+                    status = ReelUploadStatus.PENDING,
+                    errorMessage = null,
+                    statusLabel = statusLabel,
+                    retryCount = if (incrementRetry) existing.retryCount + 1 else existing.retryCount,
                     updatedAtMillis = System.currentTimeMillis()
                 )
                 writeListLocked(appContext, current)
@@ -929,7 +1355,8 @@ object ReelUploadQueueManager {
             val request = OneTimeWorkRequestBuilder<ReelUploadWorker>()
                 .setConstraints(constraints)
                 .setInputData(workDataOf(KEY_INPUT_UPLOAD_ID to id))
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .addTag(WORK_TAG)
                 .build()
             val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
