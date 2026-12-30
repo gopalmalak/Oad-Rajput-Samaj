@@ -42,7 +42,10 @@ data class SocialStory(
     val audioTrackName: String = "",
     val audioArtistName: String = "",
     val audioPreviewUrl: String = "",
-    val audioArtworkUrl: String = ""
+    val audioArtworkUrl: String = "",
+    val authorType: String = "PERSONAL",
+    val proPageHandle: String = "",
+    val authorAvatarUrl: String = ""
 )
 
 data class SocialPost(
@@ -70,7 +73,10 @@ data class SocialPost(
     val overlayEmoji: String = "",
     val overlayTextColorHex: String = "#FFFFFF",
     val overlayPosition: String = "CENTER",
-    val comments: List<SocialComment> = emptyList()
+    val comments: List<SocialComment> = emptyList(),
+    val authorType: String = "PERSONAL",
+    val proPageHandle: String = "",
+    val authorAvatarUrl: String = ""
 )
 
 data class SocialReel(
@@ -103,7 +109,10 @@ data class SocialReel(
     val audioArtworkUrl: String = "",
     val comments: List<SocialComment> = emptyList(),
     val createdAtMillis: Long = 0L,
-    val status: String = "ready"
+    val status: String = "ready",
+    val authorType: String = "PERSONAL",
+    val proPageHandle: String = "",
+    val authorAvatarUrl: String = ""
 )
 
 /**
@@ -134,8 +143,11 @@ object SocialSampleRepository {
 object MonetizationConfig {
     const val FOLLOWERS_TARGET: Int = 1_000
     const val VALID_REEL_VIEWS_TARGET: Int = 10_000
+    // Reels watch time target: 60 minutes (3,600 seconds)
+    const val WATCH_TIME_TARGET_SECONDS: Long = 3_600L
     const val VIEW_COOLDOWN_MILLIS: Long = 24L * 60L * 60L * 1000L // 24 hours
     const val MIN_VIEW_DWELL_MILLIS: Long = 1_500L // anti-fraud dwell threshold
+    const val WATCH_TIME_REPORT_INTERVAL_SECONDS: Long = 5L // har 5 sec mein active reel watch time report
     const val DEFAULT_PAYOUT_PER_1000_VIEWS_INR: Double = 2.50
     const val ESTIMATED_ADMOB_ECPM_INR: Double = 10.00 // ~75% retained by Admin at ₹2.50 payout
     const val ADMIN_BRAND_COMMISSION_PERCENT: Double = 30.0
@@ -172,12 +184,34 @@ fun formatCompactViewsLabel(views: Int): String {
     }
 }
 
+// Watch seconds ko compact format mein dikhane ke liye helper (jaise 45s, 12m 30s, 2h 15m)
+fun formatWatchTimeLabel(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val hours = safe / 3_600L
+    val minutes = (safe % 3_600L) / 60L
+    val seconds = safe % 60L
+    return when {
+        hours > 0L -> if (minutes > 0L) "${hours}h ${minutes}m" else "${hours}h"
+        minutes > 0L -> if (seconds > 0L) "${minutes}m ${seconds}s" else "${minutes}m"
+        else -> "${seconds}s"
+    }
+}
+
+// Watch seconds ka detailed minutes aur seconds breakdown
+fun formatWatchTimeBreakdownLabel(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val totalMinutes = safe / 60L
+    val remSeconds = safe % 60L
+    return "${formatMetricCount(totalMinutes)} min • ${remSeconds} sec (${formatMetricCount(safe)}s)"
+}
+
 @Keep
 @IgnoreExtraProperties
 data class CreatorMetrics(
     val totalReach: Long = 0L,
     val totalReelViews: Long = 0L,
     val validMonetizedViews: Long = 0L,
+    val totalWatchTimeSeconds: Long = 0L,
     val followersCount: Int = 0,
     val engagementCount: Long = 0L,
     val engagementRatePercent: Float = 0f,
@@ -190,13 +224,17 @@ data class CreatorMetrics(
     val payoutPer1000Views: Double = MonetizationConfig.DEFAULT_PAYOUT_PER_1000_VIEWS_INR,
     val isGlobalMonetizationEnabled: Boolean = true,
     val followersTarget: Int = MonetizationConfig.FOLLOWERS_TARGET,
-    val validReelViewsTarget: Long = MonetizationConfig.VALID_REEL_VIEWS_TARGET.toLong()
+    val validReelViewsTarget: Long = MonetizationConfig.VALID_REEL_VIEWS_TARGET.toLong(),
+    val watchTimeTargetSeconds: Long = MonetizationConfig.WATCH_TIME_TARGET_SECONDS
 ) {
     val effectiveFollowersTarget: Int
         get() = followersTarget.coerceAtLeast(1)
 
     val effectiveViewsTarget: Long
         get() = validReelViewsTarget.coerceAtLeast(1L)
+
+    val effectiveWatchTimeTargetSeconds: Long
+        get() = watchTimeTargetSeconds.coerceAtLeast(1L)
 
     val estimatedEarningsFromValidViews: Double
         get() = (validMonetizedViews.toDouble() / 1_000.0) * payoutPer1000Views.coerceAtLeast(0.0)
@@ -214,11 +252,17 @@ data class CreatorMetrics(
     val validViewsRemaining: Long
         get() = (effectiveViewsTarget - validMonetizedViews).coerceAtLeast(0L)
 
+    val watchTimeRemainingSeconds: Long
+        get() = (effectiveWatchTimeTargetSeconds - totalWatchTimeSeconds).coerceAtLeast(0L)
+
     val followersProgress: Float
         get() = (followersCount.toFloat() / effectiveFollowersTarget.toFloat()).coerceIn(0f, 1f)
 
     val validViewsProgress: Float
         get() = (validMonetizedViews.toFloat() / effectiveViewsTarget.toFloat()).coerceIn(0f, 1f)
+
+    val watchTimeProgress: Float
+        get() = (totalWatchTimeSeconds.toFloat() / effectiveWatchTimeTargetSeconds.toFloat()).coerceIn(0f, 1f)
 
     val isFollowersTargetMet: Boolean
         get() = followersCount >= effectiveFollowersTarget
@@ -226,11 +270,18 @@ data class CreatorMetrics(
     val isViewsTargetMet: Boolean
         get() = validMonetizedViews >= effectiveViewsTarget
 
+    val isWatchTimeTargetMet: Boolean
+        get() = totalWatchTimeSeconds >= effectiveWatchTimeTargetSeconds
+
+    // Valid Views YA Watch Time dono mein se koi ek poora hone par view/watch criteria poora mana jayega
+    val isViewsOrWatchTimeMet: Boolean
+        get() = isViewsTargetMet || isWatchTimeTargetMet
+
     val isMonetizationUnlocked: Boolean
-        get() = isFollowersTargetMet && isViewsTargetMet
+        get() = isFollowersTargetMet && isViewsOrWatchTimeMet
 
     val completedTargetsCount: Int
-        get() = (if (isFollowersTargetMet) 1 else 0) + (if (isViewsTargetMet) 1 else 0)
+        get() = (if (isFollowersTargetMet) 1 else 0) + (if (isViewsOrWatchTimeMet) 1 else 0)
 
     val followersProgressMessageHindi: String
         get() {
@@ -253,6 +304,18 @@ data class CreatorMetrics(
                 "पूर्ण: $done व्यूज़ • शेष: 0 — मोनेटाइज़ेशन के लिए $target व्यूज़ का लक्ष्य पूर्ण! ✅"
             } else {
                 "पूर्ण: $done व्यूज़ • शेष: $remaining व्यूज़ — मोनेटाइज़ेशन ऑन करने के लिए $target का लक्ष्य पूरा करें"
+            }
+        }
+
+    val watchTimeProgressMessageHindi: String
+        get() {
+            val done = formatWatchTimeLabel(totalWatchTimeSeconds)
+            val remaining = formatWatchTimeLabel(watchTimeRemainingSeconds)
+            val target = formatWatchTimeLabel(effectiveWatchTimeTargetSeconds)
+            return if (isWatchTimeTargetMet) {
+                "Poora hua: $done watch time • Shesh: 0 — $target ka target complete! ✅"
+            } else {
+                "Poora hua: $done • Shesh: $remaining — Valid Views ya $target watch time poora karein"
             }
         }
 }
@@ -425,23 +488,32 @@ object ProfessionalPageHelper {
     }
 
     fun isProfessionalIdentityPost(post: SocialPost): Boolean {
-        return post.authorDesignation.trim().startsWith("@") ||
+        return post.authorType.equals("PROFESSIONAL_PAGE", ignoreCase = true) ||
+            post.proPageHandle.trim().startsWith("@") ||
+            post.authorDesignation.trim().startsWith("@") ||
             post.authorLocation.trim().startsWith("@")
     }
 
     fun isProfessionalIdentityReel(reel: SocialReel): Boolean {
-        return reel.authorLocation.trim().startsWith("@")
+        return reel.authorType.equals("PROFESSIONAL_PAGE", ignoreCase = true) ||
+            reel.proPageHandle.trim().startsWith("@") ||
+            reel.authorLocation.trim().startsWith("@")
     }
 
     fun isProfessionalIdentityStory(story: SocialStory): Boolean {
-        return story.authorLocation.trim().startsWith("@")
+        return story.authorType.equals("PROFESSIONAL_PAGE", ignoreCase = true) ||
+            story.proPageHandle.trim().startsWith("@") ||
+            story.authorLocation.trim().startsWith("@")
     }
 
     fun extractProfessionalUsername(
         location: String,
-        designation: String = ""
+        designation: String = "",
+        proPageHandle: String = ""
     ): String {
         val raw = when {
+            proPageHandle.trim().startsWith("@") -> proPageHandle.trim()
+            proPageHandle.isNotBlank() -> "@${proPageHandle.trim()}"
             designation.trim().startsWith("@") -> designation.trim()
             location.trim().startsWith("@") -> location.trim()
             else -> ""
@@ -452,6 +524,20 @@ object ProfessionalPageHelper {
             .substringBefore("•")
             .trim()
         return normalizeUsername(firstToken)
+    }
+
+    fun matchesPostHandle(post: SocialPost, targetHandle: String): Boolean {
+        val cleanTarget = normalizeUsername(targetHandle)
+        if (cleanTarget.isBlank()) return false
+        return isProfessionalIdentityPost(post) &&
+            extractProfessionalUsername(post.authorLocation, post.authorDesignation, post.proPageHandle) == cleanTarget
+    }
+
+    fun matchesReelHandle(reel: SocialReel, targetHandle: String): Boolean {
+        val cleanTarget = normalizeUsername(targetHandle)
+        if (cleanTarget.isBlank()) return false
+        return isProfessionalIdentityReel(reel) &&
+            extractProfessionalUsername(reel.authorLocation, "", reel.proPageHandle) == cleanTarget
     }
 }
 
@@ -498,6 +584,9 @@ object CreatorDashboardLiveBridge {
 
     @Volatile
     var onRecordReelView: ((reelId: String, creatorUid: String) -> Unit)? = null
+
+    @Volatile
+    var onRecordReelWatchSeconds: ((reelId: String, creatorUid: String, watchedSeconds: Long) -> Unit)? = null
 
     @Volatile
     var onRecordPostView: ((postId: String, creatorUid: String) -> Unit)? = null
@@ -557,6 +646,7 @@ object CreatorDashboardLiveBridge {
 
     fun clear() {
         onRecordReelView = null
+        onRecordReelWatchSeconds = null
         onRecordPostView = null
         onSubmitMonetizationRequest = null
         onSubmitPayoutRequest = null

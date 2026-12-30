@@ -98,6 +98,7 @@ import com.example.model.GenderChangeRequest
 import com.example.model.GenderChangeRequestStatus
 import com.example.model.LgdLocationRegistry
 import com.example.model.MemberGender
+import com.example.model.ProfessionalPageHelper
 import com.example.model.SamajMember
 import com.example.model.WorkType
 import com.example.ui.components.AccountDeletionAndPrivacyComplianceCard
@@ -172,6 +173,7 @@ fun ProfileBioDataScreen(
     onUpdateBloodDonorStatus: (BloodGroup, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onSubmitGenderChangeRequest: (requestedGender: MemberGender, reason: String) -> Unit = { _, _ -> },
     onOpenBlueTickSubscription: () -> Unit = {},
+    onTogglePublishAsProfessionalPage: (Boolean) -> Unit = {},
     onDeleteAccountAndData: () -> Unit = {}
 ) {
     // 0: मेरी पोस्ट्स व रील्स (Instagram 3-Column Grid ONLY), 1: डिजिटल बायो-डाटा कार्ड (Card ONLY), 2: प्रोफाइल एडिट (Village/District Form ONLY)
@@ -226,6 +228,47 @@ fun ProfileBioDataScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
+                // Personal Account <-> Professional Page 1-tap Switcher top par
+                val activeProPage = if (uiState.publishAsProfessionalPage) uiState.myProfessionalPage else null
+                val isProHeaderActive = activeProPage != null
+                val proContentCount = remember(uiState.posts, uiState.reels, activeProPage?.normalizedHandle) {
+                    val handle = activeProPage?.normalizedHandle.orEmpty()
+                    if (handle.isBlank()) 0
+                    else {
+                        uiState.posts.count { ProfessionalPageHelper.matchesPostHandle(it, handle) } +
+                            uiState.reels.count { ProfessionalPageHelper.matchesReelHandle(it, handle) }
+                    }
+                }
+                val headerDisplayName = if (isProHeaderActive) {
+                    activeProPage!!.pageTitle.ifBlank { activeProPage.displayAtHandle }
+                } else {
+                    uiState.currentUser.fullName
+                }
+                val headerSubline = if (isProHeaderActive) {
+                    "${activeProPage!!.displayAtHandle} • ${activeProPage.pageCategory}".trim(' ', '•')
+                } else {
+                    "${uiState.currentUser.district}, ${uiState.currentUser.state}".trim(',', ' ')
+                }
+                val headerAvatarUrl = if (isProHeaderActive) {
+                    activeProPage!!.pageAvatarUrl.takeIf { it.isNotBlank() }
+                } else {
+                    uiState.currentUser.photoStatusLabel
+                }
+                val headerInitials = if (isProHeaderActive) {
+                    headerDisplayName.firstOrNull()?.uppercaseChar()?.toString() ?: "P"
+                } else {
+                    uiState.currentUser.avatarInitials
+                }
+
+                AccountIdentitySwitcherCard(
+                    personalUser = uiState.currentUser,
+                    professionalPage = uiState.myProfessionalPage,
+                    isProfessionalSelected = isProHeaderActive,
+                    onSelectProfessional = onTogglePublishAsProfessionalPage,
+                    testTagPrefix = "profile_switcher"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -241,18 +284,18 @@ fun ProfileBioDataScreen(
                                 .clickable {
                                     openProfileImageViewer(
                                         context = profileContext,
-                                        imageUrl = uiState.currentUser.photoStatusLabel,
-                                        userName = uiState.currentUser.fullName
+                                        imageUrl = headerAvatarUrl,
+                                        userName = headerDisplayName
                                     ) { fullScreenProfileImage = it }
                                 }
                                 .testTag("profile_header_avatar_button")
                         ) {
                             RoyalMemberAvatar(
-                                initials = uiState.currentUser.avatarInitials,
+                                initials = headerInitials,
                                 size = 54.dp,
-                                isVerified = uiState.currentUser.isVerifiedMember,
+                                isVerified = !isProHeaderActive && uiState.currentUser.isVerifiedMember,
                                 avatarStyleId = uiState.currentUser.avatarStyleId,
-                                photoUrl = uiState.currentUser.photoStatusLabel
+                                photoUrl = headerAvatarUrl
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
@@ -262,7 +305,7 @@ fun ProfileBioDataScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
-                                    text = uiState.currentUser.fullName,
+                                    text = headerDisplayName,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 14.5.sp,
                                     color = RoyalMaroon,
@@ -270,18 +313,21 @@ fun ProfileBioDataScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                MemberVerificationBadge(
-                                    isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
-                                    hasBlueTick = uiState.currentUser.isBlueTickActive(),
-                                    iconSize = 14.dp,
-                                    superAdminTestTag = "profile_header_super_admin_badge",
-                                    blueTickTestTag = "profile_header_blue_tick_badge"
-                                )
+                                if (!isProHeaderActive) {
+                                    MemberVerificationBadge(
+                                        isSuperAdmin = uiState.isCurrentUserVerifiedSuperAdmin,
+                                        hasBlueTick = uiState.currentUser.isBlueTickActive(),
+                                        iconSize = 14.dp,
+                                        superAdminTestTag = "profile_header_super_admin_badge",
+                                        blueTickTestTag = "profile_header_blue_tick_badge"
+                                    )
+                                }
                             }
                             Text(
-                                text = "${uiState.currentUser.district}, ${uiState.currentUser.state}",
+                                text = headerSubline,
                                 fontSize = 11.5.sp,
-                                color = TextMutedBrown,
+                                color = if (isProHeaderActive) DeepSaffron else TextMutedBrown,
+                                fontWeight = if (isProHeaderActive) FontWeight.Bold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -308,7 +354,7 @@ fun ProfileBioDataScreen(
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         _ProfileStatMetric(
-                            count = "${uiState.userTotalContentCount}",
+                            count = "${if (isProHeaderActive) proContentCount else uiState.userTotalContentCount}",
                             label = "पोस्ट/रील्स",
                             tag = "profile_posts_count"
                         )

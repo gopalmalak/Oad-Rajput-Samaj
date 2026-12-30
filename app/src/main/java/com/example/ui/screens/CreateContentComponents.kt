@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,12 +37,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
@@ -89,7 +92,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.R
+import com.example.model.ProfessionalPageProfile
 import com.example.model.SamajMember
+import com.example.ui.components.RoyalMemberAvatar
 import com.example.ui.components.CommunityGuidelinesAgreementCheckbox
 import com.example.ui.components.InstagramStyleMediaEditorSection
 import com.example.ui.components.MaaJasmaDivinePortraitFrame
@@ -113,6 +118,176 @@ import com.example.ui.theme.TextMutedBrown
  * - 🎬 नई रील डालें (Vertical Reel/Video of any duration with Title, Caption & Audio)
  * - ⭕ स्टोरी डालें (24-hour Story creator)
  */
+/**
+ * Personal Account <-> Professional Page 1-tap switcher pill/card.
+ * Dono ProfileBioDataScreen aur CreateContentBottomSheet mein reuse hota hai.
+ */
+@Composable
+fun AccountIdentitySwitcherCard(
+    personalUser: SamajMember,
+    professionalPage: ProfessionalPageProfile?,
+    isProfessionalSelected: Boolean,
+    onSelectProfessional: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    testTagPrefix: String = "account_switcher"
+) {
+    val activeHandle = professionalPage?.displayAtHandle.orEmpty()
+    val proLabel = if (activeHandle.isNotBlank()) "Professional Page $activeHandle" else "Professional Page"
+    val personalShortName = personalUser.fullName.trim().ifBlank { "Personal" }
+    val activeSubtitle = if (isProfessionalSelected && professionalPage != null) {
+        "Nayi Post, Reel aur Story ${professionalPage.pageTitle.ifBlank { activeHandle }} ($activeHandle) se publish hongi"
+    } else {
+        "Nayi Post, Reel aur Story aapke Personal naam ($personalShortName) se publish hongi"
+    }
+
+    Surface(
+        color = CardPureWhite,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            1.2.dp,
+            if (isProfessionalSelected) RoyalMaroon.copy(alpha = 0.7f) else HeritageGold
+        ),
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SoftGoldCream)
+                    .border(1.dp, HeritageGold.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val personalSelected = !isProfessionalSelected
+                Surface(
+                    color = if (personalSelected) SaffronPrimary else Color.Transparent,
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable(enabled = enabled) { onSelectProfessional(false) }
+                        .testTag("${testTagPrefix}_personal_pill")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        RoyalMemberAvatar(
+                            initials = personalUser.avatarInitials,
+                            size = 24.dp,
+                            avatarStyleId = personalUser.avatarStyleId,
+                            photoUrl = personalUser.photoStatusLabel
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = "Personal",
+                                color = if (personalSelected) Color.White else RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = personalShortName,
+                                color = if (personalSelected) Color.White.copy(alpha = 0.9f) else TextMutedBrown,
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = if (isProfessionalSelected) RoyalMaroon else Color.Transparent,
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable(enabled = enabled) { onSelectProfessional(true) }
+                        .testTag("${testTagPrefix}_pro_page_pill")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (professionalPage != null) {
+                            RoyalMemberAvatar(
+                                initials = professionalPage.pageTitle.ifBlank { professionalPage.normalizedHandle }
+                                    .firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                size = 24.dp,
+                                photoUrl = professionalPage.pageAvatarUrl.takeIf { it.isNotBlank() }
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Storefront,
+                                contentDescription = "Professional Page",
+                                tint = if (isProfessionalSelected) BrightGold else RoyalMaroon,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = if (isProfessionalSelected && activeHandle.isNotBlank()) {
+                                    "Pro • $activeHandle"
+                                } else {
+                                    proLabel
+                                },
+                                color = if (isProfessionalSelected) BrightGold else RoyalMaroon,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (professionalPage != null) {
+                                    professionalPage.pageTitle.ifBlank { activeHandle }
+                                } else {
+                                    "Pehle @username banayein"
+                                },
+                                color = if (isProfessionalSelected) Color.White.copy(alpha = 0.9f) else TextMutedBrown,
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = activeSubtitle,
+                color = if (isProfessionalSelected) RoyalMaroon else TextMutedBrown,
+                fontSize = 10.5.sp,
+                fontWeight = if (isProfessionalSelected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateContentBottomSheet(
@@ -161,6 +336,9 @@ fun CreateContentBottomSheet(
     isOfficialMode: Boolean = false,
     officialPinTop: Boolean = true,
     onOfficialPinTopChange: ((Boolean) -> Unit)? = null,
+    myProfessionalPage: ProfessionalPageProfile? = null,
+    publishAsProfessionalPage: Boolean = false,
+    onTogglePublishAsProfessionalPage: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -289,6 +467,17 @@ fun CreateContentBottomSheet(
                         }
                     }
                 }
+            } else {
+                // Personal <-> Professional Page 1-tap Account Switcher pill/card
+                Spacer(modifier = Modifier.height(8.dp))
+                AccountIdentitySwitcherCard(
+                    personalUser = currentUser,
+                    professionalPage = myProfessionalPage,
+                    isProfessionalSelected = publishAsProfessionalPage && myProfessionalPage != null,
+                    enabled = !isUploadingReel,
+                    onSelectProfessional = onTogglePublishAsProfessionalPage,
+                    testTagPrefix = "create_switcher"
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -347,6 +536,9 @@ fun CreateContentBottomSheet(
                 0 -> {
                     _CreateFeedPostForm(
                         currentUser = currentUser,
+                        isOfficialMode = isOfficialMode,
+                        professionalPage = myProfessionalPage,
+                        isProfessionalSelected = publishAsProfessionalPage && myProfessionalPage != null,
                         onSubmit = { title, subtitle, caption, category, visualTheme, useMaaJasma, mediaUri, creativeOverlay ->
                             onPublishFeedPost(title, subtitle, caption, category, visualTheme, useMaaJasma, mediaUri, creativeOverlay)
                             onDismiss()
@@ -405,6 +597,9 @@ fun CreateContentBottomSheet(
 @Composable
 private fun _CreateFeedPostForm(
     currentUser: SamajMember,
+    isOfficialMode: Boolean = false,
+    professionalPage: ProfessionalPageProfile? = null,
+    isProfessionalSelected: Boolean = false,
     onSubmit: (
         title: String,
         subtitle: String,
@@ -555,7 +750,12 @@ private fun _CreateFeedPostForm(
             Button(
                 onClick = {
                     val cleanTitle = title.trim().ifBlank { "ओड राजपूत समाज संदेश" }
-                    val cleanSub = "${currentUser.district.ifBlank { "समाज" }} से साझा किया गया"
+                    val cleanSub = when {
+                        isOfficialMode -> "Adhikarik Ghoshna"
+                        isProfessionalSelected && professionalPage != null ->
+                            "${professionalPage.displayAtHandle} • ${professionalPage.pageCategory}".trim(' ', '•')
+                        else -> "${currentUser.district}, ${currentUser.state}".trim(',', ' ')
+                    }
                     val cleanCaption = caption.trim().ifBlank { "॥ जय सती शिरोमणि माता जसमा ओडन ॥ समाज एकता एवं प्रगति की मंगलकामना।" }
                     onSubmit(cleanTitle, cleanSub, cleanCaption, "", visualThemeId, useMaaJasmaPhoto, selectedMediaUri, creativeOverlay)
                 },

@@ -687,11 +687,12 @@ class FirebaseSamajRepository(context: Context) {
                     else -> "mp4"
                 }
                 val isReelsFolder = folder.startsWith("reels", ignoreCase = true)
+                var stagedExt = "mp4"
                 val uploadSourceUri: Uri = if (isReelsFolder) {
                     val existingFile = localUri.takeIf { it.scheme.equals("file", ignoreCase = true) }
                         ?.path?.let { java.io.File(it) }
                     val fileToUpload = if (existingFile != null && existingFile.exists() && existingFile.length() > 0L &&
-                        ReelUploadQueueManager.isInsideManagedReelsDir(appContext, existingFile)
+                        ReelUploadQueueManager.isInsideDurableReelUploadsDir(appContext, existingFile)
                     ) {
                         existingFile
                     } else {
@@ -706,6 +707,8 @@ class FirebaseSamajRepository(context: Context) {
                     if (!fileToUpload.exists() || fileToUpload.length() <= 0L) {
                         throw java.io.FileNotFoundException("वीडियो की स्थानीय फ़ाइल उपलब्ध नहीं है: ${fileToUpload.absolutePath}")
                     }
+                    stagedExt = fileToUpload.extension.trim().lowercase()
+                        .takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
                     localLogPath = fileToUpload.absolutePath
                     Uri.fromFile(fileToUpload)
                 } else {
@@ -716,6 +719,7 @@ class FirebaseSamajRepository(context: Context) {
                         }
                         localLogPath = existingFile.absolutePath
                     }
+                    stagedExt = ext
                     localUri
                 }
 
@@ -725,13 +729,16 @@ class FirebaseSamajRepository(context: Context) {
                     FirebaseStorage.getInstance()
                 }
                 val storageRef = storage.reference
-                    .child("$folder/$safeUid/$uploadObjId.$ext")
+                    .child("$folder/$safeUid/$uploadObjId.$stagedExt")
                 remoteBucket = storageRef.bucket
                 remoteFullPath = "gs://${storageRef.bucket}/${storageRef.path}"
+                if (isReelsFolder && !remoteBucket.equals(ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET, ignoreCase = true)) {
+                    Log.w("FirebaseSamajRepo", "Bucket mismatch warning: actual=$remoteBucket expected=${ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET}")
+                }
                 val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                     .setContentType(resolvedMime)
                     .build()
-                // StorageException -13010 se bachne ke liye putFile() se pehle local staged file ka existence + size verify karen
+                // StorageException -13010 se bachne ke liye putFile() se pehle local staged file ka existence + size verify karein
                 val checkFile = when {
                     uploadSourceUri.scheme.equals("file", ignoreCase = true) -> uploadSourceUri.path?.let { java.io.File(it) }
                     else -> null
@@ -739,9 +746,62 @@ class FirebaseSamajRepository(context: Context) {
                 if (checkFile != null && (!checkFile.exists() || checkFile.length() <= 0L)) {
                     throw java.io.FileNotFoundException("Staged file missing ya empty hai, putFile call radd: ${checkFile.absolutePath}")
                 }
+                // -13020 Auth Guard: putFile() se pehle FirebaseAuth currentUser aur getIdToken(false) verify karein
+                val authUser = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+                if (authUser == null) {
+                    Log.w("FirebaseSamajRepo", "Auth guard (-13020): currentUser null, putFile skipped for uploadId=$uploadObjId")
+                    return Result.failure(
+                        IllegalStateException("Login/session expire ho gaya hai. Kripya dobara sign-in karein (-13020).")
+                    )
+                }
+                val idToken = runCatching { authUser.getIdToken(false).await().token }.getOrNull()
+                if (idToken.isNullOrBlank()) {
+                    Log.w("FirebaseSamajRepo", "Auth guard (-13020): getIdToken(false) empty/failed, putFile skipped for uploadId=$uploadObjId")
+                    return Result.failure(
+                        IllegalStateException("Session refresh nahi ho saka. Kripya dobara sign-in karein (-13020).")
+                    )
+                }
                 val uploadSnap = storageRef.putFile(uploadSourceUri, metadata).await()
-                val downloadUrl = uploadSnap.storage.downloadUrl.await().toString()
-                if (downloadUrl.isNotBlank()) {
+                if (!uploadSnap.task.isComplete || !uploadSnap.task.isSuccessful) {
+                    throw (uploadSnap.error
+                        ?: uploadSnap.task.exception
+                        ?: IllegalStateException("वीडियो अपलोड पूरा नहीं हो सका।"))
+                }
+                uploadSnap.error?.let { throw it }
+                if (uploadSnap.totalByteCount > 0L && uploadSnap.bytesTransferred < uploadSnap.totalByteCount) {
+                    throw IllegalStateException("वीडियो अपलोड अधूरा रह गया।")
+                }
+                val uploadedRef = uploadSnap.storage
+                var downloadUrl = ""
+                var lastUrlError: Throwable? = null
+                for (attempt in 0..4) {
+                    try {
+                        downloadUrl = uploadedRef.downloadUrl.await().toString().trim()
+                        lastUrlError = null
+                        break
+                    } catch (t: Throwable) {
+                        lastUrlError = t
+                        val storageEx = t as? com.google.firebase.storage.StorageException
+                        if (attempt < 4 &&
+                            (storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_OBJECT_NOT_FOUND ||
+                                t.message?.contains("-13010") == true)
+                        ) {
+                            kotlinx.coroutines.delay(1000L * (attempt + 1))
+                        } else {
+                            break
+                        }
+                    }
+                }
+                if (lastUrlError != null || downloadUrl.isBlank()) {
+                    if (uploadSnap.task.isSuccessful) {
+                        downloadUrl = "https://firebasestorage.googleapis.com/v0/b/${uploadedRef.bucket}/o/${Uri.encode(uploadedRef.path)}?alt=media"
+                    } else {
+                        throw lastUrlError ?: IllegalStateException("वीडियो का वैध https:// लिंक प्राप्त नहीं हुआ।")
+                    }
+                }
+                if (downloadUrl.startsWith("https://", ignoreCase = true) &&
+                    ReelUploadQueueManager.isValidPlayableReelUrl(downloadUrl)
+                ) {
                     Result.success(downloadUrl to "VIDEO")
                 } else {
                     Result.failure(IllegalStateException("वीडियो अपलोड लिंक प्राप्त नहीं हुआ।"))
@@ -1942,7 +2002,10 @@ class FirebaseSamajRepository(context: Context) {
                 overlayEmoji = doc.str("overlayEmoji"),
                 overlayTextColorHex = doc.str("overlayTextColorHex", "#FFFFFF"),
                 overlayPosition = doc.str("overlayPosition", "CENTER"),
-                comments = doc.parseComments()
+                comments = doc.parseComments(),
+                authorType = doc.str("authorType", "PERSONAL").ifBlank { "PERSONAL" },
+                proPageHandle = doc.str("proPageHandle"),
+                authorAvatarUrl = doc.str("authorAvatarUrl")
             )
         }.sortedWith(compareByDescending<Pair<Long, SocialPost>> { it.first }.thenByDescending { it.second.id })
             .map { it.second }
@@ -1996,6 +2059,9 @@ class FirebaseSamajRepository(context: Context) {
             "authorName" to post.authorName.ifBlank { "सदस्य" },
             "authorLocation" to post.authorLocation,
             "authorDesignation" to post.authorDesignation,
+            "authorType" to post.authorType.ifBlank { "PERSONAL" },
+            "proPageHandle" to post.proPageHandle,
+            "authorAvatarUrl" to post.authorAvatarUrl,
             "avatarStyleId" to post.avatarStyleId,
             "categoryTag" to post.categoryTag,
             "bannerTitleHindi" to post.bannerTitleHindi,
@@ -2187,7 +2253,10 @@ class FirebaseSamajRepository(context: Context) {
             audioArtworkUrl = doc.str("audioArtworkUrl"),
             comments = doc.parseComments(),
             createdAtMillis = sortKey,
-            status = resolvedStatus
+            status = resolvedStatus,
+            authorType = doc.str("authorType", "PERSONAL").ifBlank { "PERSONAL" },
+            proPageHandle = doc.str("proPageHandle"),
+            authorAvatarUrl = doc.str("authorAvatarUrl")
         )
     }
 
@@ -2288,6 +2357,9 @@ class FirebaseSamajRepository(context: Context) {
             "status" to "ready",
             "authorName" to reel.authorName.ifBlank { "सदस्य" },
             "authorLocation" to reel.authorLocation,
+            "authorType" to reel.authorType.ifBlank { "PERSONAL" },
+            "proPageHandle" to reel.proPageHandle,
+            "authorAvatarUrl" to reel.authorAvatarUrl,
             "avatarStyleId" to reel.avatarStyleId,
             "title" to cleanTitle,
             "caption" to cleanCaption,
@@ -2459,7 +2531,10 @@ class FirebaseSamajRepository(context: Context) {
                         audioTrackName = doc.str("audioTrackName"),
                         audioArtistName = doc.str("audioArtistName"),
                         audioPreviewUrl = doc.str("audioPreviewUrl"),
-                        audioArtworkUrl = doc.str("audioArtworkUrl")
+                        audioArtworkUrl = doc.str("audioArtworkUrl"),
+                        authorType = doc.str("authorType", "PERSONAL").ifBlank { "PERSONAL" },
+                        proPageHandle = doc.str("proPageHandle"),
+                        authorAvatarUrl = doc.str("authorAvatarUrl")
                     )
                 }.sortedByDescending { it.id }
             }
@@ -2485,6 +2560,9 @@ class FirebaseSamajRepository(context: Context) {
             "visibility" to "PUBLIC",
             "authorName" to story.authorName.ifBlank { "सदस्य" },
             "authorLocation" to story.authorLocation,
+            "authorType" to story.authorType.ifBlank { "PERSONAL" },
+            "proPageHandle" to story.proPageHandle,
+            "authorAvatarUrl" to story.authorAvatarUrl,
             "avatarStyleId" to story.avatarStyleId,
             "titleHindi" to story.titleHindi.ifBlank { "समाज स्टोरी" },
             "subtitleHindi" to story.subtitleHindi,

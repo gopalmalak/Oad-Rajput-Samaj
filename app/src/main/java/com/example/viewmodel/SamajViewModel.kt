@@ -63,6 +63,7 @@ import com.example.model.ReferralPayoutRequest
 import com.example.model.ReferralSettings
 import com.example.model.SamajLocalization
 import com.example.model.formatMetricCount
+import com.example.model.formatWatchTimeLabel
 import com.example.model.formatWholeOrDecimalInr
 import com.example.model.CommunityBroadcastRecord
 import com.example.model.CommunityEnterpriseSampleRepository
@@ -133,6 +134,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
 import com.google.firebase.analytics.FirebaseAnalytics
 import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -555,6 +557,7 @@ data class SamajUiState(
     val creatorTotalReach: Long get() = monetization.creatorTotalReach
     val creatorTotalReelViews: Long get() = monetization.creatorTotalReelViews
     val creatorValidMonetizedViews: Long get() = monetization.creatorValidMonetizedViews
+    val creatorTotalWatchTimeSeconds: Long get() = monetization.creatorTotalWatchTimeSeconds
     val creatorMonetizationStatus: MonetizationStatus get() = monetization.creatorMonetizationStatus
     val creatorMonetizationRequestId: String get() = monetization.creatorMonetizationRequestId
     val creatorMonetizationSubmittedAtMillis: Long get() = monetization.creatorMonetizationSubmittedAtMillis
@@ -741,9 +744,12 @@ data class SamajUiState(
             }
             val reqFollowers = creatorMonetizationConfig.followersTarget.coerceAtLeast(1)
             val reqViews = creatorMonetizationConfig.validReelViewsTarget.coerceAtLeast(1L)
+            val reqWatchSeconds = MonetizationConfig.WATCH_TIME_TARGET_SECONDS
+            val effectiveWatchSeconds = creatorTotalWatchTimeSeconds.coerceAtLeast(0L)
             val effectiveFollowers = maxOf(followersCount, myProfessionalPage?.followersCount ?: 0)
+            // Followers (1,000) aur Valid Views YA Watch Time target poora hone par monetization unlock hoga
             val isUnlocked = effectiveFollowers >= reqFollowers &&
-                effectiveValidViews >= reqViews
+                (effectiveValidViews >= reqViews || effectiveWatchSeconds >= reqWatchSeconds)
             val resolvedStatus = when (creatorMonetizationStatus) {
                 MonetizationStatus.PENDING,
                 MonetizationStatus.APPROVED,
@@ -754,6 +760,7 @@ data class SamajUiState(
                 totalReach = effectiveReach,
                 totalReelViews = effectiveReelViews,
                 validMonetizedViews = effectiveValidViews,
+                totalWatchTimeSeconds = effectiveWatchSeconds,
                 followersCount = effectiveFollowers,
                 engagementCount = totalEngagement,
                 engagementRatePercent = engagementRate,
@@ -766,7 +773,8 @@ data class SamajUiState(
                 payoutPer1000Views = creatorMonetizationConfig.payoutPer1000Views.coerceAtLeast(0.0),
                 isGlobalMonetizationEnabled = creatorMonetizationConfig.isGlobalMonetizationEnabled,
                 followersTarget = reqFollowers,
-                validReelViewsTarget = reqViews
+                validReelViewsTarget = reqViews,
+                watchTimeTargetSeconds = reqWatchSeconds
             )
         }
 
@@ -1148,6 +1156,9 @@ class SamajViewModel : ViewModel() {
     private fun bindCreatorDashboardBridge() {
         CreatorDashboardLiveBridge.onRecordReelView = { reelId, creatorUid ->
             recordUniqueReelView(reelId, creatorUid)
+        }
+        CreatorDashboardLiveBridge.onRecordReelWatchSeconds = { reelId, creatorUid, watchedSeconds ->
+            recordReelWatchSeconds(reelId, creatorUid, watchedSeconds)
         }
         CreatorDashboardLiveBridge.onRecordPostView = { postId, creatorUid ->
             recordUniquePostView(postId, creatorUid)
@@ -3194,10 +3205,11 @@ class SamajViewModel : ViewModel() {
                 }
             }
             launch {
-                // Direct, WorkManager या Retry — किसी भी रील अपलोड के सफल होते ही एक ही resetReelUploadUiState() चलाएँ
+                // Direct, WorkManager ya Retry — kisi bhi reel upload ke safal hote hi UI reset aur reel feed refresh chalayein
                 com.example.data.ReelUploadQueueManager.lastCompletionEventFlow.collect { event ->
                     if (event != null) {
                         resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                        refreshReelFromFirestore(event.uploadId)
                         com.example.data.ReelUploadQueueManager.consumeCompletionEvent()
                     }
                 }
@@ -7453,6 +7465,13 @@ class SamajViewModel : ViewModel() {
         val user = stateNow.currentUser
         val activeProPage = if (stateNow.publishAsProfessionalPage) stateNow.myProfessionalPage else null
         val isProIdentity = activeProPage != null
+        val resolvedAuthorType = if (isProIdentity) "PROFESSIONAL_PAGE" else "PERSONAL"
+        val resolvedProHandle = if (isProIdentity) activeProPage!!.displayAtHandle else ""
+        val resolvedAuthorAvatarUrl = if (isProIdentity) {
+            activeProPage!!.pageAvatarUrl.trim()
+        } else {
+            user.photoStatusLabel?.trim().orEmpty().takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty()
+        }
         val resolvedAuthorName = if (isProIdentity) {
             activeProPage!!.pageTitle.ifBlank { activeProPage.displayAtHandle }
         } else {
@@ -7499,7 +7518,10 @@ class SamajViewModel : ViewModel() {
             audioTrackName = creativeOverlay.audioTrackName.trim(),
             audioArtistName = creativeOverlay.audioArtistName.trim(),
             audioPreviewUrl = creativeOverlay.audioPreviewUrl.trim(),
-            audioArtworkUrl = creativeOverlay.audioArtworkUrl.trim()
+            audioArtworkUrl = creativeOverlay.audioArtworkUrl.trim(),
+            authorType = resolvedAuthorType,
+            proPageHandle = resolvedProHandle,
+            authorAvatarUrl = resolvedAuthorAvatarUrl
         )
         _uiState.update { state ->
             state.copy(
@@ -7567,6 +7589,13 @@ class SamajViewModel : ViewModel() {
         val user = stateNow.currentUser
         val activeProPage = if (stateNow.publishAsProfessionalPage) stateNow.myProfessionalPage else null
         val isProIdentity = activeProPage != null
+        val resolvedAuthorType = if (isProIdentity) "PROFESSIONAL_PAGE" else "PERSONAL"
+        val resolvedProHandle = if (isProIdentity) activeProPage!!.displayAtHandle else ""
+        val resolvedAuthorAvatarUrl = if (isProIdentity) {
+            activeProPage!!.pageAvatarUrl.trim()
+        } else {
+            user.photoStatusLabel?.trim().orEmpty().takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty()
+        }
         val resolvedAuthorName = if (isProIdentity) {
             activeProPage!!.pageTitle.ifBlank { activeProPage.displayAtHandle }
         } else {
@@ -7636,7 +7665,10 @@ class SamajViewModel : ViewModel() {
             overlayEmoji = creativeOverlay.overlayEmoji.trim(),
             overlayTextColorHex = creativeOverlay.overlayTextColorHex.ifBlank { "#FFFFFF" },
             overlayPosition = creativeOverlay.overlayPosition.ifBlank { "CENTER" },
-            comments = emptyList()
+            comments = emptyList(),
+            authorType = resolvedAuthorType,
+            proPageHandle = resolvedProHandle,
+            authorAvatarUrl = resolvedAuthorAvatarUrl
         )
         _uiState.update { state ->
             state.copy(
@@ -7845,7 +7877,13 @@ class SamajViewModel : ViewModel() {
             val shouldClearBanner = currentBanner.contains("रील अपलोड नहीं", ignoreCase = true) ||
                 currentBanner.contains("रील फ़ाइल उपलब्ध नहीं", ignoreCase = true) ||
                 currentBanner.contains("स्थानीय वीडियो कॉपी", ignoreCase = true) ||
-                currentBanner.contains("Retry करें", ignoreCase = true)
+                currentBanner.contains("Retry करें", ignoreCase = true) ||
+                currentBanner.contains("-13010", ignoreCase = true) ||
+                currentBanner.contains("-13020", ignoreCase = true) ||
+                currentBanner.contains("Storage अपलोड फेल", ignoreCase = true) ||
+                currentBanner.contains("(E3)", ignoreCase = true) ||
+                currentBanner.contains("Session expire", ignoreCase = true) ||
+                currentBanner.contains("Retry", ignoreCase = true)
             state.copy(
                 adMobMedia = state.adMobMedia.copy(
                     isUploadingReel = false,
@@ -7954,11 +7992,15 @@ class SamajViewModel : ViewModel() {
         onUploadSuccess: (String) -> Unit = {},
         onUploadFailure: (String) -> Unit = {}
     ) {
-        val uid = activeSignedInUid()
-        if (uid.isBlank()) {
-            val msg = "नई रील प्रकाशित करने के लिए पहले साइन-इन करें।"
-            rejectUnauthorizedAction("⛔ $msg")
-            onUploadFailure(msg)
+        // -13020 Auth Guard: upload shuru karne se pehle FirebaseAuth.currentUser zaroor verify karein
+        val preAuthUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val uid = preAuthUser?.uid?.trim().orEmpty()
+        if (preAuthUser == null || uid.isBlank()) {
+            val authMsg = "🔐 Login/session expire ho gaya hai. Reel upload karne ke liye kripya dobara sign-in karein."
+            Log.w("SamajViewModel", "Auth guard (-13020): currentUser null before addNewReel, putFile blocked.")
+            // Purana -13010/-13020 Retry banner reset karke seedha login prompt dikhayein
+            resetReelUploadUiState(statusBanner = authMsg)
+            onUploadFailure(authMsg)
             return
         }
         if (_uiState.value.isUploadingReel) {
@@ -7968,6 +8010,13 @@ class SamajViewModel : ViewModel() {
         val user = stateNowReel.currentUser
         val activeProPageReel = if (stateNowReel.publishAsProfessionalPage) stateNowReel.myProfessionalPage else null
         val isProReel = activeProPageReel != null
+        val resolvedReelAuthorType = if (isProReel) "PROFESSIONAL_PAGE" else "PERSONAL"
+        val resolvedReelProHandle = if (isProReel) activeProPageReel!!.displayAtHandle else ""
+        val resolvedReelAuthorAvatarUrl = if (isProReel) {
+            activeProPageReel!!.pageAvatarUrl.trim()
+        } else {
+            user.photoStatusLabel?.trim().orEmpty().takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty()
+        }
         val resolvedReelAuthorName = if (isProReel) {
             activeProPageReel!!.pageTitle.ifBlank { activeProPageReel.displayAtHandle }
         } else {
@@ -8043,7 +8092,10 @@ class SamajViewModel : ViewModel() {
             audioArtistName = creativeOverlay.audioArtistName.trim(),
             audioPreviewUrl = creativeOverlay.audioPreviewUrl.trim(),
             audioArtworkUrl = creativeOverlay.audioArtworkUrl.trim(),
-            comments = emptyList()
+            comments = emptyList(),
+            authorType = resolvedReelAuthorType,
+            proPageHandle = resolvedReelProHandle,
+            authorAvatarUrl = resolvedReelAuthorAvatarUrl
         )
         pendingOpenAdminDashboardAfterAuth = false
         setAdminExitedToUserApp(exited = true, uid = uid)
@@ -8161,12 +8213,17 @@ class SamajViewModel : ViewModel() {
                                 val cPath = runCatching { f.canonicalPath }.getOrNull() ?: return false
                                 return durableDirPath != null && cPath.startsWith(durableDirPath + java.io.File.separator)
                             }
-                            // 1. यदि pendingLocalVideoFile filesDir/reel_uploads/ में मौजूद है और साइज > 0 है, तो उसी से अपलोड करें
+                            // 1. Agar pendingLocalVideoFile filesDir/reel_uploads/ mein maujood aur non-empty hai, to wahi use karein
                             if (trackedPendingFile != null && trackedPendingFile.exists() && trackedPendingFile.length() > 0L) {
                                 val fullTracked = java.io.File(trackedPendingFile.absolutePath)
                                 if (appCtx != null && !isInDurableStaging(fullTracked)) {
                                     val staged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        copyUriToTempVideoFile(appCtx, android.net.Uri.fromFile(fullTracked), ext, uploadId = reelId)
+                                        com.example.data.ReelUploadQueueManager.copyAndValidatePickedVideo(
+                                            context = appCtx,
+                                            sourceUri = android.net.Uri.fromFile(fullTracked),
+                                            uploadId = reelId
+                                        ).getOrNull()?.first
+                                            ?: copyUriToTempVideoFile(appCtx, android.net.Uri.fromFile(fullTracked), "mp4", uploadId = reelId)
                                     }
                                     if (staged != null && staged.exists() && staged.length() > 0L) {
                                         localVideoFileToDeleteOnSuccess = staged
@@ -8190,7 +8247,12 @@ class SamajViewModel : ViewModel() {
                                         return@run fullCandidate
                                     } else if (appCtx != null) {
                                         val copiedToDurable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            copyUriToTempVideoFile(appCtx, android.net.Uri.fromFile(fullCandidate), ext, uploadId = reelId)
+                                            com.example.data.ReelUploadQueueManager.copyAndValidatePickedVideo(
+                                                context = appCtx,
+                                                sourceUri = android.net.Uri.fromFile(fullCandidate),
+                                                uploadId = reelId
+                                            ).getOrNull()?.first
+                                                ?: copyUriToTempVideoFile(appCtx, android.net.Uri.fromFile(fullCandidate), "mp4", uploadId = reelId)
                                         }
                                         if (copiedToDurable != null && copiedToDurable.exists() && copiedToDurable.length() > 0L) {
                                             localVideoFileToDeleteOnSuccess = copiedToDurable
@@ -8202,7 +8264,7 @@ class SamajViewModel : ViewModel() {
                                     return@run fullCandidate
                                 }
                             }
-                            // 3. यदि pendingLocalVideoFile खाली है लेकिन वीडियो का Uri मिला है, तो अभी filesDir/reel_uploads/<uploadId>.mp4 में कॉपी बनाएँ
+                            // 3. Agar pendingLocalVideoFile khali hai lekin video ka Uri mila hai, to abhi filesDir/reel_uploads/<uploadId>.mp4 mein copy banayein
                             val uriCandidate = fallbackContentUriStr?.let {
                                 runCatching { android.net.Uri.parse(it) }.getOrNull()
                             } ?: localUri
@@ -8222,7 +8284,7 @@ class SamajViewModel : ViewModel() {
                                         throw ReelUploadStageException("E1", "वीडियो फ़ाइल 150 MB से छोटी होनी चाहिए। (E1)")
                                     }
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        copyUriToTempVideoFile(appCtx, uriCandidate, ext, uploadId = reelId)
+                                        copyUriToTempVideoFile(appCtx, uriCandidate, "mp4", uploadId = reelId)
                                     }
                                 }
                                 if (copied != null && copied.exists() && copied.length() > 0L) {
@@ -8247,13 +8309,15 @@ class SamajViewModel : ViewModel() {
                             )
                         }
                         val uploadUri = android.net.Uri.fromFile(verifiedVideoFile)
-                        // filesDir/reel_uploads/<uploadId>.mp4 कॉपी के साथ कतार में सुरक्षित रखें ताकि Retry उसी फाइल से चले
+                        // filesDir/reel_uploads/<uploadId>.mp4 copy ke saath queue mein safe rakhein taaki Retry usi file se chale
                         val queueCtx = appContextRef
                         if (queueCtx != null) {
                             val canonicalPath = runCatching { verifiedVideoFile.canonicalPath }.getOrNull()
                             verifiedVideoCanonicalPath = canonicalPath
+                            val stagedExt = verifiedVideoFile.extension.trim().lowercase()
+                                .takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
                             if (canonicalPath != null &&
-                                com.example.data.ReelUploadQueueManager.isInsideManagedReelsDir(queueCtx, verifiedVideoFile)
+                                com.example.data.ReelUploadQueueManager.isInsideDurableReelUploadsDir(queueCtx, verifiedVideoFile)
                             ) {
                                 queuedItemId = reelId
                                 com.example.data.ReelUploadQueueManager.upsertItem(
@@ -8264,10 +8328,13 @@ class SamajViewModel : ViewModel() {
                                         ownerUid = uid,
                                         localFilePath = canonicalPath,
                                         mimeType = videoMime,
-                                        ext = ext,
+                                        ext = stagedExt,
                                         isOfficialAnnouncement = false,
                                         authorName = resolvedReelAuthorName,
                                         authorLocation = resolvedReelAuthorLocation,
+                                        authorType = resolvedReelAuthorType,
+                                        proPageHandle = resolvedReelProHandle,
+                                        authorAvatarUrl = resolvedReelAuthorAvatarUrl,
                                         avatarStyleId = user.avatarStyleId,
                                         title = newReel.reelTitleHindi,
                                         caption = newReel.captionHindi,
@@ -8304,15 +8371,24 @@ class SamajViewModel : ViewModel() {
                                 emitCompletionEvent = true
                             )
                             refreshReelFromFirestore(reelId)
+                            _uiState.update { st -> st.copy(currentTab = MainTab.REELS, feedContent = st.feedContent.copy(focusedReelId = reelId)) }
                             resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
                             onUploadSuccess(reelId)
                             return@launch
                         }
                         val storageInstance = com.example.data.ReelUploadQueueManager.getConfiguredStorage()
-                        val storageRelativePath = "reels/$uid/$reelId.mp4"
+                        val remoteSafeExt = verifiedVideoFile.extension.trim().lowercase()
+                            .takeIf { it in setOf("mp4", "webm", "mov", "3gp") } ?: "mp4"
+                        val storageRelativePath = "reels/$uid/$reelId.$remoteSafeExt"
                         val videoRef = storageInstance.reference.child(storageRelativePath)
                         lastStorageBucket = videoRef.bucket
                         lastStorageUploadPath = "gs://${videoRef.bucket}/${videoRef.path}"
+                        if (!lastStorageBucket.equals(com.example.data.ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET, ignoreCase = true)) {
+                            Log.w(
+                                "SamajViewModel",
+                                "Bucket mismatch warning: actual=$lastStorageBucket expected=${com.example.data.ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET}"
+                            )
+                        }
                         if (!verifiedVideoFile.exists() || verifiedVideoFile.length() <= 0L) {
                             throw ReelUploadStageException(
                                 "E2",
@@ -8321,7 +8397,7 @@ class SamajViewModel : ViewModel() {
                         }
                         Log.i(
                             "SamajViewModel",
-                            "Reel video upload START: uploadId=$reelId bucket=$lastStorageBucket remotePath=$lastStorageUploadPath localPath=${verifiedVideoFile.absolutePath} size=${verifiedVideoFile.length()}"
+                            "Reel video upload START: uploadId=$reelId bucket=$lastStorageBucket remotePath=$lastStorageUploadPath localUri=$uploadUri size=${verifiedVideoFile.length()}"
                         )
                         val metadata = com.google.firebase.storage.StorageMetadata.Builder()
                             .setContentType(videoMime)
@@ -8339,6 +8415,23 @@ class SamajViewModel : ViewModel() {
                             throw ReelUploadStageException(
                                 "E2",
                                 "वीडियो की स्थानीय फ़ाइल उपलब्ध नहीं है या खाली है। (E2)"
+                            )
+                        }
+                        // -13020 Auth Guard: putFile() se turant pehle currentUser aur getIdToken(false) verify karein
+                        val uploadAuthUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+                        if (uploadAuthUser == null) {
+                            Log.w("SamajViewModel", "Auth guard (-13020): currentUser null right before putFile, uploadId=$reelId")
+                            throw ReelUploadStageException(
+                                "AUTH_13020",
+                                "🔐 Login/session expire ho gaya hai. Reel upload karne ke liye kripya dobara sign-in karein."
+                            )
+                        }
+                        val verifiedIdToken = runCatching { uploadAuthUser.getIdToken(false).await().token }.getOrNull()
+                        if (verifiedIdToken.isNullOrBlank()) {
+                            Log.w("SamajViewModel", "Auth guard (-13020): getIdToken(false) empty/failed right before putFile, uploadId=$reelId")
+                            throw ReelUploadStageException(
+                                "AUTH_13020",
+                                "🔐 Session refresh nahi ho saka. Reel upload karne ke liye kripya dobara sign-in karein."
                             )
                         }
                         val uploadTask = videoRef.putFile(uploadUri, metadata)
@@ -8613,10 +8706,36 @@ class SamajViewModel : ViewModel() {
                             )
                         }
                         refreshReelFromFirestore(reelId)
+                        _uiState.update { st -> st.copy(currentTab = MainTab.REELS, feedContent = st.feedContent.copy(focusedReelId = reelId)) }
                         resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
                         onUploadSuccess(reelId)
                         return@launch
                     }
+                }
+
+                val isAuth13020 = storageEx?.errorCode == com.google.firebase.storage.StorageException.ERROR_NOT_AUTHENTICATED ||
+                    t.message?.contains("-13020") == true ||
+                    t.cause?.message?.contains("-13020") == true ||
+                    (t is ReelUploadStageException && t.errorCode == "AUTH_13020")
+                if (isAuth13020) {
+                    val authMsg = "🔐 Login/session expire ho gaya hai. Reel upload karne ke liye kripya dobara sign-in karein."
+                    Log.w("SamajViewModel", "Auth guard (-13020): clearing stale Retry banner for uploadId=$reelId")
+                    queuedItemId?.let { qId ->
+                        appContextRef?.let { ctx ->
+                            com.example.data.ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                                context = ctx,
+                                uploadId = qId,
+                                draftId = reelId,
+                                ownerUid = uid,
+                                deleteLocalFile = false,
+                                clearOwnerStaleFailures = true,
+                                emitCompletionEvent = false
+                            )
+                        }
+                    }
+                    resetReelUploadUiState(statusBanner = authMsg)
+                    onUploadFailure(authMsg)
+                    return@launch
                 }
 
                 val errMsg = when {
@@ -13513,6 +13632,51 @@ class SamajViewModel : ViewModel() {
     }
 
     /**
+     * Reels Watch Time Tracker (Firestore rules compliant).
+     * - Self-view ya official reels ko skip karta hai (anti-fraud).
+     * - Non-owner viewers users/{creatorUid} par custom key nahi likh sakte,
+     *   isliye watched seconds reels/{reelId}/views/{viewerUid} mein safely save hote hain.
+     */
+    fun recordReelWatchSeconds(reelId: String, creatorUid: String, watchedSeconds: Long) {
+        val cleanReelId = reelId.trim()
+        val cleanCreatorUid = creatorUid.trim()
+        val delta = watchedSeconds.coerceIn(0L, 180L)
+        if (delta <= 0L || cleanReelId.isBlank() || cleanCreatorUid.isBlank()) return
+        val matchedReel = _uiState.value.reels.firstOrNull { it.id == cleanReelId }
+        if (matchedReel != null && OfficialAppHelper.isOfficialReel(matchedReel)) return
+        val viewerUid = activeSignedInUid().ifBlank { _uiState.value.currentUser.uid }.trim()
+        if (viewerUid.isBlank() || viewerUid == cleanCreatorUid) return
+
+        val ctx = appContextRef ?: return
+        viewModelScope.launch {
+            try {
+                val db = FirebaseSamajRepository.getFirestoreInstance(ctx)
+                val viewDocRef = db.collection("reels")
+                    .document(cleanReelId)
+                    .collection("views")
+                    .document(viewerUid)
+                viewDocRef.set(
+                    mapOf(
+                        "viewerUid" to viewerUid,
+                        "reelId" to cleanReelId,
+                        "creatorUid" to cleanCreatorUid,
+                        "contentType" to "REEL",
+                        "watchTimeSeconds" to FieldValue.increment(delta),
+                        "lastWatchedAt" to FieldValue.serverTimestamp(),
+                        "lastWatchedAtMillis" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("SamajViewModel", "Reel watch time tracking skipped for $cleanReelId: ${t.message}")
+            }
+        }
+    }
+
+    /**
      * Anti-Fraud Unique Post View & Reach Tracker.
      * - Ignores creator viewing their own post.
      * - Records `posts/{postId}/views/{viewerUid}` with a server timestamp so the same viewer
@@ -13630,7 +13794,7 @@ class SamajViewModel : ViewModel() {
                 it.copy(
                     monetization = it.monetization.copy(
                         uiFlags = it.monetization.uiFlags.copy(
-                            monetizationErrorMessage = "मोनेटाइज़ेशन ऑन करने के लिए ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} फ़ॉलोअर्स और ${formatMetricCount(metrics.effectiveViewsTarget)} वैध रील व्यूज़ दोनों लक्ष्य 100% पूरे करें।"
+                            monetizationErrorMessage = "Monetization ON karne ke liye ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} followers aur ${formatMetricCount(metrics.effectiveViewsTarget)} valid reel views ya ${formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds)} watch time poora karein."
                         )
                     )
                 )
@@ -13682,6 +13846,7 @@ class SamajViewModel : ViewModel() {
             "totalReach" to metrics.totalReach,
             "totalReelViews" to metrics.totalReelViews,
             "validMonetizedViews" to metrics.validMonetizedViews,
+            "totalWatchTimeSeconds" to metrics.totalWatchTimeSeconds,
             "engagementCount" to metrics.engagementCount,
             "engagementRatePercent" to metrics.engagementRatePercent.toDouble(),
             "status" to "PENDING",

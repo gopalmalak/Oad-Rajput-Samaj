@@ -24,6 +24,7 @@ data class CreatorMonetizationSnapshot(
     val totalReach: Long,
     val totalReelViews: Long,
     val validViews: Long,
+    val totalWatchTimeSeconds: Long = 0L,
     val remoteFollowers: Int?,
     val walletBalance: Double,
     val totalEarned: Double,
@@ -155,6 +156,12 @@ object CreatorMetricsRepository {
             }
         }
         val remotePublishAsPro = snapshot.getBoolean("publishAsProfessionalPage")
+        val proWatchSeconds = (proMap?.get("totalWatchTimeSeconds") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val directWatchSeconds = maxOf(
+            (snapshot.get("totalWatchTimeSeconds") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+            (snapshot.get("totalWatchSeconds") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        )
+        val totalWatchTimeSeconds = maxOf(directWatchSeconds, proWatchSeconds)
         val remoteFollowedProSet = (snapshot.get("followedProfessionalUsernames") as? List<*>)
             ?.mapNotNull {
                 ProfessionalPageHelper.normalizeUsername(it?.toString().orEmpty()).takeIf { s -> s.isNotBlank() }
@@ -165,6 +172,7 @@ object CreatorMetricsRepository {
             totalReach = totalReach,
             totalReelViews = totalReelViews,
             validViews = validViews,
+            totalWatchTimeSeconds = totalWatchTimeSeconds,
             remoteFollowers = remoteFollowers,
             walletBalance = walletBalance,
             totalEarned = totalEarned,
@@ -218,6 +226,7 @@ object CreatorMetricsRepository {
                 creatorTotalReach = maxOf(data.totalReach, 0L),
                 creatorTotalReelViews = maxOf(data.totalReelViews, 0L),
                 creatorValidMonetizedViews = maxOf(data.validViews, 0L),
+                creatorTotalWatchTimeSeconds = maxOf(state.creatorTotalWatchTimeSeconds, data.totalWatchTimeSeconds),
                 creatorWalletBalance = data.walletBalance,
                 creatorTotalEarnedInr = data.totalEarned,
                 creatorTotalWithdrawnInr = data.totalWithdrawn,
@@ -251,6 +260,7 @@ object CreatorMetricsRepository {
                 creatorTotalReach = data.totalReach,
                 creatorTotalReelViews = data.totalReelViews,
                 creatorValidMonetizedViews = data.validViews,
+                creatorTotalWatchTimeSeconds = maxOf(state.creatorTotalWatchTimeSeconds, data.totalWatchTimeSeconds),
                 creatorWalletBalance = data.walletBalance,
                 creatorTotalEarnedInr = data.totalEarned,
                 creatorTotalWithdrawnInr = data.totalWithdrawn,

@@ -205,6 +205,8 @@ import com.example.model.UserPresenceLiveBridge
 import com.example.model.isUserTrulyOnline
 import com.example.model.formatInrAmount
 import com.example.model.formatMetricCount
+import com.example.model.formatWatchTimeLabel
+import com.example.model.formatWatchTimeBreakdownLabel
 import com.example.model.formatWholeOrDecimalInr
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.EmeraldVerified
@@ -367,7 +369,7 @@ fun SocialStoriesRowSection(
             itemsIndexed(stories, key = { _, s -> s.id }) { index, story ->
                 val isProStory = ProfessionalPageHelper.isProfessionalIdentityStory(story)
                 val proHandle = if (isProStory) {
-                    ProfessionalPageHelper.extractProfessionalUsername(story.authorLocation)
+                    ProfessionalPageHelper.extractProfessionalUsername(story.authorLocation, "", story.proPageHandle)
                 } else ""
                 val matchedPage = if (proHandle.isNotBlank()) {
                     bridgeState.identity.publicProfessionalPagesByUsername[proHandle]
@@ -518,7 +520,7 @@ fun DedicatedSamajStoriesScreen(
             val bridgeState by CreatorDashboardLiveBridge.state.collectAsState()
             val isProStory = ProfessionalPageHelper.isProfessionalIdentityStory(story)
             val proHandle = if (isProStory) {
-                ProfessionalPageHelper.extractProfessionalUsername(story.authorLocation)
+                ProfessionalPageHelper.extractProfessionalUsername(story.authorLocation, "", story.proPageHandle)
             } else ""
             val matchedProPage = if (proHandle.isNotBlank()) {
                 bridgeState.identity.publicProfessionalPagesByUsername[proHandle]
@@ -565,7 +567,12 @@ fun DedicatedSamajStoriesScreen(
                             initials = displayAuthorName.replace("➕", "").trim().firstOrNull()?.toString() ?: "ओ",
                             size = 48.dp,
                             avatarStyleId = story.avatarStyleId,
-                            photoUrl = if (isProStory) matchedProPage?.pageAvatarUrl?.takeIf { it.isNotBlank() } else null
+                            photoUrl = if (isProStory) {
+                                matchedProPage?.pageAvatarUrl?.takeIf { it.isNotBlank() }
+                                    ?: story.authorAvatarUrl.takeIf { it.isNotBlank() }
+                            } else {
+                                story.authorAvatarUrl.takeIf { it.isNotBlank() }
+                            }
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -739,7 +746,12 @@ private fun _StoryAvatarCircleItem(
                         size = 60.dp,
                         isVerified = false,
                         avatarStyleId = story.avatarStyleId,
-                        photoUrl = if (isProfessionalStory) professionalPage?.pageAvatarUrl?.takeIf { it.isNotBlank() } else null
+                        photoUrl = if (isProfessionalStory) {
+                            professionalPage?.pageAvatarUrl?.takeIf { it.isNotBlank() }
+                                ?: story.authorAvatarUrl.takeIf { it.isNotBlank() }
+                        } else {
+                            story.authorAvatarUrl.takeIf { it.isNotBlank() }
+                        }
                     )
                 }
             }
@@ -1097,7 +1109,7 @@ fun FullScreenStoryViewerDialog(
                 val storyBridge by CreatorDashboardLiveBridge.state.collectAsState()
                 val isProViewerStory = ProfessionalPageHelper.isProfessionalIdentityStory(currentStory)
                 val proViewerHandle = if (isProViewerStory) {
-                    ProfessionalPageHelper.extractProfessionalUsername(currentStory.authorLocation)
+                    ProfessionalPageHelper.extractProfessionalUsername(currentStory.authorLocation, "", currentStory.proPageHandle)
                 } else ""
                 val matchedViewerProPage = if (proViewerHandle.isNotBlank()) {
                     storyBridge.identity.publicProfessionalPagesByUsername[proViewerHandle]
@@ -1133,7 +1145,12 @@ fun FullScreenStoryViewerDialog(
                             initials = viewerDisplayName.replace("➕", "").trim().firstOrNull()?.toString() ?: "ओ",
                             size = 36.dp,
                             avatarStyleId = currentStory.avatarStyleId,
-                            photoUrl = if (isProViewerStory) matchedViewerProPage?.pageAvatarUrl?.takeIf { it.isNotBlank() } else null
+                            photoUrl = if (isProViewerStory) {
+                                matchedViewerProPage?.pageAvatarUrl?.takeIf { it.isNotBlank() }
+                                    ?: currentStory.authorAvatarUrl.takeIf { it.isNotBlank() }
+                            } else {
+                                currentStory.authorAvatarUrl.takeIf { it.isNotBlank() }
+                            }
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -1697,7 +1714,7 @@ fun SocialTimelinePostCard(
     val isPinnedOfficial = OfficialAppHelper.isPinnedOfficialPost(post, officialBridgeState.officialMetaByPostId)
     val isProPost = !isOfficialPost && ProfessionalPageHelper.isProfessionalIdentityPost(post)
     val proHandle = if (isProPost) {
-        ProfessionalPageHelper.extractProfessionalUsername(post.authorLocation, post.authorDesignation)
+        ProfessionalPageHelper.extractProfessionalUsername(post.authorLocation, post.authorDesignation, post.proPageHandle)
     } else ""
     val matchedProPage = if (proHandle.isNotBlank()) {
         bridgeState.identity.publicProfessionalPagesByUsername[proHandle]
@@ -1706,25 +1723,35 @@ fun SocialTimelinePostCard(
     val effectiveHeaderAvatarUrl = when {
         isOfficialPost -> officialBridgeState.profile.logoUrl.takeIf { it.isNotBlank() }
         isProPost -> matchedProPage?.pageAvatarUrl?.takeIf { it.isNotBlank() }
+            ?: post.authorAvatarUrl.takeIf { it.isNotBlank() }
         else -> authorPhotoUrl
     }
     val effectiveDisplayName = when {
-        isOfficialPost -> OFFICIAL_APP_DISPLAY_NAME
+        isOfficialPost -> "Oad Rajput Samaj App ($OFFICIAL_APP_USERNAME) - Adhikarik Ghoshna"
         isProPost -> matchedProPage?.pageTitle?.ifBlank { post.authorName } ?: post.authorName
-        else -> post.authorName
+        else -> post.authorName.ifBlank { "सदस्य" }
     }
+    val effectiveProCategory = if (isProPost) {
+        matchedProPage?.pageCategory?.trim()?.takeIf { it.isNotBlank() }
+            ?: post.authorLocation.substringAfter("•", "").trim().takeIf { it.isNotBlank() }
+            ?: "डिजिटल क्रिएटर"
+    } else ""
+    val effectivePersonalLocation = if (!isOfficialPost && !isProPost) {
+        post.authorLocation
+            .replace("से साझा किया गया", "")
+            .replace("se sajha kiya gaya", "", ignoreCase = true)
+            .trim(' ', '•', ',', '-')
+    } else ""
     val effectiveSubline = when {
         isOfficialPost -> listOfNotNull(
-            OFFICIAL_APP_USERNAME,
-            if (isPinnedOfficial) "📌 पिन किया गया" else "आधिकारिक घोषणा",
+            if (isPinnedOfficial) "📌 Pin ki gayi ghoshna" else "Adhikarik Ghoshna",
             post.timeAgo.takeIf { it.isNotBlank() }
         ).joinToString(" • ")
         isProPost -> listOfNotNull(
             if (proHandle.isNotBlank()) "@$proHandle" else null,
-            matchedProPage?.pageCategory?.takeIf { it.isNotBlank() },
             post.timeAgo.takeIf { it.isNotBlank() }
         ).joinToString(" • ")
-        else -> listOf(post.authorLocation, post.timeAgo)
+        else -> listOf(effectivePersonalLocation, post.timeAgo)
             .filter { it.isNotBlank() }
             .joinToString(" • ")
     }
@@ -1820,8 +1847,8 @@ fun SocialTimelinePostCard(
                             text = effectiveDisplayName,
                             color = if (isOfficialPost) Color(0xFF0D47A1) else RoyalMaroon,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
+                            fontSize = if (isOfficialPost) 12.5.sp else 14.sp,
+                            maxLines = if (isOfficialPost) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
@@ -1838,13 +1865,16 @@ fun SocialTimelinePostCard(
                                 Surface(
                                     color = SoftGoldCream,
                                     shape = RoundedCornerShape(6.dp),
-                                    border = BorderStroke(0.8.dp, HeritageGold)
+                                    border = BorderStroke(0.8.dp, HeritageGold),
+                                    modifier = Modifier.testTag("pro_post_category_badge_${post.id}")
                                 ) {
                                     Text(
-                                        text = "प्रोफ़ेशनल पेज",
+                                        text = effectiveProCategory,
                                         color = RoyalMaroon,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
@@ -1868,13 +1898,15 @@ fun SocialTimelinePostCard(
                             }
                         }
                     }
-                    Text(
-                        text = effectiveSubline,
-                        fontSize = 11.sp,
-                        color = if (isOfficialPost) Color(0xFF1565C0) else TextMutedBrown,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (effectiveSubline.isNotBlank()) {
+                        Text(
+                            text = effectiveSubline,
+                            fontSize = 11.sp,
+                            color = if (isOfficialPost) Color(0xFF1565C0) else TextMutedBrown,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1949,8 +1981,14 @@ fun SocialTimelinePostCard(
         val cleanBannerTitle = remember(post.bannerTitleHindi) {
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerTitleHindi)
         }
-        val cleanBannerSubtitle = remember(post.bannerSubtitleHindi) {
-            com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerSubtitleHindi)
+        // Official post par purana district/location "se sajha kiya gaya" subtitle kabhi na dikhe
+        val cleanBannerSubtitle = remember(post.bannerSubtitleHindi, isOfficialPost, isProPost) {
+            val raw = com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerSubtitleHindi)
+            when {
+                isOfficialPost && (raw.contains("से साझा किया गया") || raw.contains("se sajha kiya gaya", ignoreCase = true)) -> ""
+                isProPost && (raw.contains("से साझा किया गया") || raw.contains("se sajha kiya gaya", ignoreCase = true)) -> ""
+                else -> raw
+            }
         }
         val cleanCaption = remember(post.captionHindi) {
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.captionHindi)
@@ -2485,6 +2523,9 @@ fun VerticalReelsPlayerSection(
     onReelViewed: (SocialReel) -> Unit = { viewed ->
         CreatorDashboardLiveBridge.onRecordReelView?.invoke(viewed.id, viewed.authorId)
     },
+    onReelWatchSeconds: (SocialReel, Long) -> Unit = { watched, seconds ->
+        CreatorDashboardLiveBridge.onRecordReelWatchSeconds?.invoke(watched.id, watched.authorId, seconds)
+    },
     onLoadMoreReels: () -> Unit = { com.example.SamajApplication.onLoadMoreReelsHook?.invoke() }
 ) {
     val isWeakOrOfflineNetwork by com.example.SamajApplication.isWeakOrOfflineNetwork.collectAsState()
@@ -2629,6 +2670,7 @@ fun VerticalReelsPlayerSection(
                         isBlueTickAuthor = reel.authorId in blueTickMemberIds,
                         onBackFromReels = onBackFromReels,
                         onReelViewed = { onReelViewed(reel) },
+                        onReelWatchSeconds = { secs -> onReelWatchSeconds(reel, secs) },
                         isWeakNetwork = isWeakOrOfflineNetwork,
                         sharedPlayerState = sharedPlayerState
                     )
@@ -2666,6 +2708,7 @@ private fun _SingleReelFullScreenPage(
     isBlueTickAuthor: Boolean = false,
     onBackFromReels: (() -> Unit)? = null,
     onReelViewed: () -> Unit = {},
+    onReelWatchSeconds: (Long) -> Unit = {},
     isWeakNetwork: Boolean = false,
     sharedPlayerState: com.example.ui.components.SharedReelPlayerState = com.example.ui.components.SharedReelPlayerState()
 ) {
@@ -2683,6 +2726,17 @@ private fun _SingleReelFullScreenPage(
         if (isActivePage && reel.id.isNotBlank() && reel.authorId.isNotBlank()) {
             delay(MonetizationConfig.MIN_VIEW_DWELL_MILLIS)
             onReelViewed()
+        }
+    }
+
+    // Active reel playback par har 5 second mein real watch time report karo
+    LaunchedEffect(reel.id, reel.authorId, isActivePage, isReelVideoPlaying) {
+        if (isActivePage && isReelVideoPlaying && reel.id.isNotBlank() && reel.authorId.isNotBlank()) {
+            val intervalSecs = MonetizationConfig.WATCH_TIME_REPORT_INTERVAL_SECONDS
+            while (true) {
+                delay(intervalSecs * 1_000L)
+                onReelWatchSeconds(intervalSecs)
+            }
         }
     }
 
@@ -3325,16 +3379,27 @@ private fun _SingleReelFullScreenPage(
             val isPinnedOfficialReel = OfficialAppHelper.isPinnedOfficialReel(reel, reelOfficialBridge.officialMetaByReelId)
             val isProReel = !isOfficialReel && ProfessionalPageHelper.isProfessionalIdentityReel(reel)
             val proReelHandle = if (isProReel) {
-                ProfessionalPageHelper.extractProfessionalUsername(reel.authorLocation)
+                ProfessionalPageHelper.extractProfessionalUsername(reel.authorLocation, "", reel.proPageHandle)
             } else ""
             val matchedReelProPage = if (proReelHandle.isNotBlank()) {
                 reelBridgeState.identity.publicProfessionalPagesByUsername[proReelHandle]
             } else null
             val reelDisplayAuthorName = when {
-                isOfficialReel -> OFFICIAL_APP_DISPLAY_NAME
+                isOfficialReel -> "Oad Rajput Samaj App ($OFFICIAL_APP_USERNAME) - Adhikarik Ghoshna"
                 isProReel -> matchedReelProPage?.pageTitle?.ifBlank { reel.authorName } ?: reel.authorName
-                else -> reel.authorName
+                else -> reel.authorName.ifBlank { "सदस्य" }
             }
+            val reelProCategory = if (isProReel) {
+                matchedReelProPage?.pageCategory?.trim()?.takeIf { it.isNotBlank() }
+                    ?: reel.authorLocation.substringAfter("•", "").trim().takeIf { it.isNotBlank() }
+                    ?: "डिजिटल क्रिएटर"
+            } else ""
+            val reelPersonalLocation = if (!isOfficialReel && !isProReel) {
+                reel.authorLocation
+                    .replace("से साझा किया गया", "")
+                    .replace("se sajha kiya gaya", "", ignoreCase = true)
+                    .trim(' ', '•', ',', '-')
+            } else ""
             val reelIsFollowing = if (isProReel && proReelHandle.isNotBlank()) {
                 proReelHandle in reelBridgeState.identity.followedProfessionalUsernames
             } else {
@@ -3401,7 +3466,12 @@ private fun _SingleReelFullScreenPage(
                                 initials = reelDisplayAuthorName.firstOrNull()?.toString() ?: "ओ",
                                 size = 38.dp,
                                 avatarStyleId = reel.avatarStyleId,
-                                photoUrl = if (isProReel) matchedReelProPage?.pageAvatarUrl?.takeIf { it.isNotBlank() } else null
+                                photoUrl = if (isProReel) {
+                                    matchedReelProPage?.pageAvatarUrl?.takeIf { it.isNotBlank() }
+                                        ?: reel.authorAvatarUrl.takeIf { it.isNotBlank() }
+                                } else {
+                                    reel.authorAvatarUrl.takeIf { it.isNotBlank() }
+                                }
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -3414,8 +3484,8 @@ private fun _SingleReelFullScreenPage(
                                     text = reelDisplayAuthorName,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
+                                    fontSize = if (isOfficialReel) 12.5.sp else 14.sp,
+                                    maxLines = if (isOfficialReel) 2 else 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
@@ -3429,7 +3499,25 @@ private fun _SingleReelFullScreenPage(
                                             blueTickTestTag = "official_reel_blue_tick_${reel.id}"
                                         )
                                     }
-                                    !isProReel -> {
+                                    isProReel -> {
+                                        Surface(
+                                            color = BrightGold.copy(alpha = 0.22f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(0.8.dp, BrightGold),
+                                            modifier = Modifier.testTag("pro_reel_category_badge_${reel.id}")
+                                        ) {
+                                            Text(
+                                                text = reelProCategory,
+                                                color = BrightGold,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                            )
+                                        }
+                                    }
+                                    else -> {
                                         MemberVerificationBadge(
                                             isSuperAdmin = isSuperAdminAuthor,
                                             hasBlueTick = isBlueTickAuthor,
@@ -3444,7 +3532,7 @@ private fun _SingleReelFullScreenPage(
                             when {
                                 isOfficialReel -> {
                                     Text(
-                                        text = "$OFFICIAL_APP_USERNAME • आधिकारिक पेज",
+                                        text = if (isPinnedOfficialReel) "📌 Pin ki gayi Adhikarik Ghoshna" else "Adhikarik Ghoshna",
                                         color = Color(0xFF90CAF9),
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -3454,10 +3542,20 @@ private fun _SingleReelFullScreenPage(
                                 }
                                 isProReel && proReelHandle.isNotBlank() -> {
                                     Text(
-                                        text = "@$proReelHandle • प्रोफ़ेशनल पेज",
+                                        text = "@$proReelHandle",
                                         color = BrightGold,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                !isOfficialReel && !isProReel && reelPersonalLocation.isNotBlank() -> {
+                                    Text(
+                                        text = reelPersonalLocation,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -4199,6 +4297,18 @@ fun CreatorDashboardCard(
                         )
                     }
 
+                    // Total Watch Time full-width metric card (reels watch seconds/minutes)
+                    _CreatorMetricTile(
+                        titleHindi = "Total Watch Time (कुल वॉच टाइम)",
+                        subtitleEnglish = "Reels Watch Time • ${formatWatchTimeBreakdownLabel(metrics.totalWatchTimeSeconds)}",
+                        valueText = formatWatchTimeLabel(metrics.totalWatchTimeSeconds),
+                        icon = Icons.Default.Timer,
+                        accentColor = DeepSaffron,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("creator_metric_watch_time")
+                    )
+
                     // Anti-Fraud Tracking Transparency Note
                     Surface(
                         color = SoftGoldCream,
@@ -4320,6 +4430,23 @@ fun CreatorDashboardCard(
                     testTag = "monetization_views_progress"
                 )
 
+                // Progress Bar 3: Total Watch Time Target (Valid Views ya Watch Time mein se koi ek poora ho)
+                _MonetizationProgressRow(
+                    title = "Total Watch Time लक्ष्य (${formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds)})",
+                    currentCountLabel = formatWatchTimeLabel(metrics.totalWatchTimeSeconds),
+                    targetCountLabel = formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds),
+                    progress = metrics.watchTimeProgress,
+                    isCompleted = metrics.isWatchTimeTargetMet,
+                    messageHindi = metrics.watchTimeProgressMessageHindi,
+                    icon = Icons.Default.Timer,
+                    gradientColors = if (metrics.isWatchTimeTargetMet) {
+                        listOf(PrivacyGreen, Color(0xFF2E7D32))
+                    } else {
+                        listOf(DeepSaffron, HeritageGold)
+                    },
+                    testTag = "monetization_watch_time_progress"
+                )
+
                 // Status & Error Banners
                 if (!statusMessage.isNullOrBlank()) {
                     Surface(
@@ -4438,6 +4565,57 @@ fun CreatorDashboardCard(
                     else -> {
                         val isUnlocked = metrics.isMonetizationUnlocked
                         if (isUnlocked) {
+                            // Unlocked status banner + active Turn ON Monetization toggle card
+                            Surface(
+                                color = PrivacyGreenTint,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.4.dp, PrivacyGreen),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("monetization_unlocked_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Turn ON Monetization • UNLOCKED ✅",
+                                            color = PrivacyGreen,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "Followers aur Valid Views / Watch Time target poora ho gaya hai. Toggle ON karke apply karein.",
+                                            color = TextDarkBrown,
+                                            fontSize = 11.sp,
+                                            lineHeight = 14.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Switch(
+                                        checked = false,
+                                        onCheckedChange = { turnOn ->
+                                            if (turnOn && !isSubmittingApplication) {
+                                                onSubmitApplication(payoutNote)
+                                            }
+                                        },
+                                        enabled = !isSubmittingApplication,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = PrivacyGreen,
+                                            uncheckedThumbColor = Color.White,
+                                            uncheckedTrackColor = PrivacyGreen.copy(alpha = 0.55f),
+                                            uncheckedBorderColor = PrivacyGreen
+                                        ),
+                                        modifier = Modifier.testTag("monetization_turn_on_toggle")
+                                    )
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = payoutNote,
                                 onValueChange = { payoutNote = it.take(300) },
@@ -4495,16 +4673,20 @@ fun CreatorDashboardCard(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "मोनेटाइज़ेशन ऑन करें (Apply)",
+                                    text = if (isUnlocked) {
+                                        "Turn ON Monetization (मोनेटाइज़ेशन ऑन करें)"
+                                    } else {
+                                        "Turn ON Monetization (लॉक — लक्ष्य पूरा करें)"
+                                    },
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp
+                                    fontSize = 13.sp
                                 )
                             }
                         }
 
                         if (!isUnlocked) {
                             Text(
-                                text = "🔒 यह बटन तभी अनलॉक होगा जब ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} फ़ॉलोअर्स और ${formatMetricCount(metrics.effectiveViewsTarget)} वैध रील व्यूज़ दोनों लक्ष्य 100% पूरे हो जाएंगे।",
+                                text = "🔒 Yeh button/toggle tabhi unlock hoga jab ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} followers aur ${formatMetricCount(metrics.effectiveViewsTarget)} valid reel views ya ${formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds)} watch time criteria poora ho jayega.",
                                 fontSize = 11.sp,
                                 color = TextMutedBrown,
                                 textAlign = TextAlign.Center,
@@ -7438,16 +7620,12 @@ private fun _PublicProfessionalPageModalHost(
     val isOwnPage = bridgeState.creatorUid.isNotBlank() && inspectedPage.ownerUid == bridgeState.creatorUid
     val pagePosts = remember(bridgeState.identity.allPosts, inspectedPage.normalizedHandle) {
         bridgeState.identity.allPosts.filter { post ->
-            ProfessionalPageHelper.isProfessionalIdentityPost(post) &&
-                ProfessionalPageHelper.extractProfessionalUsername(post.authorLocation, post.authorDesignation) ==
-                inspectedPage.normalizedHandle
+            ProfessionalPageHelper.matchesPostHandle(post, inspectedPage.normalizedHandle)
         }
     }
     val pageReels = remember(bridgeState.identity.allReels, inspectedPage.normalizedHandle) {
         bridgeState.identity.allReels.filter { reel ->
-            ProfessionalPageHelper.isProfessionalIdentityReel(reel) &&
-                ProfessionalPageHelper.extractProfessionalUsername(reel.authorLocation) ==
-                inspectedPage.normalizedHandle
+            ProfessionalPageHelper.matchesReelHandle(reel, inspectedPage.normalizedHandle)
         }
     }
 
@@ -7736,6 +7914,47 @@ fun PublicProfessionalPageModalDialog(
                                         accentColor = RoyalMaroon,
                                         modifier = Modifier.weight(1f)
                                     )
+                                }
+
+                                // Real-time Posts & Reels Count Bar (@handle filtered)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        color = SoftGoldCream,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(0.9.dp, HeritageGold),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("public_page_posts_count_tile")
+                                    ) {
+                                        Text(
+                                            text = "📸 पोस्ट्स: ${pagePosts.size}",
+                                            color = RoyalMaroon,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        color = SoftGoldCream,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(0.9.dp, HeritageGold),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("public_page_reels_count_tile")
+                                    ) {
+                                        Text(
+                                            text = "🎬 रील्स: ${pageReels.size}",
+                                            color = RoyalMaroon,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                                        )
+                                    }
                                 }
 
                                 if (!isOwnPage && !isCrossGenderBlocked && !isFemaleVerificationLocked) {
@@ -8074,13 +8293,14 @@ fun PublicProfessionalPageModalDialog(
                             }
                         }
                     } else {
-                        // Page Content Summary Header
+                        // Page Content Summary Header & 3-Column Grid (Reels + Posts)
                         item {
                             Text(
-                                text = "इस पेज की पोस्ट व रील्स (${pagePosts.size + pageReels.size})",
+                                text = "${page.displayAtHandle} की पोस्ट व रील्स (${pagePosts.size + pageReels.size})",
                                 color = RoyalMaroon,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 15.sp
+                                fontSize = 15.sp,
+                                modifier = Modifier.testTag("public_page_content_count_header")
                             )
                         }
 
@@ -8102,73 +8322,161 @@ fun PublicProfessionalPageModalDialog(
                                 }
                             }
                         } else {
-                            items(pageReels, key = { "pro_reel_${it.id}" }) { reel ->
-                                Surface(
-                                    color = CardPureWhite,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
+                            // 3-Column Reels Grid
+                            if (pageReels.isNotEmpty()) {
+                                val reelRows = pageReels.chunked(3)
+                                items(reelRows.size, key = { idx -> "pro_reel_grid_row_$idx" }) { rowIndex ->
+                                    val rowItems = reelRows[rowIndex]
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("public_page_reels_grid_row_$rowIndex"),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayCircleFilled,
-                                            contentDescription = "रील",
-                                            tint = RoyalMaroon,
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = reel.reelTitleHindi,
+                                        rowItems.forEach { reel ->
+                                            val thumbUrl = reel.thumbnailUrl.ifBlank {
+                                                if (!reel.mediaType.equals("VIDEO", ignoreCase = true)) reel.mediaUrl else ""
+                                            }
+                                            Surface(
                                                 color = RoyalMaroon,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${reel.viewsLabel} • ${reel.likesCount} लाइक्स",
-                                                color = TextMutedBrown,
-                                                fontSize = 11.sp
-                                            )
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.7f)),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(0.78f)
+                                                    .testTag("public_page_reel_grid_item_${reel.id}")
+                                            ) {
+                                                Box(modifier = Modifier.fillMaxSize()) {
+                                                    if (thumbUrl.isNotBlank()) {
+                                                        AsyncImage(
+                                                            model = thumbUrl,
+                                                            contentDescription = reel.reelTitleHindi,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .background(
+                                                                    Brush.verticalGradient(
+                                                                        listOf(RoyalMaroon, DeepMaroon)
+                                                                    )
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.PlayCircleFilled,
+                                                                contentDescription = reel.reelTitleHindi,
+                                                                tint = BrightGold,
+                                                                modifier = Modifier.size(30.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .align(Alignment.BottomCenter)
+                                                            .background(Color.Black.copy(alpha = 0.58f))
+                                                            .padding(horizontal = 5.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Column {
+                                                            Text(
+                                                                text = reel.reelTitleHindi.ifBlank { "रील" },
+                                                                color = Color.White,
+                                                                fontSize = 9.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "▶ ${reel.viewsCount} • ♥ ${reel.likesCount}",
+                                                                color = BrightGold,
+                                                                fontSize = 8.5.sp,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
                             }
-                            items(pagePosts, key = { "pro_post_${it.id}" }) { post ->
-                                Surface(
-                                    color = CardPureWhite,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, WarmSandBorder),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+
+                            // 3-Column Posts Grid
+                            if (pagePosts.isNotEmpty()) {
+                                val postRows = pagePosts.chunked(3)
+                                items(postRows.size, key = { idx -> "pro_post_grid_row_$idx" }) { rowIndex ->
+                                    val rowItems = postRows[rowIndex]
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("public_page_posts_grid_row_$rowIndex"),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        if (post.bannerTitleHindi.isNotBlank()) {
-                                            Text(
-                                                text = post.bannerTitleHindi,
-                                                color = RoyalMaroon,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.sp
-                                            )
+                                        rowItems.forEach { post ->
+                                            val previewUrl = post.mediaUrl.takeIf { it.isNotBlank() }
+                                            Surface(
+                                                color = CardPureWhite,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, WarmSandBorder),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(0.9f)
+                                                    .testTag("public_page_post_grid_item_${post.id}")
+                                            ) {
+                                                Box(modifier = Modifier.fillMaxSize()) {
+                                                    if (previewUrl != null) {
+                                                        AsyncImage(
+                                                            model = previewUrl,
+                                                            contentDescription = post.bannerTitleHindi.ifBlank { post.captionHindi },
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .background(SoftGoldCream)
+                                                                .padding(6.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text(
+                                                                text = post.bannerTitleHindi.ifBlank { post.captionHindi },
+                                                                color = RoyalMaroon,
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                textAlign = TextAlign.Center,
+                                                                maxLines = 4,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .align(Alignment.BottomCenter)
+                                                            .background(Color.Black.copy(alpha = 0.55f))
+                                                            .padding(horizontal = 5.dp, vertical = 3.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "♥ ${post.likesCount} • ${post.viewsCount}",
+                                                            color = Color.White,
+                                                            fontSize = 8.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
-                                        Text(
-                                            text = post.captionHindi,
-                                            color = TextDarkBrown,
-                                            fontSize = 12.sp,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${post.timeAgo} • ${post.likesCount} लाइक्स • ${post.viewsCount} व्यूज़",
-                                            color = TextMutedBrown,
-                                            fontSize = 10.5.sp
-                                        )
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
                                 }
                             }
@@ -8848,10 +9156,10 @@ fun OfficialAppPublicPageModalDialog(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             Text(
-                                                text = OFFICIAL_APP_DISPLAY_NAME,
+                                                text = "Oad Rajput Samaj App ($OFFICIAL_APP_USERNAME) - Adhikarik Ghoshna",
                                                 color = Color(0xFF0D47A1),
                                                 fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 16.sp
+                                                fontSize = 14.5.sp
                                             )
                                             MemberVerificationBadge(
                                                 isSuperAdmin = false,
@@ -8860,13 +9168,13 @@ fun OfficialAppPublicPageModalDialog(
                                             )
                                         }
                                         Text(
-                                            text = OFFICIAL_APP_USERNAME,
+                                            text = "Adhikarik Ghoshna • $OFFICIAL_APP_USERNAME",
                                             color = Color(0xFF1565C0),
-                                            fontSize = 12.5.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "सत्यापित आधिकारिक घोषणा पेज",
+                                            text = "Satyapit Adhikarik Page",
                                             color = EmeraldVerified,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold

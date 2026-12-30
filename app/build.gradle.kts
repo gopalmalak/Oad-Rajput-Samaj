@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.oadrajputsamaj.kxmzpq"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 51
-    versionName = System.getenv("VERSION_NAME") ?: "1.0.51"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 52
+    versionName = System.getenv("VERSION_NAME") ?: "1.0.52"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
@@ -144,7 +144,9 @@ dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
+  // Android 15 Edge-to-Edge ke liye latest stable activity-compose aur activity-ktx
   implementation(libs.androidx.activity.compose)
+  implementation(libs.androidx.activity.ktx)
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)

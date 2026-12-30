@@ -1393,6 +1393,7 @@ fun OadRajputSamajAppRoot(
                             onOpenBlueTickSubscription = {
                                 samajViewModel.setShowBlueTickSubscriptionDialog(true)
                             },
+                            onTogglePublishAsProfessionalPage = samajViewModel::setPublishAsProfessionalPage,
                             onDeleteAccountAndData = samajViewModel::deleteCurrentUserAccountAndData
                         )
                     }
@@ -1512,6 +1513,9 @@ fun OadRajputSamajAppRoot(
     if (showCreateContentSheet) {
         CreateContentBottomSheet(
             currentUser = uiState.currentUser,
+            myProfessionalPage = uiState.myProfessionalPage,
+            publishAsProfessionalPage = uiState.publishAsProfessionalPage,
+            onTogglePublishAsProfessionalPage = samajViewModel::setPublishAsProfessionalPage,
             isUploadingReel = uiState.isUploadingReel,
             reelUploadProgress = uiState.reelUploadProgress,
             reelUploadError = uiState.reelUploadError,

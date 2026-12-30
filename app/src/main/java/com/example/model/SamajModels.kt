@@ -1853,6 +1853,8 @@ data class CreatorMonetizationState(
     val creatorTotalReach: Long = 0L,
     val creatorTotalReelViews: Long = 0L,
     val creatorValidMonetizedViews: Long = 0L,
+    // Reels watch time tracking (seconds mein)
+    val creatorTotalWatchTimeSeconds: Long = 0L,
     val creatorMonetizationStatus: MonetizationStatus = MonetizationStatus.LOCKED,
     val creatorMonetizationRequestId: String = "",
     val creatorMonetizationSubmittedAtMillis: Long = 0L,

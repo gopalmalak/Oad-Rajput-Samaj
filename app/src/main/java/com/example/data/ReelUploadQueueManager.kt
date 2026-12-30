@@ -44,6 +44,9 @@ data class PendingReelUploadItem(
     val isPinnedTop: Boolean = false,
     val authorName: String = "",
     val authorLocation: String = "",
+    val authorType: String = "PERSONAL",
+    val proPageHandle: String = "",
+    val authorAvatarUrl: String = "",
     val avatarStyleId: Int = 0,
     val title: String = "",
     val caption: String = "",
@@ -92,6 +95,9 @@ data class PendingReelUploadItem(
         put("isPinnedTop", isPinnedTop)
         put("authorName", authorName)
         put("authorLocation", authorLocation)
+        put("authorType", authorType)
+        put("proPageHandle", proPageHandle)
+        put("authorAvatarUrl", authorAvatarUrl)
         put("avatarStyleId", avatarStyleId)
         put("title", title)
         put("caption", caption)
@@ -130,6 +136,9 @@ data class PendingReelUploadItem(
                 isPinnedTop = obj.optBoolean("isPinnedTop", false),
                 authorName = obj.optString("authorName"),
                 authorLocation = obj.optString("authorLocation"),
+                authorType = obj.optString("authorType", "PERSONAL").ifBlank { "PERSONAL" },
+                proPageHandle = obj.optString("proPageHandle"),
+                authorAvatarUrl = obj.optString("authorAvatarUrl"),
                 avatarStyleId = obj.optInt("avatarStyleId", 0),
                 title = obj.optString("title"),
                 caption = obj.optString("caption"),
@@ -202,13 +211,21 @@ object ReelUploadQueueManager {
      */
     fun getConfiguredStorage(): FirebaseStorage {
         val defaultStorage = FirebaseStorage.getInstance()
-        val defaultBucket = runCatching { defaultStorage.reference.bucket }.getOrNull().orEmpty().trim()
+        val defaultBucket = runCatching { defaultStorage.reference.bucket }
+            .getOrNull()
+            .orEmpty()
+            .trim()
+            .removePrefix("gs://")
+            .trimEnd('/')
         if (defaultBucket.equals(EXPECTED_STORAGE_BUCKET, ignoreCase = true)) {
+            Log.i(TAG, "Storage bucket confirmed: gs://$EXPECTED_STORAGE_BUCKET")
             return defaultStorage.apply { maxUploadRetryTimeMillis = 180_000L }
         }
         return runCatching {
-            FirebaseStorage.getInstance("gs://$EXPECTED_STORAGE_BUCKET")
+            val forced = FirebaseStorage.getInstance("gs://$EXPECTED_STORAGE_BUCKET")
                 .apply { maxUploadRetryTimeMillis = 180_000L }
+            Log.i(TAG, "Storage bucket forced to expected: gs://${forced.reference.bucket} (default was=$defaultBucket)")
+            forced
         }.onFailure { err ->
             Log.w(TAG, "Storage bucket override fallback (expected=$EXPECTED_STORAGE_BUCKET, default=$defaultBucket): ${err.message}")
         }.getOrDefault(defaultStorage.apply { maxUploadRetryTimeMillis = 180_000L })
@@ -316,7 +333,18 @@ object ReelUploadQueueManager {
     }
 
     /**
-     * क्या यह फ़ाइल ऐप के सुरक्षित रील फ़ोल्डर (filesDir/reel_uploads/ या पुराना cacheDir/reels/) में है?
+     * Strictly verify karein ki file durable folder filesDir/reel_uploads/ mein hi hai.
+     */
+    fun isInsideDurableReelUploadsDir(context: Context, file: File): Boolean {
+        return runCatching {
+            val canonical = file.canonicalFile
+            val durableRoot = File(context.applicationContext.filesDir, PENDING_REELS_DIR_NAME).canonicalFile
+            canonical.path.startsWith(durableRoot.path + File.separator)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Kya yeh file app ke surakshit reel folder (filesDir/reel_uploads/ ya purana cacheDir/reels/) mein hai?
      */
     fun isInsideManagedReelsDir(context: Context, file: File): Boolean {
         return runCatching {
@@ -368,14 +396,17 @@ object ReelUploadQueueManager {
             else -> "mp4"
         }
 
+        // StorageException -13010 se bachne ke liye har picked video ko filesDir/reel_uploads/<uploadId>.mp4 mein stage karein
         val resolvedUploadId = uploadId?.trim().takeIf { !it.isNullOrBlank() }
             ?: "reel_${System.currentTimeMillis()}"
-        val destFile = getStagingFileForUpload(appContext, resolvedUploadId, ext)
-        // यदि वही फाइल पहले ही सही से स्टैज्ड है तो उसे दोबारा न लिखें
+        val destFile = getStagingFileForUpload(appContext, resolvedUploadId, "mp4")
+        // Agar wahi durable file pehle se staged aur non-empty hai to dobara copy na karein
         if (sourceUri.scheme.equals("file", ignoreCase = true) &&
             sourceUri.path?.let { runCatching { File(it).canonicalPath == destFile.canonicalPath }.getOrDefault(false) } == true &&
+            isInsideDurableReelUploadsDir(appContext, destFile) &&
             destFile.exists() && destFile.length() > 0L
         ) {
+            Log.i(TAG, "Reusing verified staged reel: uploadId=$resolvedUploadId path=${destFile.absolutePath} bytes=${destFile.length()}")
             return@runCatching destFile to resolvedMime
         }
 
@@ -653,6 +684,14 @@ object ReelUploadQueueManager {
                 val isFingerprintMatch = itemFp.isNotBlank() && itemFp == draftFingerprint(normOwner, normTitle, normCaption)
                 val isTsMatch = itemTsKey.isNotBlank() && itemTsKey in targetTimeKeys
                 val isMissingFile = !item.hasValidLocalFile(appContext)
+                // Upload success ya auth-reset par usi owner ke purane -13010 / -13020 / missing-file Retry cards saaf karein
+                val isOwnerStaleFailure = clearOwnerStaleFailures &&
+                    normOwner.isNotBlank() &&
+                    item.ownerUid == normOwner &&
+                    item.status == ReelUploadStatus.FAILED &&
+                    (isStaleMissingFileError(item.errorMessage) ||
+                        item.errorMessage?.contains("-13010", ignoreCase = true) == true ||
+                        item.errorMessage?.contains("-13020", ignoreCase = true) == true)
                 val isActiveNow = isUploadActive(item.id)
 
                 val shouldRemove = !isActiveNow && (
@@ -663,7 +702,8 @@ object ReelUploadQueueManager {
                     isDraftFpMatch ||
                     isFingerprintMatch ||
                     isTsMatch ||
-                    isMissingFile
+                    isMissingFile ||
+                    isOwnerStaleFailure
                 )
 
                 if (shouldRemove) {
