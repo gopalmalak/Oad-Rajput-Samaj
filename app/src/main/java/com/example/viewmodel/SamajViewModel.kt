@@ -3208,7 +3208,7 @@ class SamajViewModel : ViewModel() {
                 // Direct, WorkManager ya Retry — kisi bhi reel upload ke safal hote hi UI reset aur reel feed refresh chalayein
                 com.example.data.ReelUploadQueueManager.lastCompletionEventFlow.collect { event ->
                     if (event != null) {
-                        resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                        resetReelUploadUiState(statusBanner = "रील सफलतापूर्वक अपलोड हो गई!")
                         refreshReelFromFirestore(event.uploadId)
                         com.example.data.ReelUploadQueueManager.consumeCompletionEvent()
                     }
@@ -7883,6 +7883,8 @@ class SamajViewModel : ViewModel() {
                 currentBanner.contains("Storage अपलोड फेल", ignoreCase = true) ||
                 currentBanner.contains("(E3)", ignoreCase = true) ||
                 currentBanner.contains("Session expire", ignoreCase = true) ||
+                currentBanner.contains("लॉगिन सत्र", ignoreCase = true) ||
+                currentBanner.contains("सत्र रीफ़्रेश", ignoreCase = true) ||
                 currentBanner.contains("Retry", ignoreCase = true)
             state.copy(
                 adMobMedia = state.adMobMedia.copy(
@@ -7996,9 +7998,9 @@ class SamajViewModel : ViewModel() {
         val preAuthUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
         val uid = preAuthUser?.uid?.trim().orEmpty()
         if (preAuthUser == null || uid.isBlank()) {
-            val authMsg = "🔐 Login/session expire ho gaya hai. Reel upload karne ke liye kripya dobara sign-in karein."
+            val authMsg = "🔐 लॉगिन सत्र समाप्त हो गया है। रील अपलोड करने के लिए कृपया दोबारा साइन-इन करें।"
             Log.w("SamajViewModel", "Auth guard (-13020): currentUser null before addNewReel, putFile blocked.")
-            // Purana -13010/-13020 Retry banner reset karke seedha login prompt dikhayein
+            // Purana -13010/-13020 Retry banner reset karke seedha Devnagari login prompt dikhayein
             resetReelUploadUiState(statusBanner = authMsg)
             onUploadFailure(authMsg)
             return
@@ -8372,7 +8374,7 @@ class SamajViewModel : ViewModel() {
                             )
                             refreshReelFromFirestore(reelId)
                             _uiState.update { st -> st.copy(currentTab = MainTab.REELS, feedContent = st.feedContent.copy(focusedReelId = reelId)) }
-                            resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                            resetReelUploadUiState(statusBanner = "रील सफलतापूर्वक अपलोड हो गई!")
                             onUploadSuccess(reelId)
                             return@launch
                         }
@@ -8417,21 +8419,24 @@ class SamajViewModel : ViewModel() {
                                 "वीडियो की स्थानीय फ़ाइल उपलब्ध नहीं है या खाली है। (E2)"
                             )
                         }
-                        // -13020 Auth Guard: putFile() se turant pehle currentUser aur getIdToken(false) verify karein
+                        // -13020 Auth Guard: putFile() se turant pehle currentUser, getIdToken(false) aur silent getIdToken(true) verify karein
                         val uploadAuthUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
                         if (uploadAuthUser == null) {
                             Log.w("SamajViewModel", "Auth guard (-13020): currentUser null right before putFile, uploadId=$reelId")
                             throw ReelUploadStageException(
                                 "AUTH_13020",
-                                "🔐 Login/session expire ho gaya hai. Reel upload karne ke liye kripya dobara sign-in karein."
+                                "🔐 लॉगिन सत्र समाप्त हो गया है। रील अपलोड करने के लिए कृपया दोबारा साइन-इन करें।"
                             )
                         }
-                        val verifiedIdToken = runCatching { uploadAuthUser.getIdToken(false).await().token }.getOrNull()
+                        var verifiedIdToken = runCatching { uploadAuthUser.getIdToken(false).await().token }.getOrNull()
                         if (verifiedIdToken.isNullOrBlank()) {
-                            Log.w("SamajViewModel", "Auth guard (-13020): getIdToken(false) empty/failed right before putFile, uploadId=$reelId")
+                            verifiedIdToken = runCatching { uploadAuthUser.getIdToken(true).await().token }.getOrNull()
+                        }
+                        if (verifiedIdToken.isNullOrBlank()) {
+                            Log.w("SamajViewModel", "Auth guard (-13020): token refresh failed right before putFile, uploadId=$reelId")
                             throw ReelUploadStageException(
                                 "AUTH_13020",
-                                "🔐 Session refresh nahi ho saka. Reel upload karne ke liye kripya dobara sign-in karein."
+                                "🔐 सत्र रीफ़्रेश नहीं हो सका। रील अपलोड करने के लिए कृपया दोबारा साइन-इन करें।"
                             )
                         }
                         val uploadTask = videoRef.putFile(uploadUri, metadata)
@@ -8622,7 +8627,7 @@ class SamajViewModel : ViewModel() {
                             reelUploadStatusLabel = "",
                             pendingRetryCount = 0
                         ),
-                        statusBannerMessage = "Reel safaltapoorvak upload ho gayi"
+                        statusBannerMessage = "रील सफलतापूर्वक अपलोड हो गई!"
                     )
                 }
                 uploadSucceeded = true
@@ -8641,7 +8646,7 @@ class SamajViewModel : ViewModel() {
                         emitCompletionEvent = true
                     )
                 }
-                resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                resetReelUploadUiState(statusBanner = "रील सफलतापूर्वक अपलोड हो गई!")
                 onUploadSuccess(reelId)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -8707,7 +8712,7 @@ class SamajViewModel : ViewModel() {
                         }
                         refreshReelFromFirestore(reelId)
                         _uiState.update { st -> st.copy(currentTab = MainTab.REELS, feedContent = st.feedContent.copy(focusedReelId = reelId)) }
-                        resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                        resetReelUploadUiState(statusBanner = "रील सफलतापूर्वक अपलोड हो गई!")
                         onUploadSuccess(reelId)
                         return@launch
                     }
@@ -8718,7 +8723,7 @@ class SamajViewModel : ViewModel() {
                     t.cause?.message?.contains("-13020") == true ||
                     (t is ReelUploadStageException && t.errorCode == "AUTH_13020")
                 if (isAuth13020) {
-                    val authMsg = "🔐 Login/session expire ho gaya hai. Reel upload karne ke liye kripya dobara sign-in karein."
+                    val authMsg = "🔐 लॉगिन सत्र समाप्त हो गया है। रील अपलोड करने के लिए कृपया दोबारा साइन-इन करें।"
                     Log.w("SamajViewModel", "Auth guard (-13020): clearing stale Retry banner for uploadId=$reelId")
                     queuedItemId?.let { qId ->
                         appContextRef?.let { ctx ->
@@ -13794,7 +13799,7 @@ class SamajViewModel : ViewModel() {
                 it.copy(
                     monetization = it.monetization.copy(
                         uiFlags = it.monetization.uiFlags.copy(
-                            monetizationErrorMessage = "Monetization ON karne ke liye ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} followers aur ${formatMetricCount(metrics.effectiveViewsTarget)} valid reel views ya ${formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds)} watch time poora karein."
+                            monetizationErrorMessage = "मोनेटाइज़ेशन ऑन करने के लिए ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} फ़ॉलोअर्स और ${formatMetricCount(metrics.effectiveViewsTarget)} वैध रील व्यूज़ या ${formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds)} वॉच टाइम पूरा करें।"
                         )
                     )
                 )
@@ -17619,12 +17624,12 @@ class SamajViewModel : ViewModel() {
                                 emitCompletionEvent = true
                             )
                             refreshReelFromFirestore(reelId)
-                            resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                            resetReelUploadUiState(statusBanner = "रील सफलतापूर्वक अपलोड हो गई!")
                             _uiState.update { state ->
                                 state.copy(
                                     adminControl = state.adminControl.copy(
                                         isPublishingOfficialAnnouncement = false,
-                                        officialAnnouncementStatusMessage = "Reel safaltapoorvak upload ho gayi",
+                                        officialAnnouncementStatusMessage = "रील सफलतापूर्वक अपलोड हो गई!",
                                         officialAnnouncementErrorMessage = null
                                     )
                                 )
@@ -17907,12 +17912,12 @@ class SamajViewModel : ViewModel() {
                         emitCompletionEvent = true
                     )
                     refreshReelFromFirestore(reelId)
-                    resetReelUploadUiState(statusBanner = "Reel safaltapoorvak upload ho gayi")
+                    resetReelUploadUiState(statusBanner = "रील सफलतापूर्वक अपलोड हो गई!")
                     _uiState.update { state ->
                         state.copy(
                             adminControl = state.adminControl.copy(
                                 isPublishingOfficialAnnouncement = false,
-                                officialAnnouncementStatusMessage = "Reel safaltapoorvak upload ho gayi",
+                                officialAnnouncementStatusMessage = "रील सफलतापूर्वक अपलोड हो गई!",
                                 officialAnnouncementErrorMessage = null
                             )
                         )

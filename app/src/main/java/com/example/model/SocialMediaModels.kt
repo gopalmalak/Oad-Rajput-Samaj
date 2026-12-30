@@ -313,9 +313,9 @@ data class CreatorMetrics(
             val remaining = formatWatchTimeLabel(watchTimeRemainingSeconds)
             val target = formatWatchTimeLabel(effectiveWatchTimeTargetSeconds)
             return if (isWatchTimeTargetMet) {
-                "Poora hua: $done watch time • Shesh: 0 — $target ka target complete! ✅"
+                "पूर्ण: $done वॉच टाइम • शेष: 0 — $target का लक्ष्य पूर्ण! ✅"
             } else {
-                "Poora hua: $done • Shesh: $remaining — Valid Views ya $target watch time poora karein"
+                "पूर्ण: $done • शेष: $remaining — वैध व्यूज़ या $target वॉच टाइम पूरा करें"
             }
         }
 }

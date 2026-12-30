@@ -46,8 +46,8 @@ jobs:
 
       - name: Build and Sign AAB
         env:
-          VERSION_CODE: 51
-          VERSION_NAME: "1.0.51"
+          VERSION_CODE: 52
+          VERSION_NAME: "1.0.52"
         run: |
           ./gradlew :app:bundleRelease --stacktrace
 
@@ -55,8 +55,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-aab
-          name: "Latest Signed Production AAB (v1.0.51)"
-          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.51, Code 51)."
+          name: "Latest Signed Production AAB (v1.0.52)"
+          body: "Automated signed production AAB build for Oad Rajput Samaj (Version 1.0.52, Code 52)."
           files: |
             app/build/outputs/bundle/release/*.aab
             app/build/outputs/mapping/release/mapping.txt

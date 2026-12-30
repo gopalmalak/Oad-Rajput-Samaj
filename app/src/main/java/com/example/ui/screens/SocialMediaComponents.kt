@@ -1981,12 +1981,16 @@ fun SocialTimelinePostCard(
         val cleanBannerTitle = remember(post.bannerTitleHindi) {
             com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerTitleHindi)
         }
-        // Official post par purana district/location "se sajha kiya gaya" subtitle kabhi na dikhe
+        // Official, Professional aur Personal sabhi cards se purana "से साझा किया गया" extra text hatayein
         val cleanBannerSubtitle = remember(post.bannerSubtitleHindi, isOfficialPost, isProPost) {
             val raw = com.example.ui.components.MediaTextSanitizer.sanitizeHumanText(post.bannerSubtitleHindi)
+            val hasSharedSuffix = raw.contains("से साझा किया गया") || raw.contains("se sajha kiya gaya", ignoreCase = true)
             when {
-                isOfficialPost && (raw.contains("से साझा किया गया") || raw.contains("se sajha kiya gaya", ignoreCase = true)) -> ""
-                isProPost && (raw.contains("से साझा किया गया") || raw.contains("se sajha kiya gaya", ignoreCase = true)) -> ""
+                (isOfficialPost || isProPost) && hasSharedSuffix -> ""
+                hasSharedSuffix -> raw
+                    .replace("से साझा किया गया", "")
+                    .replace("se sajha kiya gaya", "", ignoreCase = true)
+                    .trim(' ', '-', '•', ',', '|')
                 else -> raw
             }
         }
@@ -4583,13 +4587,13 @@ fun CreatorDashboardCard(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Turn ON Monetization • UNLOCKED ✅",
+                                            text = "मोनेटाइज़ेशन ऑन करें • अनलॉक ✅",
                                             color = PrivacyGreen,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 13.sp
                                         )
                                         Text(
-                                            text = "Followers aur Valid Views / Watch Time target poora ho gaya hai. Toggle ON karke apply karein.",
+                                            text = "फ़ॉलोअर्स और वैध व्यूज़ / वॉच टाइम लक्ष्य पूरा हो गया है। टॉगल ऑन करके आवेदन करें।",
                                             color = TextDarkBrown,
                                             fontSize = 11.sp,
                                             lineHeight = 14.sp
@@ -4674,9 +4678,9 @@ fun CreatorDashboardCard(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = if (isUnlocked) {
-                                        "Turn ON Monetization (मोनेटाइज़ेशन ऑन करें)"
+                                        "मोनेटाइज़ेशन ऑन करें (Turn ON)"
                                     } else {
-                                        "Turn ON Monetization (लॉक — लक्ष्य पूरा करें)"
+                                        "मोनेटाइज़ेशन बंद (लक्ष्य पूरा करें)"
                                     },
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp
@@ -4686,7 +4690,7 @@ fun CreatorDashboardCard(
 
                         if (!isUnlocked) {
                             Text(
-                                text = "🔒 Yeh button/toggle tabhi unlock hoga jab ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} followers aur ${formatMetricCount(metrics.effectiveViewsTarget)} valid reel views ya ${formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds)} watch time criteria poora ho jayega.",
+                                text = "🔒 यह बटन/टॉगल तभी अनलॉक होगा जब ${formatMetricCount(metrics.effectiveFollowersTarget.toLong())} फ़ॉलोअर्स और ${formatMetricCount(metrics.effectiveViewsTarget)} वैध रील व्यूज़ या ${formatWatchTimeLabel(metrics.effectiveWatchTimeTargetSeconds)} वॉच टाइम लक्ष्य पूरा हो जाएगा।",
                                 fontSize = 11.sp,
                                 color = TextMutedBrown,
                                 textAlign = TextAlign.Center,

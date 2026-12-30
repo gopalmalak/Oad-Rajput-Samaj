@@ -746,19 +746,22 @@ class FirebaseSamajRepository(context: Context) {
                 if (checkFile != null && (!checkFile.exists() || checkFile.length() <= 0L)) {
                     throw java.io.FileNotFoundException("Staged file missing ya empty hai, putFile call radd: ${checkFile.absolutePath}")
                 }
-                // -13020 Auth Guard: putFile() se pehle FirebaseAuth currentUser aur getIdToken(false) verify karein
+                // -13020 Auth Guard: putFile() se pehle currentUser aur getIdToken(false) + silent refresh verify karein
                 val authUser = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
                 if (authUser == null) {
                     Log.w("FirebaseSamajRepo", "Auth guard (-13020): currentUser null, putFile skipped for uploadId=$uploadObjId")
                     return Result.failure(
-                        IllegalStateException("Login/session expire ho gaya hai. Kripya dobara sign-in karein (-13020).")
+                        IllegalStateException("लॉगिन सत्र समाप्त हो गया है। रील अपलोड करने के लिए कृपया दोबारा साइन-इन करें। (-13020)")
                     )
                 }
-                val idToken = runCatching { authUser.getIdToken(false).await().token }.getOrNull()
+                var idToken = runCatching { authUser.getIdToken(false).await().token }.getOrNull()
                 if (idToken.isNullOrBlank()) {
-                    Log.w("FirebaseSamajRepo", "Auth guard (-13020): getIdToken(false) empty/failed, putFile skipped for uploadId=$uploadObjId")
+                    idToken = runCatching { authUser.getIdToken(true).await().token }.getOrNull()
+                }
+                if (idToken.isNullOrBlank()) {
+                    Log.w("FirebaseSamajRepo", "Auth guard (-13020): token refresh failed, putFile skipped for uploadId=$uploadObjId")
                     return Result.failure(
-                        IllegalStateException("Session refresh nahi ho saka. Kripya dobara sign-in karein (-13020).")
+                        IllegalStateException("सत्र रीफ़्रेश नहीं हो सका। कृपया दोबारा साइन-इन करें। (-13020)")
                     )
                 }
                 val uploadSnap = storageRef.putFile(uploadSourceUri, metadata).await()

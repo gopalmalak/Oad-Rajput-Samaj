@@ -1584,14 +1584,14 @@ fun OadRajputSamajAppRoot(
                     mediaUri = mediaUri,
                     creativeOverlay = creativeOverlay,
                     onUploadSuccess = { reelId ->
-                        samajViewModel.resetReelUploadUiState("Reel safaltapoorvak upload ho gayi")
+                        samajViewModel.resetReelUploadUiState("रील सफलतापूर्वक अपलोड हो गई!")
                         showCreateContentSheet = false
                         showDedicatedStoriesInReelsTab = false
                         samajViewModel.keepLiveAppOnReelsTab(reelId)
                         // रील अपलोड पूर्ण होने का साफ़ Toast संदेश दिखाएँ
                         android.widget.Toast.makeText(
                             context,
-                            "Reel safaltapoorvak upload ho gayi",
+                            "रील सफलतापूर्वक अपलोड हो गई!",
                             android.widget.Toast.LENGTH_SHORT
                         ).show()
                         SamajApplication.releaseMemoryCaches(context, clearAds = false)

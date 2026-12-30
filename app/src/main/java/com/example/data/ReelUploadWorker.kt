@@ -120,13 +120,21 @@ class ReelUploadWorker(
                 )
                 return@withContext Result.failure()
             }
-            val idToken = runCatching { authUser.getIdToken(false).await().token }.getOrNull()
+            // -13020 Auth Guard: getIdToken(false) aur zaroorat par silent getIdToken(true) refresh try karein
+            var idToken = runCatching { authUser.getIdToken(false).await().token }.getOrNull()
             if (idToken.isNullOrBlank()) {
-                Log.w(TAG, "Auth guard (-13020): getIdToken(false) empty/failed, putFile skipped for uploadId=$uploadId")
-                ReelUploadQueueManager.markFailed(
-                    applicationContext,
-                    uploadId,
-                    "Session expire ho gaya hai. Kripya dobara sign-in karein."
+                idToken = runCatching { authUser.getIdToken(true).await().token }.getOrNull()
+            }
+            if (idToken.isNullOrBlank()) {
+                Log.w(TAG, "Auth guard (-13020): token refresh failed, putFile skipped for uploadId=$uploadId")
+                ReelUploadQueueManager.markCompletedAndCleanupMatching(
+                    context = applicationContext,
+                    uploadId = uploadId,
+                    draftId = item.draftId.ifBlank { item.id },
+                    ownerUid = item.ownerUid,
+                    deleteLocalFile = false,
+                    clearOwnerStaleFailures = true,
+                    emitCompletionEvent = false
                 )
                 return@withContext Result.failure()
             }
@@ -384,7 +392,7 @@ class ReelUploadWorker(
                 t.cause?.message?.contains("-13020") == true
             val errMsg = when {
                 isAuth13020 -> {
-                    "Session expire ho gaya hai. Kripya dobara sign-in karein (-13020)."
+                    "लॉगिन सत्र समाप्त हो गया है। कृपया दोबारा साइन-इन करें। (-13020)"
                 }
                 currentStage == "E4" -> {
                     val fsEx = t as? FirebaseFirestoreException ?: t.cause as? FirebaseFirestoreException
