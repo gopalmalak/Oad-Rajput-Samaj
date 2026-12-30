@@ -145,6 +145,7 @@ import com.example.notifications.SamajNotificationHelper
 import com.example.ui.components.AdMobConfig
 import com.example.ui.components.AdMobInterstitialManager
 import com.example.ui.components.SafeAdManager
+import com.example.ui.components.AccountReauthPromptDialog
 import com.example.ui.components.AdminEmailPasswordLoginDialog
 import com.example.ui.components.BannerAdView
 import com.example.ui.components.BioDataGateLoadingScreen
@@ -1517,6 +1518,22 @@ fun OadRajputSamajAppRoot(
                 samajViewModel.toggleLoginScreen(true)
                 samajViewModel.activateSuperAdminLoginOnOtpScreen()
             }
+        )
+    }
+
+    // ACCOUNT DELETION RE-AUTHENTICATION MODAL (FirebaseAuthRecentLoginRequiredException)
+    if (uiState.accountDeletion.showReauthDialog) {
+        AccountReauthPromptDialog(
+            state = uiState.accountDeletion,
+            defaultEmail = uiState.firebaseAuthPhoneOrEmail
+                ?.takeIf { it.contains("@") }
+                ?: "",
+            onReauthWithGoogleIdToken = samajViewModel::reauthenticateWithGoogleIdTokenAndDeleteAccount,
+            onSendPhoneOtp = samajViewModel::sendReauthOtpForAccountDeletion,
+            onVerifyPhoneOtp = samajViewModel::verifyReauthOtpAndDeleteAccount,
+            onReauthWithEmailPassword = samajViewModel::reauthenticateWithEmailPasswordAndDeleteAccount,
+            onError = samajViewModel::setAccountReauthError,
+            onDismiss = samajViewModel::dismissAccountReauthDialog
         )
     }
 

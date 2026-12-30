@@ -87,6 +87,10 @@ import com.example.model.UgcModerationQueueItem
 import com.example.model.WorkType
 import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.AuthCredential
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -96,6 +100,7 @@ import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -108,6 +113,89 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+
+// startAfter cursor pagination ke liye page result wrapper
+data class FirestorePageResult<T>(
+    val items: List<T>,
+    val lastVisible: DocumentSnapshot? = null,
+    val hasMore: Boolean = false,
+    val usedIndexFallback: Boolean = false
+)
+
+// Complete account deletion cleanup ka summary report
+data class AccountDeletionCleanupReport(
+    val deletedPostsCount: Int = 0,
+    val deletedReelsCount: Int = 0,
+    val deletedStorageFilesCount: Int = 0,
+    val deletedCoreDocsCount: Int = 0,
+    val authDeleted: Boolean = false
+)
+
+// Account deletion ke har step ko test aur execute karne ke liye gateway interface
+interface AccountDeletionGateway {
+    suspend fun deleteUserPosts(uid: String): Int
+    suspend fun deleteUserReels(uid: String): Int
+    suspend fun deleteUserStorageMedia(uid: String): Int
+    suspend fun deleteCoreUserDocuments(uid: String): Int
+    suspend fun deleteFirebaseAuthUser(uid: String): Boolean
+}
+
+// Page 1 live stream aur startAfter cursor pages ko bina duplicate merge karne ka helper
+object FirestorePaginationHelper {
+    fun mergePagedPosts(firstPage: List<SocialPost>, extraPages: List<SocialPost>): List<SocialPost> {
+        if (extraPages.isEmpty()) return firstPage
+        if (firstPage.isEmpty()) return extraPages.distinctBy { it.id }
+        val seen = HashSet<String>(firstPage.size + extraPages.size)
+        val merged = ArrayList<SocialPost>(firstPage.size + extraPages.size)
+        for (post in firstPage) {
+            if (post.id.isBlank() || seen.add(post.id)) {
+                merged.add(post)
+            }
+        }
+        for (post in extraPages) {
+            if (post.id.isBlank() || seen.add(post.id)) {
+                merged.add(post)
+            }
+        }
+        return merged
+    }
+
+    fun mergePagedReels(firstPage: List<SocialReel>, extraPages: List<SocialReel>): List<SocialReel> {
+        if (extraPages.isEmpty()) return firstPage
+        if (firstPage.isEmpty()) return extraPages.distinctBy { it.id }
+        val seen = HashSet<String>(firstPage.size + extraPages.size)
+        val merged = ArrayList<SocialReel>(firstPage.size + extraPages.size)
+        for (reel in firstPage) {
+            if (reel.id.isBlank() || seen.add(reel.id)) {
+                merged.add(reel)
+            }
+        }
+        for (reel in extraPages) {
+            if (reel.id.isBlank() || seen.add(reel.id)) {
+                merged.add(reel)
+            }
+        }
+        return merged
+    }
+
+    fun mergePagedMembers(firstPage: List<SamajMember>, extraPages: List<SamajMember>): List<SamajMember> {
+        if (extraPages.isEmpty()) return firstPage
+        if (firstPage.isEmpty()) return extraPages.distinctBy { it.uid }
+        val seen = HashSet<String>(firstPage.size + extraPages.size)
+        val merged = ArrayList<SamajMember>(firstPage.size + extraPages.size)
+        for (member in firstPage) {
+            if (member.uid.isBlank() || seen.add(member.uid)) {
+                merged.add(member)
+            }
+        }
+        for (member in extraPages) {
+            if (member.uid.isBlank() || seen.add(member.uid)) {
+                merged.add(member)
+            }
+        }
+        return merged
+    }
+}
 
 sealed class AdminPrivilegeCheckResult {
     data class Authorized(
@@ -1726,16 +1814,190 @@ class FirebaseSamajRepository(context: Context) {
         Result.failure(e)
     }
 
-    suspend fun deleteUserAccountData(uid: String): Result<Unit> = try {
-        runCatching { db.collection("users").document(uid).delete().await() }
-        runCatching { db.collection("members").document(uid).delete().await() }
-        runCatching { db.collection("blood_donors").document(uid).delete().await() }
-        Result.success(Unit)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "users/$uid")
-        Result.failure(e)
+    private suspend fun deleteStorageUrlSafely(storage: FirebaseStorage, url: String): Int {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true) &&
+            !cleanUrl.startsWith("gs://", ignoreCase = true)
+        ) {
+            return 0
+        }
+        val isFirebaseStorageUrl = cleanUrl.contains("firebasestorage", ignoreCase = true) ||
+            cleanUrl.startsWith("gs://${ReelUploadQueueManager.EXPECTED_STORAGE_BUCKET}", ignoreCase = true)
+        if (!isFirebaseStorageUrl) return 0
+        return try {
+            storage.getReferenceFromUrl(cleanUrl).delete().await()
+            1
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "Storage URL delete skipped ($cleanUrl): ${e.message}")
+            0
+        }
+    }
+
+    private suspend fun deleteStoragePrefixRecursively(prefixRef: StorageReference): Int {
+        var deletedCount = 0
+        val listResult = try {
+            prefixRef.listAll().await()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "Storage listAll skipped (${prefixRef.path}): ${e.message}")
+            return 0
+        }
+        for (item in listResult.items) {
+            try {
+                item.delete().await()
+                deletedCount++
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                Log.w("FirebaseSamajRepo", "Storage item delete skipped (${item.path}): ${e.message}")
+            }
+        }
+        for (subPrefix in listResult.prefixes) {
+            deletedCount += deleteStoragePrefixRecursively(subPrefix)
+        }
+        return deletedCount
+    }
+
+    private suspend fun batchDeleteDocRefs(refs: List<DocumentReference>): Int {
+        if (refs.isEmpty()) return 0
+        var deleted = 0
+        for (chunk in refs.chunked(450)) {
+            val batch = db.batch()
+            chunk.forEach { batch.delete(it) }
+            try {
+                batch.commit().await()
+                deleted += chunk.size
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                Log.w("FirebaseSamajRepo", "Batch delete fallback per-doc due to: ${e.message}")
+                for (ref in chunk) {
+                    try {
+                        ref.delete().await()
+                        deleted++
+                    } catch (innerC: CancellationException) {
+                        throw innerC
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        return deleted
+    }
+
+    suspend fun executeAccountDeletionWithGateway(
+        uid: String,
+        gateway: AccountDeletionGateway
+    ): Result<AccountDeletionCleanupReport> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("UID रिक्त है"))
+        }
+        return try {
+            // Firestore aur Storage cleanup hamesha FirebaseAuth.delete() se pehle chalayein
+            // kyunki auth delete ke baad owner rules writes/deletes block kar dengi
+            val postsDeleted = gateway.deleteUserPosts(cleanUid)
+            val reelsDeleted = gateway.deleteUserReels(cleanUid)
+            val storageDeleted = gateway.deleteUserStorageMedia(cleanUid)
+            val coreDocsDeleted = gateway.deleteCoreUserDocuments(cleanUid)
+            val authDeleted = gateway.deleteFirebaseAuthUser(cleanUid)
+            Result.success(
+                AccountDeletionCleanupReport(
+                    deletedPostsCount = postsDeleted,
+                    deletedReelsCount = reelsDeleted,
+                    deletedStorageFilesCount = storageDeleted,
+                    deletedCoreDocsCount = coreDocsDeleted,
+                    authDeleted = authDeleted
+                )
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (reauthEx: FirebaseAuthRecentLoginRequiredException) {
+            Log.w("FirebaseSamajRepo", "Account delete requires recent login for uid=$cleanUid: ${reauthEx.message}")
+            Result.failure(reauthEx)
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "users/$cleanUid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reauthenticateCurrentUser(credential: AuthCredential): Result<Unit> {
+        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+            ?: return Result.failure(IllegalStateException("उपयोगकर्ता लॉगिन नहीं है।"))
+        return try {
+            user.reauthenticate(credential).await()
+            Result.success(Unit)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            Log.w("FirebaseSamajRepo", "Re-authentication failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserAccountData(uid: String): Result<Unit> {
+        val storage = ReelUploadQueueManager.getConfiguredStorage()
+        val gateway = object : AccountDeletionGateway {
+            override suspend fun deleteUserPosts(uid: String): Int {
+                val snap = runCatching {
+                    db.collection("posts")
+                        .whereEqualTo("ownerUid", uid)
+                        .get()
+                        .await()
+                }.getOrNull() ?: return 0
+                snap.documents.forEach { doc ->
+                    deleteStorageUrlSafely(storage, doc.str("mediaUrl"))
+                }
+                return batchDeleteDocRefs(snap.documents.map { it.reference })
+            }
+
+            override suspend fun deleteUserReels(uid: String): Int {
+                val snap = runCatching {
+                    db.collection("reels")
+                        .whereEqualTo("ownerUid", uid)
+                        .get()
+                        .await()
+                }.getOrNull() ?: return 0
+                snap.documents.forEach { doc ->
+                    deleteStorageUrlSafely(storage, doc.str("videoUrl"))
+                    deleteStorageUrlSafely(storage, doc.str("mediaUrl"))
+                    deleteStorageUrlSafely(storage, doc.str("thumbnailUrl"))
+                }
+                return batchDeleteDocRefs(snap.documents.map { it.reference })
+            }
+
+            override suspend fun deleteUserStorageMedia(uid: String): Int {
+                var totalDeleted = 0
+                totalDeleted += deleteStoragePrefixRecursively(storage.reference.child("reels/$uid"))
+                totalDeleted += deleteStoragePrefixRecursively(storage.reference.child("reels_media/$uid"))
+                return totalDeleted
+            }
+
+            override suspend fun deleteCoreUserDocuments(uid: String): Int {
+                var deleted = 0
+                listOf("users", "members", "blood_donors").forEach { col ->
+                    val ok = runCatching {
+                        db.collection(col).document(uid).delete().await()
+                        true
+                    }.getOrDefault(false)
+                    if (ok) deleted++
+                }
+                return deleted
+            }
+
+            override suspend fun deleteFirebaseAuthUser(uid: String): Boolean {
+                val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+                if (currentUser != null && currentUser.uid == uid) {
+                    currentUser.delete().await()
+                    return true
+                }
+                return false
+            }
+        }
+        return executeAccountDeletionWithGateway(uid, gateway).map { Unit }
     }
 
     data class DirectorySyncedMember(
@@ -1767,23 +2029,61 @@ class FirebaseSamajRepository(context: Context) {
         )
     }
 
-    fun observeDirectoryMembers(limit: Long = DIRECTORY_PAGE_SIZE): Flow<List<SamajMember>> {
+    fun observeDirectoryMembersFirstPage(
+        pageSize: Long = DIRECTORY_PAGE_SIZE
+    ): Flow<FirestorePageResult<SamajMember>> {
         val baseQuery = db.collection("members")
             .whereEqualTo("visibility", "PUBLIC")
-        val query = if (limit > 0L) baseQuery.limit(limit) else baseQuery
+        val query = if (pageSize > 0L) baseQuery.limit(pageSize) else baseQuery
         return query
             .snapshots()
             .map { snapshot ->
-                snapshot.documents.mapNotNull { doc ->
+                val members = snapshot.documents.mapNotNull { doc ->
                     if (!doc.isActiveDirectoryDocument()) null else doc.toSamajMember(fallbackUid = doc.id)
                 }
+                FirestorePageResult(
+                    items = members,
+                    lastVisible = snapshot.documents.lastOrNull(),
+                    hasMore = pageSize > 0L && snapshot.documents.size.toLong() >= pageSize
+                )
             }
             .catch { e ->
                 if (e is CancellationException) throw e
                 FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "members")
-                emit(emptyList())
+                emit(FirestorePageResult(emptyList(), lastVisible = null, hasMore = false))
             }
     }
+
+    suspend fun fetchNextDirectoryMembersPage(
+        lastVisible: DocumentSnapshot,
+        pageSize: Long = DIRECTORY_PAGE_SIZE
+    ): Result<FirestorePageResult<SamajMember>> = try {
+        val safePageSize = pageSize.coerceAtLeast(1L)
+        val snap = db.collection("members")
+            .whereEqualTo("visibility", "PUBLIC")
+            .startAfter(lastVisible)
+            .limit(safePageSize)
+            .get()
+            .await()
+        val members = snap.documents.mapNotNull { doc ->
+            if (!doc.isActiveDirectoryDocument()) null else doc.toSamajMember(fallbackUid = doc.id)
+        }
+        Result.success(
+            FirestorePageResult(
+                items = members,
+                lastVisible = snap.documents.lastOrNull(),
+                hasMore = snap.documents.size.toLong() >= safePageSize
+            )
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "members")
+        Result.failure(e)
+    }
+
+    fun observeDirectoryMembers(limit: Long = DIRECTORY_PAGE_SIZE): Flow<List<SamajMember>> =
+        observeDirectoryMembersFirstPage(pageSize = limit).map { it.items }
 
     fun observeAllUsersForDirectory(): Flow<List<DirectorySyncedMember>> =
         db.collection("users")
@@ -2023,16 +2323,26 @@ class FirebaseSamajRepository(context: Context) {
             .map { it.second }
     }
 
-    fun observePosts(currentUid: String, limit: Long = POSTS_PAGE_SIZE): Flow<List<SocialPost>> {
+    fun observePostsFirstPage(
+        currentUid: String,
+        pageSize: Long = POSTS_PAGE_SIZE
+    ): Flow<FirestorePageResult<SocialPost>> {
         val baseQuery = db.collection("posts")
             .whereEqualTo("visibility", "PUBLIC")
         val indexedQuery = baseQuery.orderBy("createdAt", Query.Direction.DESCENDING)
-            .let { q -> if (limit > 0L) q.limit(limit) else q }
-        val fallbackQuery = if (limit > 0L) baseQuery.limit(limit) else baseQuery
+            .let { q -> if (pageSize > 0L) q.limit(pageSize) else q }
+        val fallbackQuery = if (pageSize > 0L) baseQuery.limit(pageSize) else baseQuery
 
         return indexedQuery
             .snapshots()
-            .map { snap -> mapPostsSnapshot(snap, currentUid) }
+            .map { snap ->
+                FirestorePageResult(
+                    items = mapPostsSnapshot(snap, currentUid),
+                    lastVisible = snap.documents.lastOrNull(),
+                    hasMore = pageSize > 0L && snap.documents.size.toLong() >= pageSize,
+                    usedIndexFallback = false
+                )
+            }
             .catch { e ->
                 if (e is CancellationException) throw e
                 val fsEx = e as? com.google.firebase.firestore.FirebaseFirestoreException
@@ -2040,19 +2350,86 @@ class FirebaseSamajRepository(context: Context) {
                     Log.w("FirebaseSamajRepo", "Posts composite index missing; using index-free fallback query.")
                     emitAll(
                         fallbackQuery.snapshots()
-                            .map { snap -> mapPostsSnapshot(snap, currentUid) }
+                            .map { snap ->
+                                FirestorePageResult(
+                                    items = mapPostsSnapshot(snap, currentUid),
+                                    lastVisible = snap.documents.lastOrNull(),
+                                    hasMore = pageSize > 0L && snap.documents.size.toLong() >= pageSize,
+                                    usedIndexFallback = true
+                                )
+                            }
                             .catch { inner ->
                                 if (inner is CancellationException) throw inner
                                 FirestoreErrorHandler.handleFirestoreError(inner, OperationType.LIST, "posts")
-                                emit(emptyList())
+                                emit(FirestorePageResult(emptyList(), lastVisible = null, hasMore = false, usedIndexFallback = true))
                             }
                     )
                 } else {
                     FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "posts")
-                    emit(emptyList())
+                    emit(FirestorePageResult(emptyList(), lastVisible = null, hasMore = false))
                 }
             }
     }
+
+    suspend fun fetchNextPostsPage(
+        currentUid: String,
+        lastVisible: DocumentSnapshot,
+        pageSize: Long = POSTS_PAGE_SIZE,
+        useIndexFallback: Boolean = false
+    ): Result<FirestorePageResult<SocialPost>> {
+        val safePageSize = pageSize.coerceAtLeast(1L)
+        val baseQuery = db.collection("posts")
+            .whereEqualTo("visibility", "PUBLIC")
+        val indexedQuery = baseQuery
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .startAfter(lastVisible)
+            .limit(safePageSize)
+        val fallbackQuery = baseQuery
+            .startAfter(lastVisible)
+            .limit(safePageSize)
+        return try {
+            val snap = if (useIndexFallback) {
+                fallbackQuery.get().await()
+            } else {
+                indexedQuery.get().await()
+            }
+            Result.success(
+                FirestorePageResult(
+                    items = mapPostsSnapshot(snap, currentUid),
+                    lastVisible = snap.documents.lastOrNull(),
+                    hasMore = snap.documents.size.toLong() >= safePageSize,
+                    usedIndexFallback = useIndexFallback
+                )
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            val fsEx = e as? com.google.firebase.firestore.FirebaseFirestoreException
+            if (!useIndexFallback && fsEx?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                return try {
+                    val snap = fallbackQuery.get().await()
+                    Result.success(
+                        FirestorePageResult(
+                            items = mapPostsSnapshot(snap, currentUid),
+                            lastVisible = snap.documents.lastOrNull(),
+                            hasMore = snap.documents.size.toLong() >= safePageSize,
+                            usedIndexFallback = true
+                        )
+                    )
+                } catch (innerC: CancellationException) {
+                    throw innerC
+                } catch (inner: Exception) {
+                    FirestoreErrorHandler.handleFirestoreError(inner, OperationType.LIST, "posts")
+                    Result.failure(inner)
+                }
+            }
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "posts")
+            Result.failure(e)
+        }
+    }
+
+    fun observePosts(currentUid: String, limit: Long = POSTS_PAGE_SIZE): Flow<List<SocialPost>> =
+        observePostsFirstPage(currentUid = currentUid, pageSize = limit).map { it.items }
 
     suspend fun createPost(
         uid: String,
@@ -2298,16 +2675,26 @@ class FirebaseSamajRepository(context: Context) {
         return runCatching { mapReelDocument(snap, currentUid).second }.getOrNull()
     }
 
-    fun observeReels(currentUid: String, limit: Long = REELS_PAGE_SIZE): Flow<List<SocialReel>> {
+    fun observeReelsFirstPage(
+        currentUid: String,
+        pageSize: Long = REELS_PAGE_SIZE
+    ): Flow<FirestorePageResult<SocialReel>> {
         val baseQuery = db.collection("reels")
             .whereEqualTo("visibility", "PUBLIC")
         val indexedQuery = baseQuery.orderBy("createdAt", Query.Direction.DESCENDING)
-            .let { q -> if (limit > 0L) q.limit(limit) else q }
-        val fallbackQuery = if (limit > 0L) baseQuery.limit(limit) else baseQuery
+            .let { q -> if (pageSize > 0L) q.limit(pageSize) else q }
+        val fallbackQuery = if (pageSize > 0L) baseQuery.limit(pageSize) else baseQuery
 
         return indexedQuery
             .snapshots()
-            .map { snap -> mapReelsSnapshot(snap, currentUid) }
+            .map { snap ->
+                FirestorePageResult(
+                    items = mapReelsSnapshot(snap, currentUid),
+                    lastVisible = snap.documents.lastOrNull(),
+                    hasMore = pageSize > 0L && snap.documents.size.toLong() >= pageSize,
+                    usedIndexFallback = false
+                )
+            }
             .catch { e ->
                 if (e is CancellationException) throw e
                 val fsEx = e as? com.google.firebase.firestore.FirebaseFirestoreException
@@ -2315,19 +2702,86 @@ class FirebaseSamajRepository(context: Context) {
                     Log.w("FirebaseSamajRepo", "Reels composite index missing; using index-free fallback query.")
                     emitAll(
                         fallbackQuery.snapshots()
-                            .map { snap -> mapReelsSnapshot(snap, currentUid) }
+                            .map { snap ->
+                                FirestorePageResult(
+                                    items = mapReelsSnapshot(snap, currentUid),
+                                    lastVisible = snap.documents.lastOrNull(),
+                                    hasMore = pageSize > 0L && snap.documents.size.toLong() >= pageSize,
+                                    usedIndexFallback = true
+                                )
+                            }
                             .catch { inner ->
                                 if (inner is CancellationException) throw inner
                                 FirestoreErrorHandler.handleFirestoreError(inner, OperationType.LIST, "reels")
-                                emit(emptyList())
+                                emit(FirestorePageResult(emptyList(), lastVisible = null, hasMore = false, usedIndexFallback = true))
                             }
                     )
                 } else {
                     FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "reels")
-                    emit(emptyList())
+                    emit(FirestorePageResult(emptyList(), lastVisible = null, hasMore = false))
                 }
             }
     }
+
+    suspend fun fetchNextReelsPage(
+        currentUid: String,
+        lastVisible: DocumentSnapshot,
+        pageSize: Long = REELS_PAGE_SIZE,
+        useIndexFallback: Boolean = false
+    ): Result<FirestorePageResult<SocialReel>> {
+        val safePageSize = pageSize.coerceAtLeast(1L)
+        val baseQuery = db.collection("reels")
+            .whereEqualTo("visibility", "PUBLIC")
+        val indexedQuery = baseQuery
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .startAfter(lastVisible)
+            .limit(safePageSize)
+        val fallbackQuery = baseQuery
+            .startAfter(lastVisible)
+            .limit(safePageSize)
+        return try {
+            val snap = if (useIndexFallback) {
+                fallbackQuery.get().await()
+            } else {
+                indexedQuery.get().await()
+            }
+            Result.success(
+                FirestorePageResult(
+                    items = mapReelsSnapshot(snap, currentUid),
+                    lastVisible = snap.documents.lastOrNull(),
+                    hasMore = snap.documents.size.toLong() >= safePageSize,
+                    usedIndexFallback = useIndexFallback
+                )
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            val fsEx = e as? com.google.firebase.firestore.FirebaseFirestoreException
+            if (!useIndexFallback && fsEx?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                return try {
+                    val snap = fallbackQuery.get().await()
+                    Result.success(
+                        FirestorePageResult(
+                            items = mapReelsSnapshot(snap, currentUid),
+                            lastVisible = snap.documents.lastOrNull(),
+                            hasMore = snap.documents.size.toLong() >= safePageSize,
+                            usedIndexFallback = true
+                        )
+                    )
+                } catch (innerC: CancellationException) {
+                    throw innerC
+                } catch (inner: Exception) {
+                    FirestoreErrorHandler.handleFirestoreError(inner, OperationType.LIST, "reels")
+                    Result.failure(inner)
+                }
+            }
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "reels")
+            Result.failure(e)
+        }
+    }
+
+    fun observeReels(currentUid: String, limit: Long = REELS_PAGE_SIZE): Flow<List<SocialReel>> =
+        observeReelsFirstPage(currentUid = currentUid, pageSize = limit).map { it.items }
 
     suspend fun createReel(
         uid: String,

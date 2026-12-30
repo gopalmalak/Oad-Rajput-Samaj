@@ -162,11 +162,18 @@ fun DirectorySearchScreen(
             border = BorderStroke(1.dp, HeritageGold.copy(alpha = 0.6f))
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                // Search Bar + Filter Toggle + Refresh + Reset
+                // Search input mein 300ms debounce lagane ke liye local debounced state
+                var localSearchText by remember(uiState.searchQuery) { mutableStateOf(uiState.searchQuery) }
+                androidx.compose.runtime.LaunchedEffect(localSearchText) {
+                    if (localSearchText != uiState.searchQuery) {
+                        kotlinx.coroutines.delay(300L)
+                        onSearchQueryChange(localSearchText)
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
-                        value = uiState.searchQuery,
-                        onValueChange = onSearchQueryChange,
+                        value = localSearchText,
+                        onValueChange = { localSearchText = it },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("directory_search_input"),
@@ -384,7 +391,12 @@ fun DirectorySearchScreen(
         val strings = uiState.localizedStrings
         val viewerGender = uiState.currentUser.gender
 
-        val directoryListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        // Directory list scroll position ko restore karne ke liye rememberSaveable aur LazyListState.Saver
+        val directoryListState = androidx.compose.runtime.saveable.rememberSaveable(
+            saver = androidx.compose.foundation.lazy.LazyListState.Saver
+        ) {
+            androidx.compose.foundation.lazy.LazyListState()
+        }
         val shouldLoadMoreMembers by remember(directoryListState, uiState.hasMoreDirectory, uiState.isLoadingMoreDirectory) {
             androidx.compose.runtime.derivedStateOf {
                 if (!uiState.hasMoreDirectory || uiState.isLoadingMoreDirectory) {

@@ -109,12 +109,12 @@ data class PendingReelUploadItem(
     fun resolveSafeLocalFile(context: Context): File? {
         if (localFilePath.isBlank()) return null
         return runCatching {
-            val cacheReelsRoot = File(context.cacheDir, ReelUploadQueueManager.CACHE_REELS_DIR_NAME).canonicalFile
-            val legacyPendingRoot = File(context.filesDir, ReelUploadQueueManager.PENDING_REELS_DIR_NAME).canonicalFile
+            val cacheRoot = context.applicationContext.cacheDir.canonicalFile
+            val filesRoot = context.applicationContext.filesDir.canonicalFile
             val candidate = File(localFilePath).canonicalFile
-            val inCacheReels = candidate.path.startsWith(cacheReelsRoot.path + File.separator)
-            val inLegacyDir = candidate.path.startsWith(legacyPendingRoot.path + File.separator)
-            if (inCacheReels || inLegacyDir) candidate else null
+            val inCache = candidate.path.startsWith(cacheRoot.path)
+            val inFiles = candidate.path.startsWith(filesRoot.path)
+            if (inCache || inFiles) candidate else null
         }.getOrNull()
     }
 

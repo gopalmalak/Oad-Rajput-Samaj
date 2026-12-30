@@ -52,12 +52,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,10 +70,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.R
+import com.example.model.AccountDeletionUiState
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CardPureWhite
@@ -883,8 +899,8 @@ fun AccountDeletionAndPrivacyComplianceCard(
                                 showDeleteConfirmModal = false
                                 Toast.makeText(
                                     context,
-                                    "आपका अकाउंट और व्यक्तिगत डेटा स्थायी रूप से हटा दिया गया है।",
-                                    Toast.LENGTH_LONG
+                                    "आपका अकाउंट व डेटा हटाने की प्रक्रिया शुरू की जा रही है...",
+                                    Toast.LENGTH_SHORT
                                 ).show()
                                 onConfirmDeleteAccountAndData()
                             },
@@ -1249,6 +1265,314 @@ fun NonGovtEntityDisclaimerBanner(
                     color = TextDarkBrown,
                     lineHeight = 14.5.sp
                 )
+            }
+        }
+    }
+}
+
+/**
+ * FirebaseAuthRecentLoginRequiredException aane par user ko clean Re-Authentication prompt dikhata hai,
+ * taaki Google Sign-In, Phone OTP ya Email/Password se dobara verify hokar account delete poora ho sake.
+ */
+@Composable
+fun AccountReauthPromptDialog(
+    state: AccountDeletionUiState,
+    defaultEmail: String = "",
+    onReauthWithGoogleIdToken: (String) -> Unit,
+    onSendPhoneOtp: (phone: String, activity: android.app.Activity?) -> Unit,
+    onVerifyPhoneOtp: (otp: String) -> Unit,
+    onReauthWithEmailPassword: (email: String, password: String) -> Unit,
+    onError: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val activity = remember(context) { KeystoreFingerprintExtractor.findActivity(context) }
+    var phoneInput by remember(state.reauthPhoneInput) {
+        mutableStateOf(state.reauthPhoneInput.filter { it.isDigit() }.takeLast(10))
+    }
+    var otpInput by remember { mutableStateOf("") }
+    var emailInput by remember(defaultEmail) { mutableStateOf(defaultEmail) }
+    var passwordInput by remember { mutableStateOf("") }
+    var isGoogleLaunchBusy by remember { mutableStateOf(false) }
+
+    val hasPasswordProvider = remember(state.providerIds, defaultEmail) {
+        state.providerIds.any { it == "password" } || defaultEmail.isNotBlank()
+    }
+    val hasPhoneProvider = remember(state.providerIds, state.reauthPhoneInput) {
+        state.providerIds.isEmpty() || state.providerIds.any { it == "phone" } || state.reauthPhoneInput.isNotBlank()
+    }
+    val hasGoogleProvider = remember(state.providerIds) {
+        state.providerIds.isEmpty() || state.providerIds.any { it == "google.com" }
+    }
+    val isBusy = state.isReauthenticating || state.isSendingReauthOtp || state.isDeletingAccount || isGoogleLaunchBusy
+
+    Dialog(onDismissRequest = { if (!isBusy) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = CardPureWhite,
+            border = BorderStroke(2.dp, AlertCrimson),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("account_reauth_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Security,
+                        contentDescription = "पुनः प्रमाणीकरण आवश्यक",
+                        tint = AlertCrimson,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "सुरक्षा सत्यापन आवश्यक (Re-Authenticate)",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.5.sp,
+                        color = AlertCrimson
+                    )
+                }
+
+                Text(
+                    text = state.reauthReasonHindi.ifBlank {
+                        "आपका लॉगिन सत्र पुराना हो गया है। अकाउंट स्थायी रूप से डिलीट करने से पहले कृपया अपनी पहचान पुनः सत्यापित करें।"
+                    },
+                    fontSize = 12.5.sp,
+                    color = TextDarkBrown,
+                    lineHeight = 18.sp
+                )
+
+                if (!state.reauthErrorHindi.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFFFFEBEE),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reauth_error_banner")
+                    ) {
+                        Text(
+                            text = state.reauthErrorHindi,
+                            color = AlertCrimson,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (hasGoogleProvider) {
+                    Button(
+                        onClick = {
+                            val clientId = runCatching {
+                                context.getString(R.string.default_web_client_id).trim()
+                            }.getOrDefault("")
+                            if (clientId.isBlank()) {
+                                onError("Google Sign-In कॉन्फ़िगरेशन उपलब्ध नहीं है।")
+                                return@Button
+                            }
+                            isGoogleLaunchBusy = true
+                            val credentialManager = CredentialManager.create(context)
+                            val option = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                            val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
+                            coroutineScope.launch {
+                                try {
+                                    val result = credentialManager.getCredential(activity ?: context, request)
+                                    val credential = result.credential
+                                    if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                                        val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                                        isGoogleLaunchBusy = false
+                                        onReauthWithGoogleIdToken(token)
+                                    } else {
+                                        isGoogleLaunchBusy = false
+                                        onError("Google क्रेडेंशियल सत्यापित नहीं हो सका।")
+                                    }
+                                } catch (c: CancellationException) {
+                                    isGoogleLaunchBusy = false
+                                    throw c
+                                } catch (_: GetCredentialCancellationException) {
+                                    isGoogleLaunchBusy = false
+                                } catch (e: Exception) {
+                                    isGoogleLaunchBusy = false
+                                    onError(e.localizedMessage ?: "Google पुनः सत्यापन विफल रहा।")
+                                }
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reauth_google_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RoyalMaroon)
+                    ) {
+                        Text(
+                            text = "Google से पुनः सत्यापित करें और डिलीट करें",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                if (hasPhoneProvider) {
+                    HorizontalDivider(color = HeritageGold.copy(alpha = 0.5f))
+                    Text(
+                        text = "या मोबाइल OTP द्वारा पुनः सत्यापित करें:",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = RoyalMaroon
+                    )
+                    OutlinedTextField(
+                        value = phoneInput,
+                        onValueChange = { raw -> phoneInput = raw.filter { it.isDigit() }.take(10) },
+                        label = { Text("10-अंकों का मोबाइल नंबर (+91)") },
+                        singleLine = true,
+                        enabled = !isBusy,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reauth_phone_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SaffronPrimary,
+                            unfocusedBorderColor = HeritageGold
+                        )
+                    )
+                    OutlinedButton(
+                        onClick = { onSendPhoneOtp(phoneInput, activity) },
+                        enabled = !isBusy && phoneInput.length == 10,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reauth_send_otp_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.2.dp, SaffronPrimary)
+                    ) {
+                        Text(
+                            text = if (state.isReauthOtpSent) "OTP पुनः भेजें" else "सत्यापन OTP भेजें",
+                            color = DeepSaffron,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (state.isReauthOtpSent || !state.reauthVerificationId.isNullOrBlank()) {
+                        OutlinedTextField(
+                            value = otpInput,
+                            onValueChange = { raw -> otpInput = raw.filter { it.isDigit() }.take(6) },
+                            label = { Text("6-अंकों का OTP दर्ज करें") },
+                            singleLine = true,
+                            enabled = !isBusy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reauth_otp_input")
+                        )
+                        Button(
+                            onClick = { onVerifyPhoneOtp(otpInput) },
+                            enabled = !isBusy && otpInput.length == 6,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("reauth_verify_otp_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson)
+                        ) {
+                            Text(
+                                text = "OTP सत्यापित करें और अकाउंट डिलीट करें",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (hasPasswordProvider) {
+                    HorizontalDivider(color = HeritageGold.copy(alpha = 0.5f))
+                    Text(
+                        text = "ईमेल व पासवर्ड से पुनः सत्यापित करें:",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = RoyalMaroon
+                    )
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        label = { Text("ईमेल") },
+                        singleLine = true,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reauth_email_input")
+                    )
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("पासवर्ड") },
+                        singleLine = true,
+                        enabled = !isBusy,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reauth_password_input")
+                    )
+                    Button(
+                        onClick = { onReauthWithEmailPassword(emailInput, passwordInput) },
+                        enabled = !isBusy && emailInput.isNotBlank() && passwordInput.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reauth_email_password_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson)
+                    ) {
+                        Text(
+                            text = "पासवर्ड से सत्यापित करें और डिलीट करें",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (isBusy) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = AlertCrimson,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "सत्यापन व डेटा सफाई जारी है...",
+                            fontSize = 12.sp,
+                            color = TextMutedBrown
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("reauth_cancel_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.2.dp, RoyalMaroon)
+                ) {
+                    Text(
+                        text = "रद्द करें (Cancel)",
+                        color = RoyalMaroon,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }

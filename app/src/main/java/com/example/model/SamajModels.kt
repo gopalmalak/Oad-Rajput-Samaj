@@ -1955,3 +1955,18 @@ data class HistoryAndBlueTickState(
     val adminGenderChangeRequests: List<GenderChangeRequest> = emptyList()
 )
 
+// Account deletion aur re-auth dialog ka UI state
+data class AccountDeletionUiState(
+    val isDeletingAccount: Boolean = false,
+    val showReauthDialog: Boolean = false,
+    val reauthReasonHindi: String = "",
+    val reauthErrorHindi: String? = null,
+    val isReauthenticating: Boolean = false,
+    val reauthPhoneInput: String = "",
+    val reauthVerificationId: String? = null,
+    val isSendingReauthOtp: Boolean = false,
+    val isReauthOtpSent: Boolean = false,
+    val providerIds: List<String> = emptyList()
+)
+
+

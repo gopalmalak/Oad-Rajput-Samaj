@@ -313,7 +313,12 @@ fun HomeHistoryScreen(
             val activeHomeBanners = remember(uiState.homeDynamicBanners) {
                 uiState.homeDynamicBanners.filter { it.isActive }
             }
-            val feedListState = rememberLazyListState()
+            // Scroll position ko screen badalne ya vapas aane par restore karne ke liye LazyListState.Saver ka upyog
+            val feedListState = androidx.compose.runtime.saveable.rememberSaveable(
+                saver = androidx.compose.foundation.lazy.LazyListState.Saver
+            ) {
+                androidx.compose.foundation.lazy.LazyListState()
+            }
             LaunchedEffect(uiState.focusedPostId, uiState.homeFeedMode, visiblePosts) {
                 val targetPostId = uiState.focusedPostId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
                 if (uiState.homeFeedMode == 0 && visiblePosts.isNotEmpty()) {

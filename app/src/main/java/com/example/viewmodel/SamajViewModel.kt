@@ -129,19 +129,25 @@ import android.os.Bundle
 import com.example.SamajApplication
 import com.example.data.AdminPrivilegeCheckResult
 import com.example.data.FirebaseSamajRepository
+import com.example.data.FirestorePaginationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
 import com.google.firebase.analytics.FirebaseAnalytics
 import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.AuthCredential
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.example.notifications.SamajNotificationHelper
 import com.google.firebase.messaging.FirebaseMessaging
 import java.text.SimpleDateFormat
@@ -207,6 +213,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import com.example.model.AccountDeletionUiState
 import com.example.model.AdMobUiState
 import com.example.model.AdminConfigState
 import com.example.model.AdminControlState
@@ -286,6 +293,7 @@ data class SamajUiState(
     val monetization: CreatorMonetizationState = CreatorMonetizationState(),
     val referral: ReferralEarnState = ReferralEarnState(),
     val historyAndBlueTick: HistoryAndBlueTickState = HistoryAndBlueTickState(),
+    val accountDeletion: AccountDeletionUiState = AccountDeletionUiState(),
     val loginError: String? = null,
     val loginStatusToastHindi: String? = null,
     val adminEmailAuthError: String? = null,
@@ -1377,20 +1385,48 @@ class SamajViewModel : ViewModel() {
     @Transient
     private var hasObservedInitialTodayAnalytics: Boolean = false
 
-    @Transient
-    private var postsPageLimit: Long = FirebaseSamajRepository.POSTS_PAGE_SIZE
+    // Cursor pagination state: Page 1 live listener + startAfter appended pages
+    @Volatile
+    private var latestFirstPagePosts: List<SocialPost> = emptyList()
 
-    @Transient
-    private var reelsPageLimit: Long = FirebaseSamajRepository.REELS_PAGE_SIZE
+    @Volatile
+    private var extraPagedPosts: List<SocialPost> = emptyList()
 
-    @Transient
-    private var directoryPageLimit: Long = FirebaseSamajRepository.DIRECTORY_PAGE_SIZE
+    @Volatile
+    private var lastVisiblePostSnapshot: DocumentSnapshot? = null
 
-    @Transient
+    @Volatile
+    private var postsUseIndexFallback: Boolean = false
+
+    @Volatile
+    private var hasMorePostsInternal: Boolean = true
+
+    @Volatile
+    private var latestFirstPageReels: List<SocialReel> = emptyList()
+
+    @Volatile
+    private var extraPagedReels: List<SocialReel> = emptyList()
+
+    @Volatile
+    private var lastVisibleReelSnapshot: DocumentSnapshot? = null
+
+    @Volatile
+    private var reelsUseIndexFallback: Boolean = false
+
+    @Volatile
     private var hasMoreReelsInternal: Boolean = true
 
-    @Transient
+    @Volatile
     private var isLoadingMoreReelsInternal: Boolean = false
+
+    @Volatile
+    private var latestFirstPageDirectoryMembers: List<SamajMember> = emptyList()
+
+    @Volatile
+    private var extraPagedDirectoryMembers: List<SamajMember> = emptyList()
+
+    @Volatile
+    private var lastVisibleDirectorySnapshot: DocumentSnapshot? = null
 
     private fun profileCachePrefs(context: android.content.Context?) =
         context?.applicationContext?.getSharedPreferences("samaj_local_profile_cache", android.content.Context.MODE_PRIVATE)
@@ -3018,121 +3054,177 @@ class SamajViewModel : ViewModel() {
 
     private fun attachDirectoryListener(repo: FirebaseSamajRepository, uid: String) {
         directoryListenerJob?.cancel()
-        val currentLimit = directoryPageLimit
+        latestFirstPageDirectoryMembers = emptyList()
+        extraPagedDirectoryMembers = emptyList()
+        lastVisibleDirectorySnapshot = null
+        latestDirectoryHasMore = true
         directoryListenerJob = launchSafeSync {
-            repo.observeDirectoryMembers(limit = currentLimit).collect { members ->
-                latestDirectoryMembersFromFirestore = members
-                directoryMembersLoadedOnce = true
-                latestDirectoryHasMore = members.size >= currentLimit
-                recomputeMergedDirectoryState(
-                    repo = repo,
-                    triggerSourceLabel = "सदस्य डायरेक्टरी लाइव अपडेट"
-                )
-            }
+            repo.observeDirectoryMembersFirstPage(pageSize = FirebaseSamajRepository.DIRECTORY_PAGE_SIZE)
+                .collect { page ->
+                    latestFirstPageDirectoryMembers = page.items
+                    if (extraPagedDirectoryMembers.isEmpty()) {
+                        lastVisibleDirectorySnapshot = page.lastVisible
+                        latestDirectoryHasMore = page.hasMore
+                    }
+                    latestDirectoryMembersFromFirestore = FirestorePaginationHelper.mergePagedMembers(
+                        firstPage = latestFirstPageDirectoryMembers,
+                        extraPages = extraPagedDirectoryMembers
+                    )
+                    directoryMembersLoadedOnce = true
+                    recomputeMergedDirectoryState(
+                        repo = repo,
+                        triggerSourceLabel = "सदस्य डायरेक्टरी लाइव अपडेट"
+                    )
+                }
         }
+    }
+
+    private fun publishMergedPostsToUi(
+        mergedPosts: List<SocialPost>,
+        hasMore: Boolean,
+        isLoadingMore: Boolean = _uiState.value.isLoadingMorePosts
+    ) {
+        val sortedPosts = OfficialAppHelper.sortPostsWithPinnedFirst(
+            posts = mergedPosts,
+            metaById = _uiState.value.officialMetaByPostId
+        )
+        _uiState.update {
+            it.copy(
+                feedContent = it.feedContent.copy(
+                    posts = sortedPosts,
+                    isLoadingMorePosts = isLoadingMore,
+                    hasMorePosts = hasMore
+                ),
+                loading = it.loading.copy(
+                    isLoadingFeed = false
+                )
+            )
+        }
+        webSocketManager.markFirestoreLivePulse("पोस्ट फ़ीड लाइव सिंक (${sortedPosts.size})")
     }
 
     private fun attachPostsListener(repo: FirebaseSamajRepository, uid: String) {
         postsListenerJob?.cancel()
-        val currentLimit = postsPageLimit
+        latestFirstPagePosts = emptyList()
+        extraPagedPosts = emptyList()
+        lastVisiblePostSnapshot = null
+        postsUseIndexFallback = false
+        hasMorePostsInternal = true
         postsListenerJob = launchSafeSync {
-            repo.observePosts(uid, limit = currentLimit).collect { posts ->
-                val ctx = appContextRef
-                if (!hasInitializedPostsForNotification) {
-                    knownPostIdsForNotification.clear()
-                    knownPostIdsForNotification.addAll(posts.map { it.id })
-                    hasInitializedPostsForNotification = true
-                } else {
-                    val freshPosts = posts.filter { it.id.isNotBlank() && it.id !in knownPostIdsForNotification }
-                    freshPosts.forEach { newPost ->
-                        knownPostIdsForNotification.add(newPost.id)
-                        if (ctx != null && newPost.authorId.isNotBlank() && newPost.authorId != uid) {
-                            SamajNotificationHelper.showNewPostNotification(
-                                context = ctx,
-                                postId = newPost.id,
-                                authorName = newPost.authorName,
-                                postTitle = newPost.bannerTitleHindi,
-                                captionPreview = newPost.captionHindi
-                            )
+            repo.observePostsFirstPage(uid, pageSize = FirebaseSamajRepository.POSTS_PAGE_SIZE)
+                .collect { page ->
+                    val ctx = appContextRef
+                    latestFirstPagePosts = page.items
+                    if (extraPagedPosts.isEmpty()) {
+                        lastVisiblePostSnapshot = page.lastVisible
+                        postsUseIndexFallback = page.usedIndexFallback
+                        hasMorePostsInternal = page.hasMore
+                    }
+                    val mergedPosts = FirestorePaginationHelper.mergePagedPosts(
+                        firstPage = latestFirstPagePosts,
+                        extraPages = extraPagedPosts
+                    )
+                    if (!hasInitializedPostsForNotification) {
+                        knownPostIdsForNotification.clear()
+                        knownPostIdsForNotification.addAll(mergedPosts.map { it.id })
+                        hasInitializedPostsForNotification = true
+                    } else {
+                        val freshPosts = mergedPosts.filter { it.id.isNotBlank() && it.id !in knownPostIdsForNotification }
+                        freshPosts.forEach { newPost ->
+                            knownPostIdsForNotification.add(newPost.id)
+                            if (ctx != null && newPost.authorId.isNotBlank() && newPost.authorId != uid) {
+                                SamajNotificationHelper.showNewPostNotification(
+                                    context = ctx,
+                                    postId = newPost.id,
+                                    authorName = newPost.authorName,
+                                    postTitle = newPost.bannerTitleHindi,
+                                    captionPreview = newPost.captionHindi
+                                )
+                            }
                         }
                     }
-                }
-                val hasMore = posts.size >= currentLimit
-                val sortedPosts = OfficialAppHelper.sortPostsWithPinnedFirst(
-                    posts = posts,
-                    metaById = _uiState.value.officialMetaByPostId
-                )
-                _uiState.update {
-                    it.copy(
-                        feedContent = it.feedContent.copy(
-                            posts = sortedPosts,
-                            isLoadingMorePosts = false,
-                            hasMorePosts = hasMore
-                        ),
-                        loading = it.loading.copy(
-                            isLoadingFeed = false
-                        )
+                    publishMergedPostsToUi(
+                        mergedPosts = mergedPosts,
+                        hasMore = hasMorePostsInternal
                     )
                 }
-                webSocketManager.markFirestoreLivePulse("पोस्ट फ़ीड लाइव सिंक (${sortedPosts.size})")
+        }
+    }
+
+    private fun publishMergedReelsToUi(mergedReels: List<SocialReel>) {
+        val ctx = appContextRef
+        val sortedAllReels = OfficialAppHelper.sortReelsWithPinnedFirst(
+            reels = mergedReels,
+            metaById = _uiState.value.officialMetaByReelId
+        )
+        val readyReels = sortedAllReels.filter { isConfirmedPlayableReel(it) }
+        val brokenList = sortedAllReels.filterNot { isConfirmedPlayableReel(it) }
+        _uiState.update {
+            it.copy(
+                feedContent = it.feedContent.copy(
+                    reels = readyReels,
+                    brokenReels = brokenList
+                )
+            )
+        }
+        // केवल status="ready" और वैध https:// videoUrl वाली रील्स से ही queue cleanup ट्रिगर करें
+        if (ctx != null) {
+            val (publishedIds, publishedDraftKeys, publishedTitleTsKeys) = buildConfirmedPublishedReelSets(readyReels)
+            viewModelScope.launch(Dispatchers.IO) {
+                com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
+                    context = ctx,
+                    publishedReelIds = publishedIds,
+                    publishedDraftKeys = publishedDraftKeys,
+                    publishedTitleTimestampKeys = publishedTitleTsKeys
+                )
             }
         }
+        webSocketManager.markFirestoreLivePulse("रील्स लाइव सिंक (${readyReels.size})")
     }
 
     private fun attachReelsListener(repo: FirebaseSamajRepository, uid: String) {
         reelsListenerJob?.cancel()
-        val currentLimit = reelsPageLimit
+        latestFirstPageReels = emptyList()
+        extraPagedReels = emptyList()
+        lastVisibleReelSnapshot = null
+        reelsUseIndexFallback = false
+        hasMoreReelsInternal = true
+        isLoadingMoreReelsInternal = false
         reelsListenerJob = launchSafeSync {
-            repo.observeReels(uid, limit = currentLimit).collect { reels ->
-                val ctx = appContextRef
-                if (!hasInitializedReelsForNotification) {
-                    knownReelIdsForNotification.clear()
-                    knownReelIdsForNotification.addAll(reels.map { it.id })
-                    hasInitializedReelsForNotification = true
-                } else {
-                    val freshReels = reels.filter { it.id.isNotBlank() && it.id !in knownReelIdsForNotification }
-                    freshReels.forEach { newReel ->
-                        knownReelIdsForNotification.add(newReel.id)
-                        if (ctx != null && newReel.authorId.isNotBlank() && newReel.authorId != uid) {
-                            SamajNotificationHelper.showNewReelNotification(
-                                context = ctx,
-                                reelId = newReel.id,
-                                authorName = newReel.authorName,
-                                reelTitle = newReel.reelTitleHindi
-                            )
+            repo.observeReelsFirstPage(uid, pageSize = FirebaseSamajRepository.REELS_PAGE_SIZE)
+                .collect { page ->
+                    val ctx = appContextRef
+                    latestFirstPageReels = page.items
+                    if (extraPagedReels.isEmpty()) {
+                        lastVisibleReelSnapshot = page.lastVisible
+                        reelsUseIndexFallback = page.usedIndexFallback
+                        hasMoreReelsInternal = page.hasMore
+                    }
+                    val mergedReels = FirestorePaginationHelper.mergePagedReels(
+                        firstPage = latestFirstPageReels,
+                        extraPages = extraPagedReels
+                    )
+                    if (!hasInitializedReelsForNotification) {
+                        knownReelIdsForNotification.clear()
+                        knownReelIdsForNotification.addAll(mergedReels.map { it.id })
+                        hasInitializedReelsForNotification = true
+                    } else {
+                        val freshReels = mergedReels.filter { it.id.isNotBlank() && it.id !in knownReelIdsForNotification }
+                        freshReels.forEach { newReel ->
+                            knownReelIdsForNotification.add(newReel.id)
+                            if (ctx != null && newReel.authorId.isNotBlank() && newReel.authorId != uid) {
+                                SamajNotificationHelper.showNewReelNotification(
+                                    context = ctx,
+                                    reelId = newReel.id,
+                                    authorName = newReel.authorName,
+                                    reelTitle = newReel.reelTitleHindi
+                                )
+                            }
                         }
                     }
+                    isLoadingMoreReelsInternal = false
+                    publishMergedReelsToUi(mergedReels)
                 }
-                hasMoreReelsInternal = reels.size >= currentLimit
-                isLoadingMoreReelsInternal = false
-                val sortedAllReels = OfficialAppHelper.sortReelsWithPinnedFirst(
-                    reels = reels,
-                    metaById = _uiState.value.officialMetaByReelId
-                )
-                val readyReels = sortedAllReels.filter { isConfirmedPlayableReel(it) }
-                val brokenList = sortedAllReels.filterNot { isConfirmedPlayableReel(it) }
-                _uiState.update {
-                    it.copy(
-                        feedContent = it.feedContent.copy(
-                            reels = readyReels,
-                            brokenReels = brokenList
-                        )
-                    )
-                }
-                // केवल status="ready" और वैध https:// videoUrl वाली रील्स से ही queue cleanup ट्रिगर करें
-                if (ctx != null) {
-                    val (publishedIds, publishedDraftKeys, publishedTitleTsKeys) = buildConfirmedPublishedReelSets(readyReels)
-                    viewModelScope.launch(Dispatchers.IO) {
-                        com.example.data.ReelUploadQueueManager.reconcileWithPublishedReels(
-                            context = ctx,
-                            publishedReelIds = publishedIds,
-                            publishedDraftKeys = publishedDraftKeys,
-                            publishedTitleTimestampKeys = publishedTitleTsKeys
-                        )
-                    }
-                }
-                webSocketManager.markFirestoreLivePulse("रील्स लाइव सिंक (${readyReels.size})")
-            }
         }
     }
 
@@ -3280,36 +3372,146 @@ class SamajViewModel : ViewModel() {
         val uid = activeSyncedUid ?: return
         val repo = firebaseRepo ?: return
         if (state.isLoadingFeed || state.isLoadingMorePosts || !state.hasMorePosts) return
-        postsPageLimit += FirebaseSamajRepository.POSTS_PAGE_SIZE
-        _uiState.update { it.copy(
-            feedContent = it.feedContent.copy(
-                                                isLoadingMorePosts = true
+        val cursor = lastVisiblePostSnapshot ?: run {
+            hasMorePostsInternal = false
+            _uiState.update {
+                it.copy(
+                    feedContent = it.feedContent.copy(
+                        isLoadingMorePosts = false,
+                        hasMorePosts = false
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                feedContent = it.feedContent.copy(isLoadingMorePosts = true)
             )
-        ) }
-        attachPostsListener(repo, uid)
+        }
+        launchSafeSync {
+            val result = repo.fetchNextPostsPage(
+                currentUid = uid,
+                lastVisible = cursor,
+                pageSize = FirebaseSamajRepository.POSTS_PAGE_SIZE,
+                useIndexFallback = postsUseIndexFallback
+            )
+            result.onSuccess { page ->
+                extraPagedPosts = FirestorePaginationHelper.mergePagedPosts(
+                    firstPage = extraPagedPosts,
+                    extraPages = page.items
+                )
+                if (page.lastVisible != null) {
+                    lastVisiblePostSnapshot = page.lastVisible
+                }
+                postsUseIndexFallback = page.usedIndexFallback
+                hasMorePostsInternal = page.hasMore && page.items.isNotEmpty()
+                val merged = FirestorePaginationHelper.mergePagedPosts(
+                    firstPage = latestFirstPagePosts,
+                    extraPages = extraPagedPosts
+                )
+                publishMergedPostsToUi(
+                    mergedPosts = merged,
+                    hasMore = hasMorePostsInternal,
+                    isLoadingMore = false
+                )
+            }.onFailure {
+                _uiState.update {
+                    it.copy(
+                        feedContent = it.feedContent.copy(isLoadingMorePosts = false)
+                    )
+                }
+            }
+        }
     }
 
     fun loadMoreReels() {
         val uid = activeSyncedUid ?: return
         val repo = firebaseRepo ?: return
         if (isLoadingMoreReelsInternal || !hasMoreReelsInternal) return
+        val cursor = lastVisibleReelSnapshot ?: run {
+            hasMoreReelsInternal = false
+            return
+        }
         isLoadingMoreReelsInternal = true
-        reelsPageLimit += FirebaseSamajRepository.REELS_PAGE_SIZE
-        attachReelsListener(repo, uid)
+        launchSafeSync {
+            val result = repo.fetchNextReelsPage(
+                currentUid = uid,
+                lastVisible = cursor,
+                pageSize = FirebaseSamajRepository.REELS_PAGE_SIZE,
+                useIndexFallback = reelsUseIndexFallback
+            )
+            isLoadingMoreReelsInternal = false
+            result.onSuccess { page ->
+                extraPagedReels = FirestorePaginationHelper.mergePagedReels(
+                    firstPage = extraPagedReels,
+                    extraPages = page.items
+                )
+                if (page.lastVisible != null) {
+                    lastVisibleReelSnapshot = page.lastVisible
+                }
+                reelsUseIndexFallback = page.usedIndexFallback
+                hasMoreReelsInternal = page.hasMore && page.items.isNotEmpty()
+                val merged = FirestorePaginationHelper.mergePagedReels(
+                    firstPage = latestFirstPageReels,
+                    extraPages = extraPagedReels
+                )
+                publishMergedReelsToUi(merged)
+            }
+        }
     }
 
     fun loadMoreDirectoryMembers() {
         val state = _uiState.value
-        val uid = activeSyncedUid ?: return
         val repo = firebaseRepo ?: return
         if (state.isLoadingDirectory || state.isLoadingMoreDirectory || !state.hasMoreDirectory) return
-        directoryPageLimit += FirebaseSamajRepository.DIRECTORY_PAGE_SIZE
-        _uiState.update { it.copy(
-            directory = it.directory.copy(
-                                                isLoadingMoreDirectory = true
+        val cursor = lastVisibleDirectorySnapshot ?: run {
+            latestDirectoryHasMore = false
+            _uiState.update {
+                it.copy(
+                    directory = it.directory.copy(
+                        isLoadingMoreDirectory = false,
+                        hasMoreDirectory = false
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                directory = it.directory.copy(isLoadingMoreDirectory = true)
             )
-        ) }
-        attachDirectoryListener(repo, uid)
+        }
+        launchSafeSync {
+            val result = repo.fetchNextDirectoryMembersPage(
+                lastVisible = cursor,
+                pageSize = FirebaseSamajRepository.DIRECTORY_PAGE_SIZE
+            )
+            result.onSuccess { page ->
+                extraPagedDirectoryMembers = FirestorePaginationHelper.mergePagedMembers(
+                    firstPage = extraPagedDirectoryMembers,
+                    extraPages = page.items
+                )
+                if (page.lastVisible != null) {
+                    lastVisibleDirectorySnapshot = page.lastVisible
+                }
+                latestDirectoryHasMore = page.hasMore && page.items.isNotEmpty()
+                latestDirectoryMembersFromFirestore = FirestorePaginationHelper.mergePagedMembers(
+                    firstPage = latestFirstPageDirectoryMembers,
+                    extraPages = extraPagedDirectoryMembers
+                )
+                recomputeMergedDirectoryState(
+                    repo = repo,
+                    triggerSourceLabel = "सदस्य डायरेक्टरी अगला पेज"
+                )
+            }.onFailure {
+                _uiState.update {
+                    it.copy(
+                        directory = it.directory.copy(isLoadingMoreDirectory = false)
+                    )
+                }
+            }
+        }
     }
 
     fun stopLiveFirestoreSync() {
@@ -3339,11 +3541,20 @@ class SamajViewModel : ViewModel() {
         directoryFilterJob = null
         backgroundProfileSyncJob?.cancel()
         backgroundProfileSyncJob = null
-        postsPageLimit = FirebaseSamajRepository.POSTS_PAGE_SIZE
-        reelsPageLimit = FirebaseSamajRepository.REELS_PAGE_SIZE
-        directoryPageLimit = FirebaseSamajRepository.DIRECTORY_PAGE_SIZE
+        latestFirstPagePosts = emptyList()
+        extraPagedPosts = emptyList()
+        lastVisiblePostSnapshot = null
+        postsUseIndexFallback = false
+        hasMorePostsInternal = true
+        latestFirstPageReels = emptyList()
+        extraPagedReels = emptyList()
+        lastVisibleReelSnapshot = null
+        reelsUseIndexFallback = false
         hasMoreReelsInternal = true
         isLoadingMoreReelsInternal = false
+        latestFirstPageDirectoryMembers = emptyList()
+        extraPagedDirectoryMembers = emptyList()
+        lastVisibleDirectorySnapshot = null
         activeChatMessagesJob?.cancel()
         activeChatMessagesJob = null
         activeCallJob?.cancel()
@@ -11236,30 +11447,284 @@ class SamajViewModel : ViewModel() {
         }
     }
 
+    internal fun isRecentLoginRequiredThrowable(throwable: Throwable?): Boolean {
+        var cursor: Throwable? = throwable
+        while (cursor != null) {
+            if (cursor is FirebaseAuthRecentLoginRequiredException) return true
+            cursor = cursor.cause
+        }
+        return false
+    }
+
+    internal fun applyAccountDeletionFailureState(
+        throwable: Throwable?,
+        providerIds: List<String> = emptyList(),
+        fallbackPhone: String = ""
+    ) {
+        if (isRecentLoginRequiredThrowable(throwable)) {
+            _uiState.update { st ->
+                st.copy(
+                    accountDeletion = AccountDeletionUiState(
+                        isDeletingAccount = false,
+                        showReauthDialog = true,
+                        reauthReasonHindi = "सुरक्षा के लिए अकाउंट स्थायी रूप से डिलीट करने से पहले कृपया अपनी पहचान पुनः सत्यापित (Re-authenticate) करें।",
+                        reauthErrorHindi = null,
+                        reauthPhoneInput = fallbackPhone.filter { it.isDigit() }.takeLast(10),
+                        providerIds = providerIds
+                    )
+                )
+            }
+        } else {
+            val errMsg = throwable?.localizedMessage?.takeIf { it.isNotBlank() } ?: "कृपया पुनः प्रयास करें"
+            _uiState.update { st ->
+                st.copy(
+                    accountDeletion = st.accountDeletion.copy(
+                        isDeletingAccount = false,
+                        isReauthenticating = false,
+                        reauthErrorHindi = if (st.accountDeletion.showReauthDialog) "अकाउंट डिलीट विफल: $errMsg" else null
+                    ),
+                    statusBannerMessage = "अकाउंट डिलीट करने में त्रुटि: $errMsg"
+                )
+            }
+        }
+    }
+
+    private fun finalizeDeletedAccountUiAndSession(deletedUid: String) {
+        val ctx = appContextRef
+        clearCachedUserProfileSummary(ctx)
+        if (ctx != null && deletedUid.isNotBlank()) {
+            com.example.data.ReelUploadQueueManager.queueFlow.value
+                .filter { it.ownerUid == deletedUid }
+                .forEach { item ->
+                    runCatching { com.example.data.ReelUploadQueueManager.discardItem(ctx, item.id) }
+                }
+        }
+        stopLiveFirestoreSync()
+        UserPresenceLiveBridge.clear()
+        runCatching { Firebase.auth.signOut() }
+        _uiState.value = SamajUiState(
+            auth = AuthProfileState(
+                isShowingLoginScreen = true
+            ),
+            loading = AppLoadingState(
+                isLoadingFeed = false,
+                isLoadingDirectory = false,
+                isLoadingEvents = false,
+                isLoadingProfile = false
+            ),
+            statusBannerMessage = "आपका अकाउंट, बायो-डाटा, पोस्ट्स, रील्स, स्टोरेज मीडिया और चैट स्थायी रूप से डिलीट कर दिए गए हैं।"
+        )
+    }
+
     fun deleteCurrentUserAccountAndData() {
+        if (_uiState.value.accountDeletion.isDeletingAccount) return
         val currentState = _uiState.value
-        val currentUid = currentState.firebaseAuthUid ?: currentState.currentUser.uid
+        val currentUid = (currentState.firebaseAuthUid ?: currentState.currentUser.uid).trim()
         val repo = firebaseRepo
+        _uiState.update {
+            it.copy(
+                accountDeletion = it.accountDeletion.copy(
+                    isDeletingAccount = true,
+                    reauthErrorHindi = null
+                )
+            )
+        }
         viewModelScope.launch {
-            withContext(NonCancellable) {
+            val deleteResult = withContext(NonCancellable) {
                 if (repo != null && currentUid.isNotBlank()) {
                     repo.deleteUserAccountData(currentUid)
+                } else {
+                    Result.success(Unit)
                 }
-                stopLiveFirestoreSync()
-                runCatching { Firebase.auth.signOut() }
             }
-            _uiState.value = SamajUiState(
-                auth = AuthProfileState(
-                    isShowingLoginScreen = true
-                ),
-                loading = AppLoadingState(
-                    isLoadingFeed = false,
-                    isLoadingDirectory = false,
-                    isLoadingEvents = false,
-                    isLoadingProfile = false
-                ),
-                statusBannerMessage = "आपका अकाउंट, बायो-डाटा, पोस्ट्स और चैट स्थायी रूप से डिलीट कर दिए गए हैं।"
+            if (deleteResult.isSuccess) {
+                withContext(NonCancellable) {
+                    finalizeDeletedAccountUiAndSession(currentUid)
+                }
+            } else {
+                val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                val providers = authUser?.providerData
+                    ?.mapNotNull { it.providerId }
+                    ?.filter { it.isNotBlank() && it != "firebase" }
+                    .orEmpty()
+                val phone = authUser?.phoneNumber.orEmpty().ifBlank { currentState.currentUser.publicPhoneIfAllowed }
+                applyAccountDeletionFailureState(
+                    throwable = deleteResult.exceptionOrNull(),
+                    providerIds = providers,
+                    fallbackPhone = phone
+                )
+            }
+        }
+    }
+
+    fun dismissAccountReauthDialog() {
+        _uiState.update {
+            it.copy(
+                accountDeletion = AccountDeletionUiState()
             )
+        }
+    }
+
+    fun setAccountReauthError(message: String) {
+        _uiState.update {
+            it.copy(
+                accountDeletion = it.accountDeletion.copy(
+                    isReauthenticating = false,
+                    isSendingReauthOtp = false,
+                    reauthErrorHindi = message
+                )
+            )
+        }
+    }
+
+    fun sendReauthOtpForAccountDeletion(phoneInput: String, activity: Activity?) {
+        val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
+        if (!INDIAN_MOBILE_REGEX.matches(cleanPhone)) {
+            setAccountReauthError("कृपया मान्य 10 अंकों का भारतीय मोबाइल नंबर दर्ज करें।")
+            return
+        }
+        if (activity == null) {
+            setAccountReauthError("SMS OTP भेजने के लिए सक्रिय स्क्रीन उपलब्ध नहीं है।")
+            return
+        }
+        SamajApplication.ensureFirebaseInitialized(activity)
+        _uiState.update {
+            it.copy(
+                accountDeletion = it.accountDeletion.copy(
+                    reauthPhoneInput = cleanPhone,
+                    isSendingReauthOtp = true,
+                    reauthErrorHindi = null
+                )
+            )
+        }
+        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                _uiState.update {
+                    it.copy(
+                        accountDeletion = it.accountDeletion.copy(isSendingReauthOtp = false)
+                    )
+                }
+                reauthenticateAndDeleteAccount(credential)
+            }
+
+            override fun onVerificationFailed(e: FirebaseException) {
+                _uiState.update {
+                    it.copy(
+                        accountDeletion = it.accountDeletion.copy(
+                            isSendingReauthOtp = false,
+                            reauthErrorHindi = "OTP भेजने में समस्या: ${e.localizedMessage ?: "कृपया पुनः प्रयास करें"}"
+                        )
+                    )
+                }
+            }
+
+            override fun onCodeSent(
+                verificationId: String,
+                token: PhoneAuthProvider.ForceResendingToken
+            ) {
+                _uiState.update {
+                    it.copy(
+                        accountDeletion = it.accountDeletion.copy(
+                            isSendingReauthOtp = false,
+                            isReauthOtpSent = true,
+                            reauthVerificationId = verificationId,
+                            reauthErrorHindi = null
+                        )
+                    )
+                }
+            }
+        }
+        val options = PhoneAuthOptions.newBuilder(Firebase.auth)
+            .setPhoneNumber("+91$cleanPhone")
+            .setTimeout(60L, TimeUnit.SECONDS)
+            .setActivity(activity)
+            .setCallbacks(callbacks)
+            .build()
+        PhoneAuthProvider.verifyPhoneNumber(options)
+    }
+
+    fun verifyReauthOtpAndDeleteAccount(otpCode: String) {
+        val cleanOtp = otpCode.filter { it.isDigit() }.take(6)
+        val verificationId = _uiState.value.accountDeletion.reauthVerificationId
+        if (cleanOtp.length != 6 || verificationId.isNullOrBlank()) {
+            setAccountReauthError("कृपया मान्य 6 अंकों का OTP दर्ज करें।")
+            return
+        }
+        val credential = PhoneAuthProvider.getCredential(verificationId, cleanOtp)
+        reauthenticateAndDeleteAccount(credential)
+    }
+
+    fun reauthenticateWithGoogleIdTokenAndDeleteAccount(idToken: String) {
+        if (idToken.isBlank()) {
+            setAccountReauthError("Google टोकन प्राप्त नहीं हो सका।")
+            return
+        }
+        val credential = GoogleAuthProvider.getCredential(idToken, null)
+        reauthenticateAndDeleteAccount(credential)
+    }
+
+    fun reauthenticateWithEmailPasswordAndDeleteAccount(email: String, password: String) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || password.isBlank()) {
+            setAccountReauthError("कृपया ईमेल और पासवर्ड दोनों दर्ज करें।")
+            return
+        }
+        val credential = EmailAuthProvider.getCredential(cleanEmail, password)
+        reauthenticateAndDeleteAccount(credential)
+    }
+
+    private fun reauthenticateAndDeleteAccount(credential: AuthCredential) {
+        val repo = firebaseRepo ?: run {
+            setAccountReauthError("डेटाबेस कनेक्शन उपलब्ध नहीं है।")
+            return
+        }
+        val currentUid = (
+            _uiState.value.firebaseAuthUid?.takeIf { it.isNotBlank() }
+                ?: _uiState.value.currentUser.uid.takeIf { it.isNotBlank() }
+                ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
+            ).trim()
+        _uiState.update {
+            it.copy(
+                accountDeletion = it.accountDeletion.copy(
+                    isReauthenticating = true,
+                    reauthErrorHindi = null
+                )
+            )
+        }
+        viewModelScope.launch {
+            val reauthResult = withContext(NonCancellable) {
+                repo.reauthenticateCurrentUser(credential)
+            }
+            if (reauthResult.isFailure) {
+                val err = reauthResult.exceptionOrNull()?.localizedMessage ?: "पहचान सत्यापन विफल रहा।"
+                _uiState.update {
+                    it.copy(
+                        accountDeletion = it.accountDeletion.copy(
+                            isReauthenticating = false,
+                            reauthErrorHindi = err
+                        )
+                    )
+                }
+                return@launch
+            }
+            val deleteResult = withContext(NonCancellable) {
+                repo.deleteUserAccountData(currentUid)
+            }
+            if (deleteResult.isSuccess) {
+                withContext(NonCancellable) {
+                    finalizeDeletedAccountUiAndSession(currentUid)
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        accountDeletion = it.accountDeletion.copy(
+                            isReauthenticating = false,
+                            reauthErrorHindi = deleteResult.exceptionOrNull()?.localizedMessage
+                                ?: "अकाउंट डिलीट नहीं हो सका, कृपया पुनः प्रयास करें।"
+                        )
+                    )
+                }
+            }
         }
     }
 
